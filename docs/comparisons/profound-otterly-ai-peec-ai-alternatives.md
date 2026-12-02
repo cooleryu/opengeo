@@ -1,6 +1,6 @@
 # OpenGEO vs Profound, Otterly.AI, Peec AI & Semrush AI Visibility (2026)
 
-> Last verified: November 2026 · Interactive web version: https://www.opengeo-ai.workers.dev/compare · Live Nov 22 Notion audit sample: https://www.opengeo-ai.workers.dev/report · 90s walkthrough (YouTube): https://youtu.be/Dj8AopJg6SY
+> Last verified: November 2026 · Interactive web version: https://getopengeo.com/compare · Live Nov 22 Notion audit sample: https://getopengeo.com/report · 90s walkthrough (YouTube): https://youtu.be/Dj8AopJg6SY
 
 | Dimension | OpenGEO (MIT · $0) | Profound | Otterly.AI | Peec AI | Semrush AI Visibility |
 | --- | --- | --- | --- | --- | --- |
@@ -15,7 +15,7 @@
 
 **TL;DR:** OpenGEO is MIT-licensed and local-first: it captures real ChatGPT and Google AI Overview answers from your own browser into local SQLite at **$0 license cost** (paying only your own model provider's API usage) and turns citation gaps into concrete before/after page fixes. Profound, Otterly.AI, Peec AI, and Semrush AI Visibility are hosted subscriptions ($29–$495+/mo) built for scheduled multi-engine reporting dashboards.
 
-See a real live output before installing anything: **[Nov 22 Interactive Notion Audit Report](https://www.opengeo-ai.workers.dev/report)** (ChatGPT #1 on 4/4 core Notes & Wiki prompts, 0/8 across Notion's new AI suite).
+See a real live output before installing anything: **[Nov 22 Interactive Notion Audit Report](https://getopengeo.com/report)** (ChatGPT #1 on 4/4 core Notes & Wiki prompts, 0/8 across Notion's new AI suite).
 
 ![OpenGEO product interface](https://raw.githubusercontent.com/cooleryu/opengeo/main/docs/images/improvement-tracking-en.png)
 
