@@ -1,6 +1,8 @@
 ---
 name: competitor-citation-review
 description: 只审核已保存回答的竞品原生引用及官方 URL 归属，不搜索、不生成候选身份。
+metadata:
+  internal: true
 ---
 
 # 竞品原生引用审核

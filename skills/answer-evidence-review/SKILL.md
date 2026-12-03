@@ -1,6 +1,8 @@
 ---
 name: answer-evidence-review
 description: 审核已采集的 AI 回答是否真正识别目标品牌，以及是否原生引用自有内容；只判断给定证据，不重新搜索。
+metadata:
+  internal: true
 ---
 
 # 回答证据审核

@@ -1,0 +1,16 @@
+{
+  "name": "opengeo",
+  "owner": {
+    "name": "cooleryu"
+  },
+  "metadata": {
+    "description": "OpenGEO for Cursor: check whether ChatGPT and Google AI Overviews mention your brand and cite your site using your own local browser."
+  },
+  "plugins": [
+    {
+      "name": "opengeo",
+      "source": "plugin",
+      "description": "Zero-dependency local browser check for ChatGPT and Google AI Overview brand mentions, official site citations, and cited competitor URLs (Node.js 22+, no paid scraper APIs or extra LLM keys)."
+    }
+  ]
+}

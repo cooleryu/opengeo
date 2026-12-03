@@ -44,7 +44,15 @@ https://github.com/user-attachments/assets/49595f80-6840-4854-a01b-7c04a91bfe61
 
 ## 快速开始
 
-**1 · 启动工作台**：把仓库地址 `https://github.com/cooleryu/opengeo` 发给你平时在用的 AI 编程助手（Claude Code、Cursor、Codex 或 Antigravity 都行），让它按仓库说明帮你在本地装好依赖、配置环境并打开页面。如果你更想自己操作，或者想先看清每个界面做什么，直接看 [快速上手指南](docs/getting-started.zh-CN.md)。
+**60 秒轻量体验（Claude Code / Cursor / Codex，免 `npm install`、免额外 API Key）：**
+
+```bash
+npx skills add cooleryu/opengeo
+```
+
+该命令只安装独立的 `ai-search-visibility-check` 技能（`plugin/skills/ai-search-visibility-check`），直接用你本机 Chrome/Edge（Node.js 22+）跑 1–3 道真实买家问题，核对品牌提及与官网引用后再决定是否启动完整工作台。
+
+**1 · 启动完整工作台**：把仓库地址 `https://github.com/cooleryu/opengeo` 发给你平时在用的 AI 编程助手（Claude Code、Cursor、Codex 或 Antigravity 都行），让它按仓库说明帮你在本地装好依赖、配置环境并打开页面。如果你更想自己操作，或者想先看清每个界面做什么，直接看 [快速上手指南](docs/getting-started.zh-CN.md)。
 
 **2 · 建好项目与核心问题清单**：首次打开先在表单顶部选好界面语言（中文或英文），选择项目类型（开源项目 / 软件或网站），贴入公开首页链接并写几句定位说明。工作台读完公开页后会自动推导出客户常问的几类问题，并精选最多 8 道核心题；你可以随时增删改面向海外买家的英文问法。
 

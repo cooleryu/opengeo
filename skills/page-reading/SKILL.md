@@ -1,6 +1,8 @@
 ---
 name: page-reading
 description: 读取浏览器打开的 AI 搜索页面，判断页面状态，并指出 AI 回答的起止原文和它引用的链接编号；不改写、不总结回答。
+metadata:
+  internal: true
 ---
 
 # AI 搜索页面阅读

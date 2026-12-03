@@ -1,6 +1,8 @@
 ---
 name: competitor-analysis
 description: 根据项目资料和已采集证据审核竞品相关性，生成可交付的介绍与同题改进机会；不重新搜索。
+metadata:
+  internal: true
 ---
 
 # 竞品推荐与对照诊断

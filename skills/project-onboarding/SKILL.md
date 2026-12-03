@@ -1,3 +1,10 @@
+---
+name: project-onboarding
+description: 应用内新建项目使用的内部调查与理解模块。
+metadata:
+  internal: true
+---
+
 # 调查并理解项目
 
 应用内新建项目使用此 Agent：读取用户给出的公开入口，主动补找必要资料，保存原文及其与能力、贡献和需求的关联，再交给现有理解、选题与独立审核流程。

@@ -1,6 +1,8 @@
 ---
 name: improvement-planning
 description: 为 OpenGEO 的改进与跟踪生成搜索诊断、具体改进方案，并通过独立审核和修订形成可供用户审阅的候选。
+metadata:
+  internal: true
 ---
 
 # 改进方案

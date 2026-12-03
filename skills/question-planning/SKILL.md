@@ -1,6 +1,8 @@
 ---
 name: question-planning
 description: 为 OpenGEO 问题监测生成候选问题，或对一个已有候选进行双判断复评。仅由明确页面操作发起，不执行搜索或发布。
+metadata:
+  internal: true
 ---
 
 # 问题监测：候选出题与审核

@@ -49,7 +49,15 @@ OpenGEO is built for indie SaaS teams, docs owners, and open-source maintainers 
 
 ## Quick Start
 
-**1 · Launch the workbench.** Send the repository URL `https://github.com/cooleryu/opengeo` to the AI coding assistant you already use — Claude Code, Cursor, Codex, and Antigravity all work — and ask it to follow the repo's instructions, start the app locally, and open it for you; it handles the setup steps along the way. Prefer to do it yourself, or want to know what each screen is for first? Read [Quick Start](docs/getting-started.md).
+**60-second check in Claude Code / Cursor / Codex (no `npm install`, no extra API key):**
+
+```bash
+npx skills add cooleryu/opengeo
+```
+
+This installs the standalone `ai-search-visibility-check` skill (`plugin/skills/ai-search-visibility-check`), which runs 1–3 buyer prompts in your local Chrome/Edge browser (Node.js 22+) and checks brand mentions vs. official site citations before you deploy the full workbench.
+
+**1 · Launch the full workbench.** Send the repository URL `https://github.com/cooleryu/opengeo` to the AI coding assistant you already use — Claude Code, Cursor, Codex, and Antigravity all work — and ask it to follow the repo's instructions, start the app locally, and open it for you; it handles the setup steps along the way. Prefer to do it yourself, or want to know what each screen is for first? Read [Quick Start](docs/getting-started.md).
 
 **Run it yourself:** Node.js 24 and npm, nothing else — no Docker, no server. From the repository root:
 
