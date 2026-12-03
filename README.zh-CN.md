@@ -17,12 +17,10 @@ OpenGEO 是一个开源、本地运行的 AI 搜索可见性工作台：在你�
 
 </div>
 
+https://github.com/user-attachments/assets/49595f80-6840-4854-a01b-7c04a91bfe61
+
 <p align="center">
-  <a href="https://youtu.be/Dj8AopJg6SY">
-    <img src="docs/images/youtube-demo-thumb.jpg" width="760" alt="观看 OpenGEO 90 秒 YouTube 演示视频 — Notion 笔记排第 1 与新 AI 0/8 实测及本地工作台" />
-  </a>
-  <br />
-  <em>▶ <a href="https://youtu.be/Dj8AopJg6SY">点击观看 90 秒 YouTube 实操演示</a> — Notion 真实 AI 检索实测 + 本仓库 dogfooding 完整闭环。</em>
+  <em>90 秒实操演示（Notion 真实 AI 检索实测 + 本仓库闭环） · <a href="https://youtu.be/Dj8AopJg6SY">YouTube 1080p60 版</a> · <a href="https://getopengeo.com/report">在线互动报告（免登录）</a></em>
 </p>
 
 ## OpenGEO 适合你吗？

@@ -18,12 +18,10 @@ It is MIT licensed and runs on your own machine: no subscription, no seat pricin
 
 </div>
 
+https://github.com/user-attachments/assets/49595f80-6840-4854-a01b-7c04a91bfe61
+
 <p align="center">
-  <a href="https://youtu.be/Dj8AopJg6SY">
-    <img src="docs/images/youtube-demo-thumb.jpg" width="760" alt="Watch the 90-second OpenGEO walkthrough on YouTube — Notion #1 for notes vs 0/8 for Notion AI on ChatGPT & Google AI" />
-  </a>
-  <br />
-  <em>▶ <a href="https://youtu.be/Dj8AopJg6SY">Watch the 90-second walkthrough on YouTube</a> — live Notion audit (#1 for notes, 0/8 on ChatGPT &amp; 0/16 site links) + dogfooding OpenGEO on this repo.</em>
+  <em>90-second walkthrough (live Notion audit + local workbench) · Also on <a href="https://youtu.be/Dj8AopJg6SY">YouTube (1080p60)</a> · <a href="https://getopengeo.com/report">Interactive Notion report</a></em>
 </p>
 
 ## Is OpenGEO for you?
