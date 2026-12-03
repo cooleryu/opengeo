@@ -42,7 +42,7 @@ From there you stay in the browser. The first screen is the new-project form, an
 2. **Project type: open-source project, or software or website.** This only changes how the generated questions are worded and angled — nothing else. You can change it later.
 3. **A public link and a few sentences of positioning.** Your homepage, repository page or product site all work. Then describe who uses it, what problem it solves, and what makes it stronger than the alternatives. Those sentences drive everything downstream, so two minutes here pays for itself.
 
-Click **Start analysis**. It reads the public pages it can reach and shows you what it understood, then derives up to 8 core questions from a buyer's point of view: a direct brand search, a category recommendation, a specific scenario need, and a competitor comparison. Read them, cut what does not fit, and add a phrase customers have actually said to you. You never start from a blank page.
+Click **Start analysis**. This step uses your analysis model; if none is set up yet, the form asks for one first and continues once you save it. It reads the public pages it can reach and shows you what it understood, then derives up to 8 core questions from a buyer's point of view: a direct brand search, a category recommendation, a specific scenario need, and a competitor comparison. Read them, cut what does not fit, and add a phrase customers have actually said to you. You never start from a blank page.
 
 Pages behind a login cannot be read. The project stays in your list, so retry with a publicly reachable URL.
 
@@ -61,7 +61,7 @@ npm install
 npm run dev
 ```
 
-Then open [http://127.0.0.1:4327](http://127.0.0.1:4327). Leave any missing API keys blank during setup (or copy `.env.example` to `.env.local`) and configure providers in **Settings** later.
+Then open [http://127.0.0.1:4327](http://127.0.0.1:4327). The app starts without any API keys (or copy `.env.example` to `.env.local` to set them up front). Creating and analyzing a project does need an analysis model, though: if none is configured yet, the new-project form asks for a provider and key, then starts the analysis as soon as you save. You can change providers in **Settings** at any time.
 
 </details>
 
@@ -136,7 +136,7 @@ Five things hold true however you use it.
 
 ### Can I collect ChatGPT and Google AI Overview answers without buying a search API?
 
-Yes. Those two platforms are recorded from your own browser session, or from a private window where you paste the answer and its links back — no search API involved. What the workbench does need is an analysis model key you already have, since that is what reads your profile, audits saved answers and writes drafts. With no key at all you can still store answers and read them yourself; only the automatic analysis and drafting wait.
+Yes. Those two platforms are recorded from your own browser session, or from a private window where you paste the answer and its links back, with no search API involved. What the workbench does need is an analysis model key you already have. Creating and analyzing a project uses it, and so does one-click browser collection, because each captured answer page is read by the model before it is saved; the mention and citation check and the drafts use it too. Pasting answers by hand works without a key: you can still store answers and read them yourself, but the checks and drafts need a configured model.
 
 ### Do I have to invent the monitoring questions myself?
 

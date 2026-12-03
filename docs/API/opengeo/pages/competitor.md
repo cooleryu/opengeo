@@ -4,7 +4,7 @@
 
 核对日期：2026-10-29。描述当前代码协议；新增或变更接口时同步维护本页。
 
-提示词与参数统一从[竞品页面维护入口](../../../../skills/pages/竞品对照.md)进入；[推荐标准](../../../../skills/competitor-analysis/SKILL.md)是运行时实际读取的提示词。
+提示词与参数目录见 [Agent 总入口](../../../../skills/README.md)；[推荐标准](../../../../skills/competitor-analysis/SKILL.md)是运行时实际读取的提示词。
 
 ## 数据生产与边界
 

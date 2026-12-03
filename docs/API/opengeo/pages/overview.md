@@ -12,7 +12,7 @@
 
 ## 竞品推荐小卡
 
-维护入口：[概览 Agent 导航](../../../../skills/pages/概览.md)。竞品判断与表达复用[竞品推荐提示词](../../../../skills/competitor-analysis/SKILL.md)，数量及运行参数共用同目录 [parameters.json](../../../../skills/competitor-analysis/parameters.json)，不另建概览推荐 Agent。
+维护入口：[Agent 总入口](../../../../skills/README.md)。竞品判断与表达复用[竞品推荐提示词](../../../../skills/competitor-analysis/SKILL.md)，数量及运行参数共用同目录 [parameters.json](../../../../skills/competitor-analysis/parameters.json)，不另建概览推荐 Agent。
 
 概览复用竞品候选接口，传入当前项目、批次、语言和平台。只展示一张紧凑小卡，包含已核实推荐或已选参照、具体实测依据和完整同题比较。点击“查看详情”直接进入竞品页；直接选择参照留在概览，原位更新为当前参照。竞品页未选时最多展示 3 个推荐并突出首项，选定后按“漏在哪道题 → 原回答依据 → 具体改什么 → 复测结果”展开。默认展开第一条真实漏题，多题可切换，同题各平台分别保留；详细行动不展开到概览。选择发送项目限定的 `geo-competitor-changed` 事件，立即重读。
 
@@ -32,13 +32,13 @@
 
 进入模型审核前，必须有非空完整正文，以及采集器提供的 `CollectedAnswer.evidence={answerComplete:true,citationsComplete:true,citationSource:'native'}` 和合法原生 `citations`。这些完整性字段来自采集器，不能由审核模型自行声明。缺任一项时，`mention/citation` 都保留 `unknown`；搜索来源列表和正文普通 URL 不冒充平台原生引用。
 
-模型结果必须完整返回 `mention, citation, mentionEvidence, citationEvidence, officialUrls, answerComplete, limitations, mentionQuote, identity`；schema 严格校验，不补默认字段或修复后重试。`mention/citation` 只接受 `yes/no/unknown`，`identity` 为 `matched/unrecognized/excluded/ambiguous/absent`，两项依据不得为空。程序进一步校验：
+模型结果必须完整返回 `mention, citation, mentionEvidence, citationEvidence, officialUrls, answerComplete, limitations, mentionQuote, identity`；schema 严格校验。校验前只做少量规范化：`mentionQuote` 为 null 时记为空字符串，`identity` 同义写法归一，未提及、无摘录且缺 `identity` 时记为 `absent`；不补其他字段。`mention/citation` 只接受 `yes/no/unknown`，`identity` 为 `matched/unrecognized/excluded/ambiguous/absent`，两项依据不得为空。程序进一步校验：
 
 - 提及摘录须逐字存在于正文；`mention:yes` 须含项目名/别名、身份为 `matched`，并排除已知同名对象。正文含项目名时，不能无依据判 `no`；明确不认识该项目可为 `no + unrecognized`。
 - `citation:yes` 的 `officialUrls` 必须来自本次原生引用，且属于项目官网、仓库或已登记的自有已发布内容。存在自有原生引用却判 `no`、未确认引用却返回已确认链接，均不采用。
 - 不完整回答的两项结论必须为 `unknown`；未知或不完整必须给出 `limitations`。字段或语义校验失败，整条审核保存为 `failed` 和两项 `unknown`。
 
-启用订阅分析时使用所选 ChatGPT 模型，否则使用 API 分析模型。每条最多一次请求，不自动重试或切换供应商；输入与超时上限从 [回答审核参数](../../../../skills/answer-evidence-review/parameters.json) 读取，默认输入含消息和 schema 最多 32 KiB、API 超时 45 秒、订阅分析超时 180 秒。超出材料上限保留原文待核实，不截断。缺配置、模型失败或超时也保存未知及原因；持久化错误继续传给调用方，不能伪报审核已保存。
+统一使用设置中保存的 API 分析模型。传输层不自动重试，也不切换供应商；回复不符合 schema 时，同一模型最多再请求一次。输入与超时上限从 [回答审核参数](../../../../skills/answer-evidence-review/parameters.json) 读取，默认输入含消息和 schema 最多 32 KiB，单条审核（含这次重问）总超时 45 秒。超出材料上限保留原文待核实，不截断。缺配置、模型失败或超时也保存未知及原因；持久化错误继续传给调用方，不能伪报审核已保存。
 
 源码：[answer-audit](../../../../src/lib/geo/answer-audit.ts)、[browser-collection](../../../../src/lib/geo/browser-collection.ts)、[采集证据类型](../../../../src/lib/geo/providers/types.ts)。
 
