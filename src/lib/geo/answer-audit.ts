@@ -3,10 +3,8 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
 import { readAgentParameters, readAgentText } from './agent-files';
-import { requireGeoModelConnection, shouldUseChatGPTSubscription, type GeoStructuredModel } from './connection-settings';
+import { requireGeoModelConnection, type GeoStructuredModel } from './connection-settings';
 import { singleRequestModel } from './connection-test';
-import { getChatGPTStatus } from './chatgpt-auth';
-import ChatGPTModel, { type ChatGPTInferenceMetadata } from './chatgpt-model';
 import { saveAnswerAudit } from './answer-audit-store';
 import { withFailureReason } from './model-failure';
 import type { AnswerAuditRecord, AuditedCompetitor } from './overview-metrics';
@@ -20,7 +18,6 @@ import type { GeoSeed } from './types';
 const parameterSchema = z.object({
   inputLimitBytes: z.number().int().positive(),
   apiTimeoutMs: z.number().int().positive(),
-  subscriptionTimeoutMs: z.number().int().positive(),
   temperature: z.number().min(0).max(2),
   maxTokens: z.number().int().positive(),
 }).strict();
@@ -463,7 +460,6 @@ export async function analyzeResearchObservation(
   let audit: AnswerAuditRecord;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempted = false;
-  let inference: ChatGPTInferenceMetadata | undefined;
   let validated: { result: ModelResult; issue?: string } | undefined;
   const controller = new AbortController();
   try {
@@ -493,15 +489,8 @@ export async function analyzeResearchObservation(
       } else {
         let model = options.model;
         if (!model) {
-          // Only route post-search audits; other Agent operations keep their API model.
-          // A failed subscription request must never retry through another provider.
-          const subscription = shouldUseChatGPTSubscription(getChatGPTStatus());
-          const analysisTimeout = subscription ? parameters.subscriptionTimeoutMs : parameters.apiTimeoutMs;
-          model = subscription
-            ? new ChatGPTModel({ signal: controller.signal, timeoutMs: analysisTimeout,
-              onMetadata: (metadata) => { inference = metadata; } })
-            : singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
-          timer = setTimeout(() => controller.abort(), analysisTimeout);
+          model = singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
+          timer = setTimeout(() => controller.abort(), parameters.apiTimeoutMs);
         }
         attempted = true;
         const ask = () => model.generateObject({ schema: resultSchema, messages, prepare: normalizeReply,
@@ -553,9 +542,5 @@ export async function analyzeResearchObservation(
   // Evidence storage failures must surface as write failures, not model failures.
   if (validated) options.onValidatedResult?.(validated.result, validated.issue);
   // Do not turn a failed write into a successful audit response.
-  if (inference) {
-    audit.analysisModel = inference.model;
-    if (inference.reasoningEffort) audit.reasoningEffort = inference.reasoningEffort;
-  }
   return persist(audit);
 }

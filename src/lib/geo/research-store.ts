@@ -1,7 +1,6 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { loadInitialResearch } from './project-data';
 import { ensureProjectRelationalData, syncObservationToRelational } from './db/migrate';
@@ -116,7 +115,7 @@ function initializeResearch(db: Database.Database, projectId: string): void {
   }
 }
 
-/** Use the existing project database without importing store.ts or its scheduler. */
+/** Use the existing project database without importing store.ts. */
 function inDatabase<T>(projectId: string, operation: (db: Database.Database, projectId: string) => T, connection?: Database.Database): T {
   const id = resolveGeoProject(projectId);
   if (connection) {

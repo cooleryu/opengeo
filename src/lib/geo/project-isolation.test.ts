@@ -8,7 +8,6 @@ import { NextRequest } from 'next/server';
 import { GET as readEvidence } from '@/app/api/geo/evidence/route';
 import { currentGeoProject, evidenceLocation, withGeoProject } from './projects';
 import { claimTask, dataDirectory, getGeoState, getTask, handleGeoAction, releaseTask, saveTask, taskIsBusy, updateTask } from './store';
-import { tickGeoScheduler } from './scheduler';
 
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'opengeo-project-isolation-'));
 const previousDataDirectory = process.env.DATA_DIR;
@@ -66,28 +65,17 @@ test('concurrent async operations and locks retain their own project', async () 
   });
 });
 
-test('scheduler visits both projects and evidence reads use the selected project root', async () => {
+test('evidence reads use the selected project root, even when run ids repeat across projects', async () => {
   for (const projectId of ['sample-project', 'sample-project-two']) withGeoProject(projectId, () => {
     const task = getGeoState().tasks.find(item => item.goal === `${projectId} isolation check`)!;
     updateTask(task.id, current => {
-      current.status = 'monitoring';
-      current.implementation = { kind: 'rehearsal', note: 'test only', url: '', at: new Date().toISOString() };
-      current.monitor.enabled = true;
-      current.monitor.nextRunAt = '2000-01-01T00:00:00.000Z';
-      current.monitor.queryIds = []; // Fails before any collection can start.
       current.runs.push({ id: 'same-run-id', at: '', measurementAt: '', mode: 'replay', status: 'failed', queryCount: 0, completedCount: 0, hitCount: null, resultCount: 0, cost: 0, summary: 'test only', questions: [] });
     });
     const { target } = evidenceLocation('data/geo-evidence/same-run-id/run.json');
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, JSON.stringify({ projectId }));
   });
-  await withGeoProject('sample-project-two', tickGeoScheduler);
   for (const projectId of ['sample-project', 'sample-project-two']) {
-    withGeoProject(projectId, () => {
-      const task = getGeoState().tasks.find(item => item.goal === `${projectId} isolation check`)!;
-      assert.equal(task.status, 'failed');
-      assert.equal(task.monitor.enabled, false);
-    });
     const response = await readEvidence(new NextRequest(`http://localhost/api/geo/evidence?project=${projectId}&path=data/geo-evidence/same-run-id/run.json`));
     assert.equal(response.status, 200);
     assert.equal(JSON.parse((await response.json()).content).projectId, projectId);

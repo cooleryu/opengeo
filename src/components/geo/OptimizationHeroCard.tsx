@@ -20,6 +20,7 @@ import {
   fetchOptimizationSnapshot,
   readCachedOptimizationSnapshot,
 } from '@/lib/geo/optimization-client-cache';
+import { classifyRetest } from '@/lib/geo/optimization/retest-verdict';
 import type { OptimizationRunViewModel } from '@/lib/geo/optimization/types';
 import {
   estimateReadingMinutes,
@@ -759,40 +760,28 @@ export default function OptimizationHeroCard({
     );
   }
 
-  // 4. Completed: distinguish indexing window, overdue stale retest ("Retest due"), and genuine post-window re-audit
+  // 4. Completed: a retest before indexing is unconfirmed whichever way it moved, and after
+  // indexing a one-answer gain is too small to call; only a larger gain shows as a win.
   if (effectiveStatus === 'completed' && run) {
-    const hasImprovement = retestSummary
-      ? retestSummary.afterMentionYes > retestSummary.beforeMentionYes ||
-        retestSummary.afterCitationYes > retestSummary.beforeCitationYes
-      : false;
     const compared = retestSummary?.comparedCount ?? 0;
     const beforeM = retestSummary?.beforeMentionYes ?? 0;
     const afterM = retestSummary?.afterMentionYes ?? 0;
     const beforeC = retestSummary?.beforeCitationYes ?? 0;
     const afterC = retestSummary?.afterCitationYes ?? 0;
-
-    const shippedMs = latestShippedAt ? Date.parse(latestShippedAt) : NaN;
-    const elapsedHours =
-      mountNowMs !== null && Number.isFinite(shippedMs)
-        ? Math.max(0, (mountNowMs - shippedMs) / 3_600_000)
-        : null;
     const retestIso = retestSummary?.latestRetestAt ?? run.updatedAt;
-    const retestMs = retestIso ? Date.parse(retestIso) : NaN;
-    const retestAfterShipHours =
-      Number.isFinite(shippedMs) && Number.isFinite(retestMs)
-        ? (retestMs - shippedMs) / 3_600_000
-        : null;
-    const retestRanAfterWindow =
-      elapsedHours === null ? true : retestAfterShipHours !== null && retestAfterShipHours >= 72;
-
-    const withinIndexingWindow =
-      !hasImprovement && !retestRanAfterWindow && elapsedHours !== null && elapsedHours < 7 * 24;
-    const retestDue =
-      !hasImprovement && !retestRanAfterWindow && elapsedHours !== null && elapsedHours >= 7 * 24;
+    const { verdict, elapsedHours, retestAfterShipHours } = classifyRetest({
+      before: { mention: beforeM, citation: beforeC },
+      after: { mention: afterM, citation: afterC },
+      shippedAtMs: latestShippedAt ? Date.parse(latestShippedAt) : null,
+      retestAtMs: retestIso ? Date.parse(retestIso) : null,
+      nowMs: mountNowMs,
+    });
+    const hasImprovement = verdict === 'lift';
+    const tooSmall = verdict === 'too_small';
     const indexingDay =
       elapsedHours !== null ? Math.min(7, Math.max(1, Math.floor(elapsedHours / 24) + 1)) : 1;
 
-    if (withinIndexingWindow) {
+    if (verdict === 'indexing_window') {
       return (
         <section
           className="ohc-stage is-retest"
@@ -817,8 +806,8 @@ export default function OptimizationHeroCard({
               </h2>
               <p className="ohc-why">
                 {isEn
-                  ? `Early re-checks (${beforeM} → ${afterM} across ${compared} answers) hit pre-index caches rather than reflecting the new docs.${topNextOutreach ? ' Tackle the top AI-cited outreach channel next while indexing settles.' : ''}`
-                  : `刚推送完不久重测（${beforeM} → ${afterM}，共 ${compared} 条）多半命中旧缓存，不代表修改无效。${topNextOutreach ? '等待期间建议先推进排名第一的外链/榜单曝光渠道。' : ''}`}
+                  ? `This early re-check (mentions ${beforeM} → ${afterM} across ${compared} answers) ran before search engines indexed the change, and single runs move on their own. Up or flat, treat it as unconfirmed until a retest after indexing.${topNextOutreach ? ' Tackle the top AI-cited outreach channel next while indexing settles.' : ''}`
+                  : `这次复测（提及 ${beforeM} → ${afterM}，共 ${compared} 条）在搜索引擎收录前就跑了，单次回答本身也会上下浮动。无论升还是没变，都先不算数，收录后再复测确认。${topNextOutreach ? '等待期间建议先推进排名第一的外链/榜单曝光渠道。' : ''}`}
               </p>
               {renderTopCitedStrip(visibleCitedSources, isEn)}
             </div>
@@ -835,7 +824,7 @@ export default function OptimizationHeroCard({
       );
     }
 
-    if (retestDue && elapsedHours !== null) {
+    if (verdict === 'retest_due' && elapsedHours !== null) {
       const liveDays = Math.floor(elapsedHours / 24);
       const earlyCheckHours = Math.max(1, Math.round(Math.max(0, retestAfterShipHours ?? 0)));
       return (
@@ -915,9 +904,13 @@ export default function OptimizationHeroCard({
                   ? isEn
                     ? 'Retest completed'
                     : '本轮改进已完成复测'
-                  : isEn
-                    ? 'Retest · No lift after indexing window'
-                    : '收录期后复测 · 暂未见明显提升'}
+                  : tooSmall
+                    ? isEn
+                      ? 'Retest · Too small to call'
+                      : '复测 · 变化太小，暂不下结论'
+                    : isEn
+                      ? 'Retest · No lift after indexing window'
+                      : '收录期后复测 · 暂未见明显提升'}
               </span>
             </div>
             <h2 className="ohc-headline">
@@ -925,21 +918,29 @@ export default function OptimizationHeroCard({
                 ? isEn
                   ? 'Before vs after comparison shows movement'
                   : '已完成改进前后的同题表现对比'
-                : topNextOutreach
-                  ? formatNextOutreachHeadline(topNextOutreach, 'post_window', isEn)
-                  : isEn
-                    ? 'No mention or citation lift yet'
-                    : '本轮上线并复测后，暂未出现新增提及或引用'}
+                : tooSmall
+                  ? isEn
+                    ? 'Up by one answer: within normal run-to-run variation'
+                    : '只多了 1 条，仍在回答正常波动范围内'
+                  : topNextOutreach
+                    ? formatNextOutreachHeadline(topNextOutreach, 'post_window', isEn)
+                    : isEn
+                      ? 'No mention or citation lift yet'
+                      : '本轮上线并复测后，暂未出现新增提及或引用'}
             </h2>
             <p className="ohc-why">
               {retestSummary
                 ? isEn
                   ? hasImprovement
                     ? `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}.`
-                    : `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. Open Action Plan to tackle the highest-impact cited lists next.`
+                    : tooSmall
+                      ? `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. A single answer can change between runs on its own, so let your next round confirm it before counting it as a win.`
+                      : `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. Open Action Plan to tackle the highest-impact cited lists next.`
                   : hasImprovement
                     ? `共复测 ${compared} 条问答：AI 提及从 ${beforeM} 条变为 ${afterM} 条，官网被引用从 ${beforeC} 条变为 ${afterC} 条。`
-                    : `共复测 ${compared} 条问答：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。打开「行动计划」按推荐顺序逐项拿下外部高引用渠道。`
+                    : tooSmall
+                      ? `共复测 ${compared} 条问答：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。单条回答在两次运行之间本来就可能变化，等下一轮确认后再算成效。`
+                      : `共复测 ${compared} 条问答：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。打开「行动计划」按推荐顺序逐项拿下外部高引用渠道。`
                 : run.statusMessage ||
                   (isEn
                     ? 'Inspect answer-by-answer comparisons or start a new round.'

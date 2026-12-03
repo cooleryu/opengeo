@@ -3,7 +3,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { analyzeResearchObservation } from './answer-audit';
-import { requireChatGPTLocalRequest } from './chatgpt-local-request';
+import { requireLocalRequest } from './local-request';
 import type { GeoStructuredModel } from './connection-settings';
 import { ensureProjectRelationalData, withProjectDb } from './db';
 import { attachOverviewData } from './overview-data';
@@ -95,7 +95,7 @@ type Capture = { version: 1; storedAt: string; input: CaptureInput };
 
 /** This endpoint may start the configured analysis model, so require local same-origin JSON. */
 export function requireBrowserCollectionRequest(request: Request, mutation = false): void {
-  try { requireChatGPTLocalRequest(request, mutation); }
+  try { requireLocalRequest(request, mutation); }
   catch { throw BrowserCollectionError.coded('forbidden_origin', 403); }
 }
 

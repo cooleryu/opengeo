@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireChatGPTLocalRequest } from '@/lib/geo/chatgpt-local-request';
 import type { GeoLanguage } from '@/lib/geo/i18n';
+import { resolveRequestUiLanguage, translateServerCode } from '@/lib/geo/i18n-server';
+import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { OptimizationStateError } from '@/lib/geo/optimization';
 import {
   listOutreachActionsAsync,
@@ -22,7 +23,7 @@ function parseLang(value: unknown): GeoLanguage {
 
 export async function GET(request: NextRequest) {
   try {
-    requireChatGPTLocalRequest(request, false);
+    requireLocalRequest(request, false);
     const projectId = resolveGeoProject(request.nextUrl.searchParams.get('project'));
     const lang = parseLang(request.nextUrl.searchParams.get('lang'));
     const actions = await withGeoProject(projectId, () => listOutreachActionsAsync(projectId, lang));
@@ -31,13 +32,13 @@ export async function GET(request: NextRequest) {
       { headers: { 'Cache-Control': 'no-store' } },
     );
   } catch (error) {
-    return errorResponse(error);
+    return errorResponse(error, request);
   }
 }
 
 export async function POST(request: NextRequest) {
   try {
-    requireChatGPTLocalRequest(request, true);
+    requireLocalRequest(request, true);
     const body = (await request.json()) as Record<string, unknown>;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return NextResponse.json({ error: '请求格式无效。' }, { status: 400 });
@@ -129,11 +130,14 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ error: '不支持的外链或门面操作。' }, { status: 400 });
   } catch (error) {
-    return errorResponse(error);
+    return errorResponse(error, request);
   }
 }
 
-function errorResponse(error: unknown) {
+function errorResponse(error: unknown, request: NextRequest) {
+  if (error instanceof LocalRequestError) {
+    return NextResponse.json({ error: translateServerCode(resolveRequestUiLanguage(request), error.code) }, { status: error.status });
+  }
   const status =
     error instanceof OptimizationStateError || error instanceof GeoProjectError
       ? error.status

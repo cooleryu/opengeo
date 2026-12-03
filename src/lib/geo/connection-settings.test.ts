@@ -12,7 +12,6 @@ import {
   getGeoModelConnection,
   loadGeoModel,
   saveGeoConnectionSettings,
-  shouldUseChatGPTSubscription,
 } from './connection-settings';
 import { withGeoProject } from './projects';
 
@@ -140,13 +139,7 @@ test('saving takes effect on the next real model request without a restart', asy
   ]);
 });
 
-test('shouldUseChatGPTSubscription yields to configured API model when disconnected and supports GEMINI_API_KEY and DEEPSEEK_API_KEY env', () => {
-  assert.equal(shouldUseChatGPTSubscription({ enabled: false, connected: true }, true), false);
-  assert.equal(shouldUseChatGPTSubscription({ enabled: true, connected: false }, true), false);
-  assert.equal(shouldUseChatGPTSubscription({ enabled: true, connected: false }, false), true);
-  assert.equal(shouldUseChatGPTSubscription({ enabled: true, connected: true }, true), true);
-  assert.equal(shouldUseChatGPTSubscription({ enabled: true }, true), true);
-
+test('GEMINI_API_KEY and DEEPSEEK_API_KEY env select their providers', () => {
   Object.assign(process.env, { GEMINI_API_KEY: 'synthetic-gemini-key' });
   const geminiConn = getGeoModelConnection();
   assert.equal(geminiConn.provider, 'gemini');

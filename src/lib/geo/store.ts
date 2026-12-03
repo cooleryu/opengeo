@@ -5,8 +5,6 @@ import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getSeed } from './seed';
-import { getChatGPTStatus } from './chatgpt-auth';
-import { shouldUseChatGPTSubscription } from './connection-settings';
 import { readLocalProjectFile } from './project-data';
 import { getLatestResearch } from './research';
 import { getCompetitorCandidates } from './competitor-candidates';
@@ -34,7 +32,7 @@ import { reviewManualQuestion, saveManualQuestion } from './question-management'
 import type { GeoQuestionPlan, QuestionGenerationProgress } from './question-types';
 import { QuestionGenerationJobs } from './question-generation-job';
 import { getProjectOnboarding, getProjectOnboardingPlanningContext } from './project-onboarding-store';
-import type { AssetGovernanceInput, AssetGovernanceRecord, ClaimReviewRecord, GeoEvent, GeoFirstRunState, GeoMonitor, GeoRun, GeoState, GeoTask } from './types';
+import type { AssetGovernanceInput, AssetGovernanceRecord, ClaimReviewRecord, GeoEvent, GeoFirstRunState, GeoMonitor, GeoState, GeoTask } from './types';
 import type { GeoWorkflow, LegacyCollectionConfig, StrategyMemory, WorkflowQuestion } from './workflow-types';
 import { buildProjectOptimization, freezeProjectOptimization, preserveProjectOptimizationHistory, recoverUnreadProjectEvidence, setProjectOptimizationProgress, validateProjectOptimizationMode, type ProjectOptimizationDependencies } from './project-optimization';
 import { selectProjectDelivery } from './project-optimization-delivery';
@@ -71,16 +69,16 @@ function requireOwnedProposalTarget(task: GeoTask): void {
 }
 
 type Lock = { task_id: string; kind: string; started_at: string; run_id: string | null; mode: string | null; cost: number };
-type Runtime = { db?: Database.Database; workflowSchemaReady?: boolean; governanceSchemaReady?: boolean; schedulerRunning: boolean; schedulerVersion?: number; timer?: ReturnType<typeof setInterval>; ticking: boolean; generatingQuestions?: boolean };
+type Runtime = { db?: Database.Database; workflowSchemaReady?: boolean; governanceSchemaReady?: boolean; generatingQuestions?: boolean };
 const globalGeo = globalThis as typeof globalThis & { __openGeoRuntime?: Runtime; __openGeoProjectRuntimes?: Map<string, Runtime> };
-export const geoRuntime = globalGeo.__openGeoRuntime ??= { schedulerRunning: false, ticking: false };
+export const geoRuntime: Runtime = globalGeo.__openGeoRuntime ??= {};
 const projectRuntimes = globalGeo.__openGeoProjectRuntimes ??= new Map<string, Runtime>();
 function projectRuntime(): Runtime {
   const id = currentGeoProject();
   // Reuse the original connection and database for all pre-existing records.
   if (id === DEFAULT_PROJECT_ID) return geoRuntime;
   let runtime = projectRuntimes.get(id);
-  if (!runtime) { runtime = { schedulerRunning: false, ticking: false }; projectRuntimes.set(id, runtime); }
+  if (!runtime) { runtime = {}; projectRuntimes.set(id, runtime); }
   return runtime;
 }
 export const dataDirectory = projectDataDirectory;
@@ -280,7 +278,7 @@ function questionGenerationJobs(runtime: QuestionGenerationRuntime = {}): Questi
     assertReady: () => {
       if (projectRuntime().generatingQuestions) throw GeoError.coded('invalid_request', 409, { reason: 'question_busy' });
       getProjectOnboardingPlanningContext(projectId);
-      if (!runtime.generate && !getGeoModelSettings().modelConfigured && !shouldUseChatGPTSubscription(getChatGPTStatus(), false)) {
+      if (!runtime.generate && !getGeoModelSettings().modelConfigured) {
         throw GeoError.coded('model_not_configured', 400);
       }
     },
@@ -440,8 +438,9 @@ export function getGeoState(): GeoState {
       liveSearchConfigured: false,
       collectionProviders: [],
       modelConfigured: model.modelConfigured, modelName: model.modelName,
-      questionModelConfigured: shouldUseChatGPTSubscription(getChatGPTStatus(), model.modelConfigured) || model.modelConfigured,
-      mode: 'demo', schedulerRunning: geoRuntime.schedulerRunning,
+      questionModelConfigured: model.modelConfigured,
+      // Kept for API compatibility: there is no background scheduler any more.
+      mode: 'demo', schedulerRunning: false,
     },
   };
 }

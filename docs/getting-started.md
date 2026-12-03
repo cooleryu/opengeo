@@ -94,7 +94,7 @@ When you paste, paste the whole answer and every link, not the one sentence you 
 
 *Question detail — click any prompt from Overview to inspect the exact saved answer and see which competitors appeared instead of you.*
 
-For the first pass, run the questions the workbench already prepared (up to 8) on one or two platforms you actually care about. That is enough to see the direction: which questions name you, which cite a competitor comparison page, which return no link to your site at all.
+For the first pass, run the questions the workbench already prepared (up to 8) on one or two platforms you actually care about. That is enough to see the direction: which questions name you, which cite a competitor comparison page, which return no link to your site at all. Not sure yet? Start with the one-minute check on the Overview: it asks one question on Google AI Overview, needs no sign-in, and shows what a saved answer looks like before you commit to a full round.
 
 ## 3 · Break down the winners, review each draft, and retest with the original question
 
@@ -124,10 +124,11 @@ flowchart TD
 
 ## Cost and local data
 
-Four things hold true however you use it.
+Five things hold true however you use it.
 
 - Browsing past answers, adjusting settings and reading drafts costs nothing. No request leaves your machine until you start something.
-- Requests go out only when you trigger them: project analysis, an online question, draft generation, a retest. Those calls hit the accounts you configured and are billed by that provider at their own rates. A question asked once is one call, and an idle workbench does not keep spending.
+- Requests go out only when you trigger them: project analysis, collecting answers, draft generation, a retest. Those calls hit the model account you configured and are billed by that provider at their own rates, and an idle workbench does not keep spending. Answers are captured in your own browser rather than through a search API, but every answer you save — one per question per platform — usually takes two or three model calls: one to read the answer page (one more each time it was still loading), then one to check mentions and citations. A full round of 8 questions on ChatGPT and Google is 16 answers, so roughly 32 to 48 calls.
+- Collection is paced the way a person would ask, so a full round takes a while: plan on a minute or more per answer, which puts 16 answers at 15 minutes or longer. The one-minute check on the Overview asks a single question on Google AI Overview first.
 - API keys, login state and the project database live in local files on your computer, not on anyone's server. Keep those files out of public commits.
 - Stopping the local service loses nothing. Start it again and continue where you stopped; with the service down, the UI simply will not open.
 
@@ -151,7 +152,7 @@ They overlap on watching, and diverge on what happens after you see the number. 
 
 | | Asking AI by hand plus a spreadsheet | Paid monthly SaaS (Otterly.AI, Peec AI, Profound) | Monitoring-only open source (Elmo, Gego, Limelit Open) | OpenGEO local workbench |
 | --- | --- | --- | --- | --- |
-| Cost | Free, costs your time | Monthly subscription, usually scaled by questions and engines | Free software, you host and maintain it | Open source and free; you pay only your own model and search usage |
+| Cost | Free, costs your time | Monthly subscription, usually scaled by questions and engines | Free software, you host and maintain it | Open source and free; you pay only the model calls made on your own key |
 | Who runs collection | You, by hand, whenever you remember | The vendor, on a schedule, while your laptop is closed | Your server or CLI | Your machine, whenever you start the service |
 | What gets captured | Whatever you bothered to paste | ChatGPT, Google AI Overviews, AI Mode, Gemini, Claude, Perplexity, Copilot and more, where supported | Scheduled prompts across several engines, with citations and mentions captured | ChatGPT and Google AI Overviews from your own browser session, plus manual incognito paste |
 | What you get out | A pile of rows and your own judgement | Dashboards, share of voice, trend lines, weekly reports | Mention and citation counts in a hosted dashboard | Full answer text with citation links, a winner breakdown, a draft per gap, and a same-question retest |

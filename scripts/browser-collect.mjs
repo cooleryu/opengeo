@@ -8,6 +8,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { collectBrowserQuestion, submitBrowserCapture } from './browser-collector.mjs';
+import { browserLaunchFailureCode, collectFailureReason, endsRound, formatCollectEvent } from './collect-events.mjs';
 
 // The browser remains the collection surface. This command never reads cookies
 // or subscription credentials and never substitutes an API answer for a web answer.
@@ -63,6 +64,22 @@ const questionFilter = args.questions
   ? new Set(String(args.questions).split(',').map((item) => item.trim()).filter(Boolean))
   : null;
 
+// The in-app runner passes --events true and reads progress only from these lines (collect-events.mjs).
+const emitEvents = args.events === 'true';
+function emit(event) {
+  if (emitEvents) console.log(formatCollectEvent(event));
+}
+// Writes to a pipe are asynchronous on macOS: let queued lines reach the runner before exiting.
+async function exitAfterFlush(code) {
+  await new Promise((resolve) => process.stdout.write('', resolve));
+  process.exit(code);
+}
+async function failRound(reason, message) {
+  emit({ type: 'failed', reason, detail: message });
+  console.error(message);
+  await exitAfterFlush(1);
+}
+
 async function finalizeRetestIfNeeded() {
   if (!optimizationRunId || !args.project) return;
   try {
@@ -102,12 +119,12 @@ if (!args.project) {
 
 if (args.space && !/^\d+$/.test(args.space)) throw new Error('浏览器工作区编号无效。');
 
-const response = await fetch(`${base}/api/geo?project=${encodeURIComponent(args.project)}`);
-if (!response.ok) throw new Error('无法读取本地项目，请先启动 OpenGEO（npm run dev）。');
+const response = await fetch(`${base}/api/geo?project=${encodeURIComponent(args.project)}`).catch(() => null);
+if (!response?.ok) await failRound('app_unreachable', '无法读取本地项目，请先启动 OpenGEO（npm run dev）。');
 const state = await response.json();
 const batch = state.latestResearch;
 if (!batch?.questions?.length) {
-  throw new Error('当前项目还没有已确认的研究问题批次，请先在概览页面确认问题。');
+  await failRound('no_questions', '当前项目还没有已确认的研究问题批次，请先在概览页面确认问题。');
 }
 
 function resolveBatchLanguage() {
@@ -178,6 +195,9 @@ if (args.question) {
       q[language] &&
       (!questionFilter || questionFilter.has(q.id)),
   );
+  if (questionFilter && !activeQuestions.length) {
+    await failRound('no_questions', '所选问题不在当前已确认的问题里，或没有对应语言的问法。');
+  }
   // Alternate platforms question by question: each platform's own cooldown then runs
   // while the other platform is being searched, so a round takes about half as long
   // without either site seeing faster traffic.
@@ -210,14 +230,16 @@ if (args.question) {
     }
   }
   if (!queue.length) {
+    emit({ type: 'nothing_to_do' });
     console.log(`当前批次全部问题已完成 ${engines.join(' / ')} (${language}) 采集，无需重复运行（如需重采请加 --force true）。`);
     await finalizeRetestIfNeeded();
-    process.exit(0);
+    await exitAfterFlush(0);
   }
   console.log(`准备连采项目 ${state.project?.name || args.project}（语言: ${language}，共 ${queue.length} 项，降频=${humanPace ? '开启' : '关闭'}）…`);
 }
 
 console.log(`[QUEUE_READY] total: ${queue.length} language: ${language} driver: ${driver}`);
+emit({ type: 'queue', total: queue.length });
 
 function createLineReader(stream) {
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -280,7 +302,7 @@ async function openChromeWorkspace() {
     { channel: 'msedge', label: 'Microsoft Edge' },
     { channel: undefined, label: 'Chromium' },
   ];
-  let lastErr;
+  const launchErrors = [];
   for (const candidate of candidates) {
     try {
       const context = await chromium.launchPersistentContext(profileDir, {
@@ -294,15 +316,26 @@ async function openChromeWorkspace() {
         close: () => context.close().catch(() => {}),
       };
     } catch (err) {
-      lastErr = err;
+      launchErrors.push(err);
     }
   }
-  const detail = lastErr instanceof Error ? ` (${lastErr.message})` : '';
-  throw new Error(`未检测到可用的本机 Chrome / Edge / Chromium 浏览器，请先安装 Google Chrome。${detail}`);
+  const lastErr = launchErrors.at(-1);
+  const detail = lastErr instanceof Error ? ` (${lastErr.message.split('\n')[0]})` : '';
+  const code = browserLaunchFailureCode(launchErrors);
+  const error = new Error(code === 'BROWSER_NOT_FOUND'
+    ? `未检测到可用的本机 Chrome / Edge / Chromium 浏览器，请先安装 Google Chrome。${detail}`
+    : `本机浏览器没能启动；如果上一轮的 OpenGEO 浏览器窗口还开着，请先关掉。${detail}`);
+  error.code = code;
+  throw error;
 }
 
 async function runChromeDriver() {
-  const workspace = await openChromeWorkspace();
+  let workspace;
+  try {
+    workspace = await openChromeWorkspace();
+  } catch (error) {
+    await failRound(collectFailureReason(error), error instanceof Error ? error.message : String(error));
+  }
   const lineReader = createLineReader(process.stdin);
   const isBatch = !args.question;
   const engineCooldowns = { chatgpt: [38000, 52000], google: [28000, 42000] };
@@ -331,7 +364,9 @@ async function runChromeDriver() {
 
   await ensureActivePage();
   console.log(`[BROWSER_READY] browser: ${workspace.browserLabel} total: ${queue.length} language: ${language} humanPace: ${humanPace}`);
+  emit({ type: 'browser_ready' });
 
+  let savedCount = 0;
   let reviewPendingCount = 0;
   let failedCount = 0;
   let skipNextCooldown = false;
@@ -347,6 +382,7 @@ async function runChromeDriver() {
         let remainingMs = Math.max(stepWait, engineRemaining);
         while (remainingMs > 0) {
           console.log(`[防封停等待] 间隔 ${Math.ceil(remainingMs / 1000)}s 后采集 ${item.engine} (${item.questionId})…`);
+          emit({ type: 'cooldown', seconds: Math.ceil(remainingMs / 1000) });
           const chunk = Math.min(5000, remainingMs);
           await sleep(chunk);
           remainingMs -= chunk;
@@ -355,15 +391,19 @@ async function runChromeDriver() {
       skipNextCooldown = false;
       await ensureActivePage();
       console.log(`[${i + 1}/${queue.length}] ${item.questionId} (${item.engine}, ${item.language}): ${item.query}`);
+      emit({ type: 'item_start', index: i + 1, total: queue.length, questionId: item.questionId, engine: item.engine, query: item.query });
       // A platform's cooldown counts from when it was asked, not from when our own review finished.
       lastByEngine[item.engine] = Date.now();
       try {
-        await collectBrowserQuestion({ page: () => activePage }, item);
+        await collectBrowserQuestion({ page: () => activePage }, item, { onStage: (stage) => emit({ type: 'stage', stage }) });
+        savedCount += 1;
+        emit({ type: 'item_saved' });
       } catch (stepError) {
         const message = stepError?.message ?? String(stepError);
         if (isBatch && (stepError?.code === 'REVIEW_PENDING' || /回答已入库.*(?:审核仍待核实|模型分析失败)/.test(message))) {
           reviewPendingCount += 1;
           console.log(`[已入库待核实] ${item.questionId} (${item.engine})：${message} — 继续下一题。`);
+          emit({ type: 'item_saved', reviewPending: true });
           continue;
         }
         const needsHumanAction =
@@ -373,6 +413,7 @@ async function runChromeDriver() {
           await activePage?.bringToFront().catch(() => {});
           console.error(message);
           console.error('[NEEDS_BROWSER_HANDOFF]');
+          emit({ type: 'handoff', reason: stepError?.handoffReason ?? 'unknown', detail: message });
           if (interactiveHandoff || process.stdin.isTTY) {
             if (process.stdin.isTTY && !interactiveHandoff) {
               console.error('请在打开的 Chrome 窗口完成验证或登录后，按回车继续（输入 stop 并回车可终止）…');
@@ -384,28 +425,37 @@ async function runChromeDriver() {
               skipNextCooldown = true;
               i -= 1;
               console.log(`[HANDOFF_RESUMED] 已恢复采集 ${item.questionId}`);
+              emit({ type: 'handoff_resumed' });
               continue;
             }
           }
           throw stepError;
         }
+        const reason = collectFailureReason(stepError);
+        if (endsRound(reason)) throw stepError;
         if (isBatch && i + 1 < queue.length) {
           failedCount += 1;
           console.log(`[单题跳过] ${item.questionId} (${item.engine}) 采集失败：${message} — 继续下一题。`);
+          emit({ type: 'item_skipped', reason, detail: message });
           continue;
         }
         if (isBatch && failedCount < queue.length - 1) {
           failedCount += 1;
           console.log(`[单题跳过] ${item.questionId} (${item.engine}) 采集失败：${message}`);
+          emit({ type: 'item_skipped', reason, detail: message });
           continue;
         }
         throw stepError;
       }
     }
-    await finalizeRetestIfNeeded();
+    // Only finalize a retest when the round completed without skipped answers.
+    if (failedCount === 0) await finalizeRetestIfNeeded();
     console.log(`本轮批量采集完成（跳过失败: ${failedCount}，待人工核实: ${reviewPendingCount}）！请刷新 OpenGEO 概览查看最新表现。`);
+    emit({ type: 'done', saved: savedCount + reviewPendingCount, skipped: failedCount });
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    emit({ type: 'failed', reason: collectFailureReason(error), detail: message });
+    console.error(message);
     process.exitCode = 1;
   } finally {
     process.off('SIGTERM', handleSignal);
@@ -415,10 +465,23 @@ async function runChromeDriver() {
   }
 }
 
+const ITEM_ERROR_MARKER = '__OPENGEO_ITEM_ERROR__';
+
+function readItemError(text) {
+  const at = text.lastIndexOf(ITEM_ERROR_MARKER);
+  if (at < 0) return null;
+  try {
+    return JSON.parse(text.slice(at + ITEM_ERROR_MARKER.length).split(/\r?\n/)[0]);
+  } catch {
+    return null;
+  }
+}
+
 async function runEgoDriver() {
   const defaultSpaceName = `OpenGEO 批量采集 ${args.project}`;
   const requestedSpaceId = args.space ? Number(args.space) : null;
   const collectorUrl = new URL('./browser-collector.mjs', import.meta.url).href;
+  const eventsUrl = new URL('./collect-events.mjs', import.meta.url).href;
   const isBatch = !args.question;
   const engineCooldowns = { chatgpt: [38000, 52000], google: [28000, 42000] };
   const randomBetween = (min, max) => min + Math.floor(Math.random() * Math.max(1, max - min + 1));
@@ -572,7 +635,9 @@ console.log('__EGO_SPACE_INIT__' + JSON.stringify({ spaceId: task.spaceId, owned
 `;
     const initRes = await runEgoScript(initScript, { forwardOutput: false });
     if (initRes.spawnError) {
-      console.error('未检测到 ego-browser（可使用 --driver chrome 切换本机 Chrome 驱动）。');
+      const message = '未检测到 ego-browser（可使用 --driver chrome 切换本机 Chrome 驱动）。';
+      emit({ type: 'failed', reason: 'browser_launch_failed', detail: message });
+      console.error(message);
       process.exitCode = 1;
       return;
     }
@@ -583,17 +648,21 @@ console.log('__EGO_SPACE_INIT__' + JSON.stringify({ spaceId: task.spaceId, owned
         .map((line) => line.replace(/^\[error\]\s*/i, '').trim())
         .filter((line) => line && !line.startsWith("ego's nodejs process exited"))
         .join('\n');
-      if (cleanedErr) console.error(cleanedErr);
-      else console.error(`无法初始化 Ego Lite 采集工作区（退出码 ${initRes.code}）。`);
+      const message = cleanedErr || `无法初始化 Ego Lite 采集工作区（退出码 ${initRes.code}）。`;
+      if (!stopping) emit({ type: 'failed', reason: 'browser_launch_failed', detail: message });
+      console.error(message);
       process.exitCode = stopping ? 130 : (initRes.code || 1);
       return;
     }
 
     const { spaceId, ownedByCollector } = JSON.parse(initMatch[1]);
     console.log(`[BROWSER_READY] browser: Ego Lite spaceId: ${spaceId} total: ${queue.length} language: ${language} humanPace: ${humanPace}`);
+    emit({ type: 'browser_ready', spaceId });
 
+    let savedCount = 0;
     let reviewPendingCount = 0;
     let failedCount = 0;
+    let lastFailure = null;
     for (let i = 0; i < queue.length; i += 1) {
       if (stopping) break;
       const item = queue[i];
@@ -609,6 +678,7 @@ console.log('__EGO_SPACE_INIT__' + JSON.stringify({ spaceId: task.spaceId, owned
           const now = Date.now();
           if (now - lastLogAt >= 4800) {
             console.log(`[防封停等待] 间隔 ${Math.ceil(remainingMs / 1000)}s 后采集 ${item.engine} (${item.questionId})…`);
+            emit({ type: 'cooldown', seconds: Math.ceil(remainingMs / 1000) });
             lastLogAt = now;
           }
           const chunk = Math.min(1000, remainingMs);
@@ -619,13 +689,23 @@ console.log('__EGO_SPACE_INIT__' + JSON.stringify({ spaceId: task.spaceId, owned
       if (stopping) break;
 
       console.log(`[${i + 1}/${queue.length}] ${item.questionId} (${item.engine}, ${item.language}): ${item.query}`);
+      emit({ type: 'item_start', index: i + 1, total: queue.length, questionId: item.questionId, engine: item.engine, query: item.query });
+      // With --events the item script reports its stages, and its failure reason back to this process.
       const itemScript = `
 const { collectBrowserQuestion } = await import(${JSON.stringify(collectorUrl)});
+const { collectFailureReason, formatCollectEvent } = await import(${JSON.stringify(eventsUrl)});
+const emitEvents = ${JSON.stringify(emitEvents)};
 ${acquireSpaceFn}
 const { task, activePage } = await acquireCollectionSpace(${JSON.stringify(spaceId)}, null);
 try {
-  await collectBrowserQuestion({ page: () => activePage }, ${JSON.stringify(item)});
+  await collectBrowserQuestion({ page: () => activePage }, ${JSON.stringify(item)}, {
+    onStage: (stage) => { if (emitEvents) console.log(formatCollectEvent({ type: 'stage', stage })); },
+  });
 } catch (error) {
+  if (emitEvents) {
+    console.log(${JSON.stringify(ITEM_ERROR_MARKER)} + JSON.stringify({ reason: collectFailureReason(error),
+      handoffReason: error?.handoffReason ?? null, message: error?.message ?? String(error) }));
+  }
   const needsHumanAction =
     error?.code === 'NEEDS_HUMAN_HANDOFF' ||
     /人工验证|风控|限流|人工校验|需要先登录/.test(error?.message ?? '');
@@ -648,17 +728,24 @@ try {
       if (stopping) break;
       if (stepRes.code !== 0) {
         if (stepRes.spawnError) {
-          console.error('未检测到 ego-browser（可使用 --driver chrome 切换本机 Chrome 驱动）。');
+          const message = '未检测到 ego-browser（可使用 --driver chrome 切换本机 Chrome 驱动）。';
+          emit({ type: 'failed', reason: 'browser_launch_failed', detail: message });
+          console.error(message);
           process.exitCode = 1;
           return;
         }
         const combined = `${stepRes.errText}\n${stepRes.outText}`;
+        const itemError = readItemError(combined);
+        const reason = itemError?.reason ?? 'unknown';
+        const detail = itemError?.message ?? '';
         if (isBatch && (combined.includes('[REVIEW_PENDING]') || /回答已入库.*(?:审核仍待核实|模型分析失败)/.test(combined))) {
           reviewPendingCount += 1;
           console.log(`[已入库待核实] ${item.questionId} (${item.engine}) — 继续下一题。`);
+          emit({ type: 'item_saved', reviewPending: true });
           continue;
         }
         if (stepRes.sawHandoff) {
+          emit({ type: 'handoff', reason: itemError?.handoffReason ?? 'unknown', spaceId, detail });
           if (process.platform === 'darwin') {
             try {
               spawn('open', ['-a', 'ego lite'], { stdio: 'ignore', detached: true }).unref();
@@ -667,14 +754,19 @@ try {
           process.exitCode = stepRes.code || 1;
           return;
         }
-        if (isBatch && queue.length > 1) {
+        if (isBatch && queue.length > 1 && !endsRound(reason)) {
           failedCount += 1;
+          lastFailure = { reason, detail };
           console.log(`[单题跳过] ${item.questionId} (${item.engine}) 采集失败，继续下一题。`);
+          emit({ type: 'item_skipped', reason, detail });
           continue;
         }
+        emit({ type: 'failed', reason, detail });
         process.exitCode = stepRes.code || 1;
         return;
       }
+      savedCount += 1;
+      emit({ type: 'item_saved' });
     }
 
     if (stopping) {
@@ -691,11 +783,14 @@ await task.finish({ keep: [] });
       await runEgoScript(finishScript, { forwardOutput: false });
     }
     if (failedCount >= queue.length) {
+      emit({ type: 'failed', reason: lastFailure?.reason ?? 'unknown', detail: lastFailure?.detail ?? '' });
       process.exitCode = 1;
       return;
     }
-    await finalizeRetestIfNeeded();
+    // Only finalize a retest when the round completed without skipped answers.
+    if (failedCount === 0) await finalizeRetestIfNeeded();
     console.log(`本轮批量采集完成（跳过失败: ${failedCount}，待人工核实: ${reviewPendingCount}）！请刷新 OpenGEO 概览查看最新表现。`);
+    emit({ type: 'done', saved: savedCount + reviewPendingCount, skipped: failedCount });
   } finally {
     process.off('SIGTERM', stopEgoDriver);
     process.off('SIGINT', stopEgoDriver);

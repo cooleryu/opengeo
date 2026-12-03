@@ -39,7 +39,7 @@
 `settings.collectionProviders` 为 `{id,label,configured,missing:string[],model:string|null,costNote}[]`，id 范围为 `chatgpt|google`（当前由本地浏览器采集能力提供，服务端 `settings.collectionProviders` 可返回空数组）。
 `settings.liveSearchConfigured:boolean` 为历史兼容字段（当前固定 `false`，不再使用外部搜索 API key）。
 `settings.modelConfigured:boolean`、`modelName:string|null` 是配置存在性判断；`mode` 固定为 `'demo'`，不是本次任务真实/回放模式。
-`settings.schedulerRunning:boolean` 来自服务端进程内全局 scheduler 标志，不代表未来一定准时完成。
+`settings.schedulerRunning:boolean` 为历史兼容字段（当前固定 `false`，服务端已没有后台定时任务）。
 `questions/observations` 合并 seed、导入数据和符合旧完整固定题约束的 live run；失败/不完整 run 不替换为零命中。
 旧观测选取有同入口、固定题、全部完成等条件，不能用这些字段代表所有新研究入口的全部最新记录。
 源码：[geo route](../../../src/app/api/geo/route.ts)、[GeoState](../../../src/lib/geo/types.ts)、[getGeoState](../../../src/lib/geo/store.ts)。
@@ -76,9 +76,9 @@ GEO POST 若带 Origin，须与请求协议和 Host 一致；不带 Origin 不�
 
 后台只允许当前项目登记过的证据路径，校验解析/真实路径仍在允许目录；不能读取任意本地文件。运行文件 `data/geo-evidence/…` 按当前项目解析，兼容本地材料引用使用另行配置的根目录；公开版没有附带历史工作区引用。未知/不可读材料 404，路径非法 400，其他错误 500。
 
-当前最多返回前 **200,000 个 JS 字符**，无 `truncated/totalLength` 字段，不能保证长文件完整。响应 no-store；部分前端组件展开后缓存。内部会调用 getGeoState 组装白名单，但此路由自身不启动 scheduler。
+当前最多返回前 **200,000 个 JS 字符**，无 `truncated/totalLength` 字段，不能保证长文件完整。响应 no-store；部分前端组件展开后缓存。内部会调用 getGeoState 组装白名单。
 
-源码：[evidence route](../../../src/app/api/geo/evidence/route.ts)、[ContentEvidence](../../../src/components/geo/ContentEvidence.tsx)、[scheduler](../../../src/lib/geo/scheduler.ts)。
+源码：[evidence route](../../../src/app/api/geo/evidence/route.ts)、[ContentEvidence](../../../src/components/geo/ContentEvidence.tsx)。
 
 ## 当前协议边界与维护
 

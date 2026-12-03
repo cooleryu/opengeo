@@ -103,7 +103,9 @@ test('asks like a person, waits for the AI reader to see a finished answer, then
     { state: 'answer', observation, reader: { pageState: 'answer' }, resolvedLinks: [] },
   ]);
   const page = fakePage();
-  await collectBrowserQuestion(page, input, fast);
+  const stages = [];
+  await collectBrowserQuestion(page, input, { ...fast, onStage: stage => stages.push(stage) });
+  assert.deepEqual(stages, ['waiting', 'saving']);
   assert.deepEqual(page.calls.map(call => call[0]), ['goto', 'click', 'type', 'press']);
   assert.equal(page.calls[2][1], input.query);
   assert.deepEqual(pageReads.map(read => read.attempt), [1, 2]);
@@ -116,7 +118,8 @@ test('asks like a person, waits for the AI reader to see a finished answer, then
 test('a robot check hands the browser to the person and saves nothing', async () => {
   mount('<main><p>Our systems have detected unusual traffic</p></main>');
   const { input, submitted } = await setup([{ state: 'robot_check', message: 'unusual traffic', reader: null }]);
-  await assert.rejects(collectBrowserQuestion(fakePage(), input, fast), error => error.code === 'NEEDS_HUMAN_HANDOFF');
+  await assert.rejects(collectBrowserQuestion(fakePage(), input, fast),
+    error => error.code === 'NEEDS_HUMAN_HANDOFF' && error.handoffReason === 'robot_check');
   assert.equal(submitted.length, 0);
 });
 
@@ -124,7 +127,8 @@ test('ChatGPT asks the person to sign in before typing anything', async () => {
   mount('<header><button>Log in</button></header><main><div contenteditable="true"></div></main>', 'https://chatgpt.com/');
   const { input, pageReads } = await setup([]);
   const page = fakePage();
-  await assert.rejects(collectBrowserQuestion(page, { ...input, engine: 'chatgpt' }, fast), error => error.code === 'NEEDS_HUMAN_HANDOFF');
+  await assert.rejects(collectBrowserQuestion(page, { ...input, engine: 'chatgpt' }, fast),
+    error => error.code === 'NEEDS_HUMAN_HANDOFF' && error.handoffReason === 'sign_in');
   assert.deepEqual(page.calls.map(call => call[0]), ['goto']);
   assert.equal(pageReads.length, 0);
 });
@@ -178,4 +182,21 @@ test('hands unclickable input pages to the AI page reader instead of failing wit
   assert.equal(clickAttempts, 3);
   assert.equal(pageReads.length, 1);
   assert.equal(submitted.length, 0);
+});
+
+test('an answer that never settles is reported as a timeout, not saved', async () => {
+  mount('<main><textarea name="q"></textarea><p>Thinking…</p></main>');
+  const { input, submitted } = await setup([
+    { state: 'not_finished', message: 'Still generating', reader: null },
+    { state: 'not_finished', message: 'Still generating', reader: null },
+  ]);
+  await assert.rejects(collectBrowserQuestion(fakePage(), input, { ...fast, maxReads: 2 }), error => error.code === 'ANSWER_TIMEOUT');
+  assert.equal(submitted.length, 0);
+});
+
+test('a page reader without a model says so, so the round can stop instead of skipping every question', async () => {
+  mount('<main><textarea name="q"></textarea><p>SampleProject is a local tool.</p></main>');
+  const { input } = await setup([]);
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: 'No AI model is set up for reading pages.', code: 'model_not_configured' }), { status: 400 });
+  await assert.rejects(collectBrowserQuestion(fakePage(), input, fast), error => error.code === 'MODEL_NOT_CONFIGURED');
 });

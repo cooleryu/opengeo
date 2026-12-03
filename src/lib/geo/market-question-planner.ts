@@ -1,8 +1,6 @@
 import { z } from 'zod';
 import { readAgentParameters, readAgentText } from './agent-files';
 import { resolveAssetOwnership } from './asset-ownership';
-import { getChatGPTStatus } from './chatgpt-auth';
-import ChatGPTModel from './chatgpt-model';
 import {
   getDataForSeoCredentials,
   type DataForSeoCredentials,
@@ -45,20 +43,12 @@ export type MarketPlanningRuntime = {
   model?: GeoStructuredModel;
   onProgress?: (progress: QuestionGenerationProgress) => void;
   resume?: readonly QuestionGenerationCheckpoint[];
-  subscriptionModel?: (options: {
-    timeoutMs: number;
-    onActivity?: (activity: NonNullable<QuestionGenerationProgress['request']>) => void;
-  }) => GeoStructuredModel;
   /** Override DataForSEO credentials (pass `null` to force free zero-key track). */
   dataForSeo?: Pick<DataForSeoCredentials, 'login' | 'password'> | null;
   /** Override L2 signal collection (used for deterministic offline unit tests). */
   collectSignals?: (input: DemandSignalCollectionInput) => Promise<DemandSignalCollectionResult>;
   /** Hard budget cap in USD for optional DataForSEO calls per run (default $0.06). */
   maxSeoBudgetUsd?: number;
-};
-
-type TrackedRuntime = MarketPlanningRuntime & {
-  onActivity?: (activity: NonNullable<QuestionGenerationProgress['request']>) => void;
 };
 
 type HydratedDraft = {
@@ -78,7 +68,7 @@ type HydratedDraft = {
 function trackRuntime(
   runtime: MarketPlanningRuntime,
   initial: Pick<QuestionGenerationProgress, 'stage' | 'message' | 'workflowStep'>,
-): TrackedRuntime {
+): MarketPlanningRuntime {
   let current = { ...initial };
   return {
     ...runtime,
@@ -87,24 +77,13 @@ function trackRuntime(
       if (!progress.checkpoint) current = { stage: progress.stage, message: progress.message, workflowStep };
       runtime.onProgress?.({ ...progress, workflowStep });
     },
-    onActivity(request) {
-      runtime.onProgress?.({ ...current, request });
-    },
   };
 }
 
-async function resolveModel(
-  runtime: TrackedRuntime,
-  parameters: z.infer<typeof marketParametersSchema>,
-): Promise<GeoStructuredModel> {
+async function resolveModel(runtime: MarketPlanningRuntime): Promise<GeoStructuredModel> {
   if (runtime.model) return runtime.model;
-  if (runtime.subscriptionModel) {
-    return runtime.subscriptionModel({ timeoutMs: parameters.subscriptionTimeoutMs, onActivity: runtime.onActivity });
-  }
-  const { loadGeoModel, shouldUseChatGPTSubscription } = await import('./connection-settings');
-  return shouldUseChatGPTSubscription(getChatGPTStatus())
-    ? new ChatGPTModel({ timeoutMs: parameters.subscriptionTimeoutMs, onActivity: runtime.onActivity })
-    : loadGeoModel();
+  const { loadGeoModel } = await import('./connection-settings');
+  return loadGeoModel();
 }
 
 function buildProjectContext(seed: GeoSeed, positioning: string) {
@@ -330,7 +309,7 @@ export async function generateMarketQuestionPlan(
 
   const saved = new Map((runtime.resume ?? []).map(cp => [cp.key, cp]));
   const emitCheckpoint = (
-    rt: TrackedRuntime,
+    rt: MarketPlanningRuntime,
     stage: QuestionGenerationProgress['stage'],
     workflowStep: NonNullable<QuestionGenerationProgress['workflowStep']>,
     message: string,
@@ -349,7 +328,7 @@ export async function generateMarketQuestionPlan(
     l1Runtime.onProgress?.({ stage: 'discovering', workflowStep: 'planning', message: step1Msg });
     const l1System = `${readAgentText('question-planning', 'market-model.md')}\n\n${languageMandate(targetLang, outputLang)}`;
     const l1Context = buildBoundedMaterialsContext(seed, ctxBase, l1System, parameters, isEn);
-    const llm = await resolveModel(l1Runtime, parameters);
+    const llm = await resolveModel(l1Runtime);
     marketModel = marketModelSchema.parse(
       await llm.generateObject({
         schema: marketModelSchema,
@@ -424,7 +403,7 @@ export async function generateMarketQuestionPlan(
       existingQuestions: seed.questions.map(q => ({ id: q.id, query: q.query })),
       externalSignals: compactSignals,
     };
-    const llm = await resolveModel(l3Runtime, parameters);
+    const llm = await resolveModel(l3Runtime);
     const proposeSchema = z.object({ candidates: z.array(marketDraftSchema).max(maxDrafts) }).strict();
     const generated = proposeSchema.parse(
       await llm.generateObject({
@@ -514,7 +493,7 @@ export async function generateMarketQuestionPlan(
       parameters,
       isEn,
     );
-    const llm = await resolveModel(l5Runtime, parameters);
+    const llm = await resolveModel(l5Runtime);
     reviewOutput = marketReviewOutputSchema.parse(
       await llm.generateObject({
         schema: marketReviewOutputSchema,

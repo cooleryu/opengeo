@@ -3,12 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { legacyAnswerAuditSource, loadLegacyAnswerAudit } from './project-data';
 import { syncAuditToRelational } from './db/migrate';
-import type { AnswerAuditRecord } from './overview-metrics';
+import { AUDIT_REASONING_EFFORTS, type AnswerAuditRecord } from './overview-metrics';
 import { projectDataDirectory, resolveGeoProject, withGeoProject } from './projects';
 import { isResearchEngine } from './research-engines';
 import { getResearchBatch, ResearchStoreError } from './research-store';
 import type { ResearchBatch } from './research-types';
-import { isChatGPTReasoningEffort } from './chatgpt-types';
 
 type AuditRow = { payload: string; appended_at: string };
 const schema = `
@@ -93,7 +92,7 @@ function normalizeAudit(record: AnswerAuditRecord, legacy = false): AnswerAuditR
   if (record.analysisModel !== undefined && (typeof record.analysisModel !== 'string' || !/^[a-zA-Z0-9._:/-]{1,128}$/.test(record.analysisModel))) {
     throw new ResearchStoreError('回答审核的模型标识无效。');
   }
-  if (record.reasoningEffort !== undefined && !isChatGPTReasoningEffort(record.reasoningEffort)) {
+  if (record.reasoningEffort !== undefined && !(AUDIT_REASONING_EFFORTS as readonly unknown[]).includes(record.reasoningEffort)) {
     throw new ResearchStoreError('回答审核的推理强度无效。');
   }
   if (record.limitations !== undefined && (!Array.isArray(record.limitations) || record.limitations.some((item) => typeof item !== 'string' || !item.trim()))) {

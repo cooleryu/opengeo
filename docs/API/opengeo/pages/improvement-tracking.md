@@ -89,11 +89,11 @@
 
 旧版在线搜索 API 已下线，`update_monitor` 切换 `mode:"live"` 与 `run_monitor` `mode:"live"` 均已禁用。UI `costConsent` 是复选框的前端状态，费用字段统一以 `USD`（`$`）展示。
 
-每日任务跟测：`startGeoScheduler()` 由 GET/POST `/api/geo` 启动；立即 tick，之后每 30 秒扫描项目。已到时的 monitoring+enabled 任务按配置执行回放调度；只有 scheduled 运行会 remaining−1，到零变 completed 并关闭，失败变 failed 并关闭，partial 保留记录继续计划。服务进程不在时不运行；恢复后不按离线天数补跑。
+每日任务跟测已移除：服务端不再有后台定时器，`monitor.enabled`、`nextRunAt` 等字段只作为旧记录保留，不会再自动触发回放。需要回放时由调用方显式执行 `run_monitor`。
 
 完整原文、失败及请求参数保存在对应证据目录，API 返回 run 含结构化结果；未取得结果时 hitCount=null，不是零。
 
-来源：[store.ts:677](../../../../src/lib/geo/store.ts#L677)、[monitor.ts:123](../../../../src/lib/geo/monitor.ts#L123)、[scheduler.ts:6](../../../../src/lib/geo/scheduler.ts#L6)。
+来源：[store.ts:677](../../../../src/lib/geo/store.ts#L677)、[monitor.ts:123](../../../../src/lib/geo/monitor.ts#L123)。
 
 ## 真实效果与策略学习
 

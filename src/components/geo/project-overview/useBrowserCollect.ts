@@ -8,6 +8,8 @@ export type StartCollectOptions = {
   force?: boolean;
   since?: string;
   optimizationRunId?: string;
+  /** Ask only these questions (the quick check, or a resumed run that was limited to them). */
+  questionIds?: string[];
 };
 
 /** The project's local browser collection job: status, polling while it runs, start / stop / resume. */
@@ -109,6 +111,7 @@ export function useBrowserCollect({
           ...(opts?.force ? { force: true } : {}),
           ...(opts?.since ? { since: opts.since } : {}),
           ...(opts?.spaceId ? { spaceId: opts.spaceId } : {}),
+          ...(opts?.questionIds?.length ? { questionIds: opts.questionIds } : {}),
           ...(effectiveRunId ? { optimizationRunId: effectiveRunId } : {}),
         }),
       });
@@ -168,6 +171,7 @@ export function useBrowserCollect({
         ? (job.batchStartedAt ?? job.startedAt ?? undefined)
         : undefined,
       optimizationRunId: job.optimizationRunId ?? undefined,
+      questionIds: job.questionIds ?? undefined,
     });
   };
 

@@ -2,9 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { readAgentParameters, readAgentText } from './agent-files';
-import { getChatGPTStatus } from './chatgpt-auth';
-import ChatGPTModel from './chatgpt-model';
-import { requireGeoModelConnection, shouldUseChatGPTSubscription, type GeoStructuredModel } from './connection-settings';
+import { requireGeoModelConnection, type GeoStructuredModel } from './connection-settings';
 import { singleRequestModel } from './connection-test';
 import { withFailureReason } from './model-failure';
 import { evidenceLocation, withGeoProject } from './projects';
@@ -72,7 +70,6 @@ export function normalizeReaderReply(raw: unknown): unknown {
 const parameterSchema = z.object({
   inputLimitBytes: z.number().int().positive(),
   apiTimeoutMs: z.number().int().positive(),
-  subscriptionTimeoutMs: z.number().int().positive(),
   temperature: z.number().min(0).max(2),
   maxTokens: z.number().int().positive(),
 }).strict();
@@ -241,12 +238,8 @@ async function askReader(page: PageCapture, injected?: GeoStructuredModel): Prom
   let model = injected;
   let timer: ReturnType<typeof setTimeout> | undefined;
   if (!model) {
-    const subscription = shouldUseChatGPTSubscription(getChatGPTStatus());
-    const timeoutMs = subscription ? parameters.subscriptionTimeoutMs : parameters.apiTimeoutMs;
-    model = subscription
-      ? new ChatGPTModel({ signal: controller.signal, timeoutMs })
-      : singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
-    timer = setTimeout(() => controller.abort(), timeoutMs);
+    model = singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
+    timer = setTimeout(() => controller.abort(), parameters.apiTimeoutMs);
   }
   try {
     const raw = await model.generateObject({ schema: readerResultSchema, messages, prepare: normalizeReaderReply,

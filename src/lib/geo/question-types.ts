@@ -53,7 +53,6 @@ export type QuestionGenerationProgress = {
   message: string;
   workflowStep?: 'planning' | 'generating' | 'reviewing' | 'saving';
   checkpoint?: Omit<QuestionGenerationCheckpoint, 'completedAt'>;
-  request?: import('./chatgpt-model').ChatGPTRequestActivity;
 };
 
 export interface QuestionGenerationJob extends QuestionGenerationProgress {

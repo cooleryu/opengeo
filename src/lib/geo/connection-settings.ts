@@ -90,15 +90,6 @@ export function getDataForSeoCredentials(): DataForSeoCredentials | null {
   return null;
 }
 
-export function shouldUseChatGPTSubscription(
-  status: { enabled?: boolean; connected?: boolean },
-  apiConfigured = getGeoModelConnection().configured,
-): boolean {
-  if (!status.enabled) return false;
-  if (status.connected === false && apiConfigured) return false;
-  return true;
-}
-
 function publicSettings(saved: SavedSettings): GeoConnectionSettings {
   const { apiKey, ...model } = resolveModel(saved);
   return {

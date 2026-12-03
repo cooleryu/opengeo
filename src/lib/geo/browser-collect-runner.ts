@@ -3,9 +3,19 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  applyCollectEvent,
+  applyErrorCode,
+  finishCollectSnapshot,
+  newCollectTracking,
+  noteCollectStderr,
+  parseCollectEvent,
+  shouldFinalizeRetest,
+  type CollectRunTracking,
+} from './browser-collect-events';
 import type { BrowserCollectJobSnapshot } from './browser-collect-types';
 import { BrowserCollectionError } from './browser-collection';
-import { translateServerCode, type ServerErrorParams } from './i18n-server';
+import { translateServerCode } from './i18n-server';
 import { finalizeOptimizationBrowserRetest } from './optimization';
 import { resolveGeoProject } from './projects';
 
@@ -53,35 +63,12 @@ function resolveDriver(spaceId: number | null, egoBin: string | null): 'ego' | '
   return egoBin ? 'ego' : 'chrome';
 }
 
-function applyStatusCode(
-  snap: BrowserCollectJobSnapshot,
-  code: string,
-  params?: ServerErrorParams,
-): void {
-  snap.messageCode = code;
-  snap.messageParams = params;
-  snap.message = translateServerCode('zh', code, params);
-}
-
-function applyErrorCode(
-  snap: BrowserCollectJobSnapshot,
-  code: string,
-  params?: ServerErrorParams,
-  detail?: string,
-): void {
-  snap.errorCode = code;
-  snap.errorParams = params;
-  snap.errorDetail = detail ?? null;
-  snap.error = translateServerCode('zh', code, params);
-}
-
 interface InternalRunnerState {
   snapshot: BrowserCollectJobSnapshot;
   child: ChildProcess | null;
   driver: 'ego' | 'chrome';
   stoppedByUser: boolean;
-  sawHandoff: boolean;
-  lastErrorLine: string;
+  tracking: CollectRunTracking;
 }
 
 const globalKey = '__openGeoBrowserCollectRunnerState';
@@ -96,7 +83,9 @@ function idleSnapshot(projectId: string | null = null): BrowserCollectJobSnapsho
     batchStartedAt: null,
     optimizationRunId: null,
     spaceId: null,
+    questionIds: null,
     completedCount: 0,
+    skippedCount: 0,
     totalCount: 0,
     currentIndex: 0,
     currentQuestionId: null,
@@ -120,11 +109,14 @@ function getRunnerState(): InternalRunnerState {
       child: null,
       driver: 'ego',
       stoppedByUser: false,
-      sawHandoff: false,
-      lastErrorLine: '',
+      tracking: newCollectTracking(),
     } satisfies InternalRunnerState;
   }
-  return g[globalKey] as InternalRunnerState;
+  const state = g[globalKey] as InternalRunnerState;
+  // A dev-server reload keeps this object: fill in fields an older build did not have.
+  state.tracking ??= newCollectTracking();
+  state.snapshot.skippedCount ??= 0;
+  return state;
 }
 
 function stripAnsi(text: string): string {
@@ -199,8 +191,7 @@ export function startBrowserCollectJob(
     state.child.stdin &&
     !state.child.stdin.destroyed
   ) {
-    state.sawHandoff = false;
-    state.lastErrorLine = '';
+    state.tracking.handoff = null;
     state.snapshot = {
       ...state.snapshot,
       status: 'running',
@@ -260,6 +251,8 @@ export function startBrowserCollectJob(
     driver,
     '--interactive-handoff',
     'true',
+    '--events',
+    'true',
   ];
   let validatedSince: string | undefined;
   if (input.since) {
@@ -288,12 +281,12 @@ export function startBrowserCollectJob(
   if (spaceId) args.push('--space', String(spaceId));
 
   const now = new Date().toISOString();
+  const jobId = `bcollect-${randomUUID().slice(0, 12)}`;
   state.driver = driver;
   state.stoppedByUser = false;
-  state.sawHandoff = false;
-  state.lastErrorLine = '';
+  state.tracking = newCollectTracking();
   state.snapshot = {
-    jobId: `bcollect-${randomUUID().slice(0, 12)}`,
+    jobId,
     status: 'running',
     projectId,
     engine,
@@ -301,7 +294,9 @@ export function startBrowserCollectJob(
     batchStartedAt: validatedSince || now,
     optimizationRunId: input.optimizationRunId ?? null,
     spaceId,
+    questionIds: cleanQuestionIds.length ? cleanQuestionIds : null,
     completedCount: 0,
+    skippedCount: 0,
     totalCount: 0,
     currentIndex: 0,
     currentQuestionId: null,
@@ -329,103 +324,16 @@ export function startBrowserCollectJob(
   });
   state.child = child;
 
-  const handleStdoutLine = (rawLine: string) => {
-    const line = stripAnsi(rawLine).trim();
-    if (!line) return;
-    const snap = state.snapshot;
-    snap.updatedAt = new Date().toISOString();
+  // Lines from a child that outlived its job (stopped, then a new run started) must not touch the new job.
+  const ownsSnapshot = () => state.snapshot.jobId === jobId;
 
-    const spaceMatch = line.match(/spaceId:\s*(\d+)/);
-    if (spaceMatch) {
-      snap.spaceId = Number(spaceMatch[1]);
-    }
-    const totalMatch = line.match(/\btotal:\s*(\d+)/);
-    if (totalMatch) {
-      snap.totalCount = Number(totalMatch[1]);
-      if (snap.currentIndex === 0 && line.includes('[QUEUE_READY]')) {
-        applyStatusCode(snap, 'collect.opening', { total: snap.totalCount });
-      }
-    }
-    if (line.includes('[BROWSER_READY]')) {
-      applyStatusCode(snap, 'collect.preparing', { total: snap.totalCount });
-      return;
-    }
-    const stepMatch = line.match(
-      /^\[(\d+)\/(\d+)\]\s+(\S+)\s+\((chatgpt|google),\s*(?:en|zh)\):\s*(.+)$/,
-    );
-    if (stepMatch) {
-      const idx = Number(stepMatch[1]);
-      const engineLabel = stepMatch[4] === 'chatgpt' ? 'ChatGPT' : 'Google';
-      snap.currentIndex = idx;
-      snap.totalCount = Number(stepMatch[2]);
-      snap.completedCount = Math.max(snap.completedCount, idx - 1);
-      snap.currentQuestionId = stepMatch[3];
-      snap.currentEngine = stepMatch[4] as 'chatgpt' | 'google';
-      snap.currentQuery = stepMatch[5];
-      snap.waitSeconds = null;
-      applyStatusCode(snap, 'collect.asking', {
-        engine: engineLabel,
-        index: idx,
-        total: snap.totalCount,
-      });
-      return;
-    }
-    if (line.includes('等待当前问题的 ChatGPT 回答完成')) {
-      applyStatusCode(snap, 'collect.waitingAnswer', {
-        index: snap.currentIndex,
-        total: snap.totalCount,
-      });
-      return;
-    }
-    if (line.includes('回答已采集，正在自动分析并保存')) {
-      applyStatusCode(snap, 'collect.saving', {
-        index: snap.currentIndex,
-        total: snap.totalCount,
-      });
-      return;
-    }
-    const waitMatch = line.match(/\[防封停等待\]\s*间隔\s*(\d+)s/);
-    if (waitMatch) {
-      snap.waitSeconds = Number(waitMatch[1]);
-      applyStatusCode(snap, 'collect.cooldown', {
-        seconds: snap.waitSeconds,
-        done: snap.completedCount,
-        total: snap.totalCount,
-      });
-      return;
-    }
-    if (line.includes('"captureId":') || line.includes('[已入库待核实]')) {
-      if (snap.currentIndex > snap.completedCount) {
-        snap.completedCount = snap.currentIndex;
-      }
-      snap.waitSeconds = null;
-      return;
-    }
-    if (line.includes('无需重复运行')) {
-      applyStatusCode(snap, 'collect.alreadyCollected');
-    }
-  };
-
-  const handleStderrLine = (rawLine: string) => {
+  const handleLine = (rawLine: string, fromStderr: boolean) => {
     const line = stripAnsi(rawLine).trim();
-    if (!line) return;
-    const snap = state.snapshot;
-    snap.updatedAt = new Date().toISOString();
-    if (line.includes('[NEEDS_BROWSER_HANDOFF]')) {
-      state.sawHandoff = true;
-      snap.status = 'needs_handoff';
-      snap.waitSeconds = null;
-      applyStatusCode(snap, 'collect.needsHandoff');
-      applyErrorCode(snap, 'collect.needsHandoff', undefined, state.lastErrorLine || undefined);
-      return;
-    }
-    const spaceMatch = line.match(/--space\s+(\d+)/);
-    if (spaceMatch) {
-      snap.spaceId = Number(spaceMatch[1]);
-    }
-    if (!line.startsWith('浏览器页面已保留') && !line.startsWith("ego's nodejs process exited")) {
-      state.lastErrorLine = line;
-    }
+    if (!line || !ownsSnapshot()) return;
+    state.snapshot.updatedAt = new Date().toISOString();
+    const event = parseCollectEvent(line);
+    if (event) applyCollectEvent(state.snapshot, state.tracking, event);
+    else if (fromStderr) noteCollectStderr(state.tracking, line);
   };
 
   let outBuf = '';
@@ -433,7 +341,7 @@ export function startBrowserCollectJob(
     outBuf += chunk.toString();
     const parts = outBuf.split(/\r?\n/);
     outBuf = parts.pop() ?? '';
-    for (const line of parts) handleStdoutLine(line);
+    for (const line of parts) handleLine(line, false);
   });
 
   let errBuf = '';
@@ -441,11 +349,12 @@ export function startBrowserCollectJob(
     errBuf += chunk.toString();
     const parts = errBuf.split(/\r?\n/);
     errBuf = parts.pop() ?? '';
-    for (const line of parts) handleStderrLine(line);
+    for (const line of parts) handleLine(line, true);
   });
 
   child.on('error', (err) => {
     if (state.child === child) state.child = null;
+    if (!ownsSnapshot()) return;
     const next: BrowserCollectJobSnapshot = {
       ...state.snapshot,
       status: 'failed',
@@ -457,71 +366,25 @@ export function startBrowserCollectJob(
   });
 
   child.on('exit', (code) => {
-    if (outBuf) handleStdoutLine(outBuf);
-    if (errBuf) handleStderrLine(errBuf);
+    if (outBuf) handleLine(outBuf, false);
+    if (errBuf) handleLine(errBuf, true);
+    outBuf = '';
+    errBuf = '';
     if (state.child === child) state.child = null;
-    const exitAt = new Date().toISOString();
-
-    if (state.stoppedByUser || state.snapshot.status === 'stopped') {
-      state.snapshot = {
-        ...state.snapshot,
-        status: 'stopped',
-        waitSeconds: null,
-        updatedAt: exitAt,
-      };
-      return;
-    }
-
-    if (code === 0) {
-      if (state.snapshot.optimizationRunId) {
-        try {
-          finalizeOptimizationBrowserRetest(projectId, state.snapshot.optimizationRunId);
-        } catch {
-          // If no observations needed re-finalization or already handled by CLI, keep clean exit
-        }
+    if (!ownsSnapshot()) return;
+    const finished = finishCollectSnapshot(state.snapshot, state.tracking, {
+      code,
+      stoppedByUser: state.stoppedByUser,
+      at: new Date().toISOString(),
+    });
+    if (shouldFinalizeRetest(finished) && finished.optimizationRunId) {
+      try {
+        finalizeOptimizationBrowserRetest(projectId, finished.optimizationRunId);
+      } catch {
+        // Nothing new to compare, or the collector already finalized it.
       }
-      const next: BrowserCollectJobSnapshot = {
-        ...state.snapshot,
-        status: 'completed',
-        completedCount: state.snapshot.totalCount || state.snapshot.completedCount,
-        waitSeconds: null,
-        error: null,
-        errorCode: null,
-        errorParams: undefined,
-        errorDetail: null,
-        updatedAt: exitAt,
-      };
-      applyStatusCode(next, 'collect.completed');
-      state.snapshot = next;
-      return;
     }
-
-    if (state.sawHandoff) {
-      const next: BrowserCollectJobSnapshot = {
-        ...state.snapshot,
-        status: 'needs_handoff',
-        waitSeconds: null,
-        updatedAt: exitAt,
-      };
-      applyStatusCode(next, 'collect.needsHandoff');
-      applyErrorCode(next, 'collect.needsHandoff', undefined, state.lastErrorLine || undefined);
-      state.snapshot = next;
-      return;
-    }
-
-    const next: BrowserCollectJobSnapshot = {
-      ...state.snapshot,
-      status: 'failed',
-      waitSeconds: null,
-      updatedAt: exitAt,
-    };
-    applyErrorCode(
-      next,
-      'collect_failed',
-      { exitCode: code ?? 1 },
-      state.lastErrorLine || undefined,
-    );
-    state.snapshot = next;
+    state.snapshot = finished;
   });
 
   return { ...state.snapshot };

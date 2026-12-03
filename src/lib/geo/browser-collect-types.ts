@@ -15,7 +15,12 @@ export interface BrowserCollectJobSnapshot {
   batchStartedAt?: string | null;
   optimizationRunId: string | null;
   spaceId: number | null;
+  /** Question ids this run was limited to (null: every confirmed question); resume reuses them. */
+  questionIds?: string[] | null;
+  /** Answers saved this run (including ones whose analysis still needs a check). */
   completedCount: number;
+  /** Questions that failed and were passed over; running again retries them. */
+  skippedCount: number;
   totalCount: number;
   currentIndex: number;
   currentQuestionId: string | null;

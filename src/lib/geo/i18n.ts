@@ -1,3 +1,4 @@
+import { COLLECT_MESSAGES_EN, COLLECT_MESSAGES_ZH } from './collect-messages';
 import { ACTION_BOARD_MESSAGES_EN, ACTION_BOARD_MESSAGES_ZH } from './optimization/action-board-messages';
 import type { ResearchBatch, ResearchEngine } from './research-types';
 
@@ -69,6 +70,7 @@ export function plural(
 
 const zhMessages = {
   ...ACTION_BOARD_MESSAGES_ZH,
+  ...COLLECT_MESSAGES_ZH,
   'term.overview': '概览',
   'term.buyerQuestions': '买家问题',
   'term.whoAiRecommends': 'AI 推荐了谁',
@@ -127,12 +129,18 @@ const zhMessages = {
   'overview.expandRemaining': '展开其余 {hidden} 道问题（共 {total} 道）',
   'overview.collapseQuestions': '收起，仅看前 {count} 道重点问题',
   'overview.emptyReadyTitle': '已锁定 {count} 道{langLabel}核心问题，准备开始真实搜索',
-  'overview.emptyReadyDesc': '点击下方按钮即可打开本地浏览器，按序完成 ChatGPT 与 Google 真实回答采集；结果会自动刷新到这里。',
-  'overview.startBrowserCollectBtn': '开始采集 ChatGPT 与 Google 回答',
+  'overview.emptyReadyDesc': '可以先问 1 道题看看，也可以直接跑完整一轮。回答采到后会显示在这里。',
+  'overview.quickCheckBtn': '先做 1 分钟快速检查',
+  'overview.quickCheckHint': '在 Google AI 概览问 1 道题 · 无需登录',
+  'overview.fullRoundBtn': '跑完整一轮（{count} 条回答）',
+  'overview.fullRoundHint': 'ChatGPT 与 Google · 约 {minutes} 分钟以上 · ChatGPT 需先登录',
+  'overview.collectCallsNote': '每条回答通常会用你自己的 API Key 调用 2～3 次模型：先读懂页面，再核对提及与引用。',
+  'overview.runRemainingBtn': '补测剩余 {count} 项',
+  'overview.retrySkippedBtn': '补采没采到的',
+  'overview.retryCollectBtn': '重试采集',
   'overview.startingBrowserCollectBtn': '正在启动本地浏览器采集…',
   'overview.collectingTitle': '正在本机浏览器采集真实回答',
   'overview.collectingStep': '进度 {done}/{total} · {message}',
-  'overview.collectingCooldown': '防风控间隔倒计时 {seconds}s 后继续下一题…',
   'overview.handoffTitle': '请在打开的浏览器窗口完成一次页面验证或登录',
   'overview.handoffDesc': '采集已安全暂停在当前页面且不会记为 0 分。完成验证或登录后，点击下方「继续采集余下问题」。',
   'overview.resumeCollectBtn': '继续采集余下问题',
@@ -404,10 +412,6 @@ const zhMessages = {
   'error.connection_test_failed.temp_config': '测试只使用已保存的连接，请勿传入临时配置。',
   'error.connection_test_failed.unsupported': '当前模型连接不支持单次测试，请先保存 OpenGEO 模型连接。',
   'error.connection_test_failed.http': '模型结构化回答请求失败（HTTP {status}）；请核对连接、模型权限及余额，未自动重试。',
-  'error.collect_already_running': '当前已有本机浏览器采集正在运行或等待验证，请先完成或点击停止。',
-  'error.collect_script_missing': '未找到本地浏览器采集脚本 scripts/browser-collect.mjs。',
-  'error.collect_spawn_failed': '无法启动本机浏览器采集进程。',
-  'error.collect_failed': '浏览器采集未完成（退出码 {exitCode}）。',
   'settings.test.ok': '模型连接与结构化回答测试通过。',
   // Onboarding status messages
   'onboarding.status.queued': '已保存入口，准备读取公开资料。',
@@ -422,25 +426,13 @@ const zhMessages = {
   'onboarding.status.interrupted': '上次理解过程已中断，可以重新尝试。',
   'onboarding.status.startFailed': '项目理解未能启动，请重试。',
   'onboarding.status.questionPrepNotStarted': '项目理解已完成，问题准备暂未启动，可以在问题监测中重试。',
-  // Browser collection status codes
-  'collect.starting': '正在启动本机浏览器…',
-  'collect.opening': '正在打开浏览器（共 {total} 项）…',
-  'collect.preparing': '已打开浏览器，正在准备第 1 题（共 {total} 项）…',
-  'collect.asking': '正在 {engine} 提问（第 {index}/{total} 项）',
-  'collect.waitingAnswer': '正在等待 AI 生成回答（第 {index}/{total} 项）',
-  'collect.saving': '已获取网页回答，正在分析并入库（第 {index}/{total} 项）',
-  'collect.cooldown': '防风控安全间隔倒计时 {seconds}s（已完成 {done}/{total}）…',
-  'collect.alreadyCollected': '这些问题在当前批次均已采集完成，无需重复运行。',
-  'collect.needsHandoff': '请在打开的浏览器窗口完成一次页面验证或登录，完成后点击继续。',
-  'collect.resumed': '已恢复浏览器采集，正在继续当前问题…',
-  'collect.stopped': '已停止浏览器采集。已保存的回答保留在项目记录中。',
-  'collect.completed': '本轮 ChatGPT 与 Google 真实回答采集已完成。',
 } as const;
 
 export type UiMessageKey = keyof typeof zhMessages;
 
 const enMessages: Record<UiMessageKey, string> = {
   ...ACTION_BOARD_MESSAGES_EN,
+  ...COLLECT_MESSAGES_EN,
   'term.overview': 'Overview',
   'term.buyerQuestions': 'Buyer questions',
   'term.whoAiRecommends': 'Who AI recommends',
@@ -499,12 +491,18 @@ const enMessages: Record<UiMessageKey, string> = {
   'overview.expandRemaining': 'Show remaining {hidden} questions ({total} total)',
   'overview.collapseQuestions': 'Collapse to top {count} priority questions',
   'overview.emptyReadyTitle': '{count} {langLabel} buyer questions confirmed and ready to run',
-  'overview.emptyReadyDesc': 'Click below to launch your local browser and collect real ChatGPT & Google answers across the batch. Overview updates automatically as answers arrive.',
-  'overview.startBrowserCollectBtn': 'Collect ChatGPT & Google Answers',
+  'overview.emptyReadyDesc': 'Try one question first, or run the full round. Answers show up here as they arrive.',
+  'overview.quickCheckBtn': 'Run a 1-minute check',
+  'overview.quickCheckHint': '1 question on Google AI Overview · no sign-in needed',
+  'overview.fullRoundBtn': 'Run the full round ({count} answers)',
+  'overview.fullRoundHint': 'ChatGPT and Google · {minutes}+ min · ChatGPT needs you signed in',
+  'overview.collectCallsNote': 'Each answer usually takes 2–3 model calls on your own API key: one to read the page, then one to check mentions and citations.',
+  'overview.runRemainingBtn': 'Run remaining ({count})',
+  'overview.retrySkippedBtn': 'Retry skipped',
+  'overview.retryCollectBtn': 'Retry',
   'overview.startingBrowserCollectBtn': 'Starting local browser collection…',
   'overview.collectingTitle': 'Collecting live answers in local browser',
   'overview.collectingStep': 'Progress {done}/{total} · {message}',
-  'overview.collectingCooldown': 'Pacing cooldown ({seconds}s) before next prompt…',
   'overview.handoffTitle': 'Complete quick verification or sign-in in the open browser window',
   'overview.handoffDesc': 'Collection paused safely without recording a false zero. Finish the check in the browser window, then click Resume below.',
   'overview.resumeCollectBtn': 'Resume Remaining Questions',
@@ -776,10 +774,6 @@ const enMessages: Record<UiMessageKey, string> = {
   'error.connection_test_failed.temp_config': 'Connection test uses saved settings only. Save your settings before testing.',
   'error.connection_test_failed.unsupported': 'This connection cannot run a single test. Save an OpenGEO model connection first.',
   'error.connection_test_failed.http': 'Model request failed (HTTP {status}). Check your URL, model access, and balance (not retried).',
-  'error.collect_already_running': 'A local browser collection is already running or waiting for verification. Finish or stop it first.',
-  'error.collect_script_missing': 'Local browser collection script scripts/browser-collect.mjs was not found.',
-  'error.collect_spawn_failed': 'Could not start the local browser collection process.',
-  'error.collect_failed': 'Browser collection did not finish (exit code {exitCode}).',
   'settings.test.ok': 'Model connection and structured output test passed.',
   // Onboarding status messages
   'onboarding.status.queued': 'Entry saved. Getting ready to read public pages.',
@@ -794,19 +788,6 @@ const enMessages: Record<UiMessageKey, string> = {
   'onboarding.status.interrupted': 'The previous analysis was interrupted. You can retry now.',
   'onboarding.status.startFailed': 'Could not start project analysis. Please retry.',
   'onboarding.status.questionPrepNotStarted': 'Project understanding finished, but question preparation did not start. You can retry from Questions.',
-  // Browser collection status codes
-  'collect.starting': 'Starting local browser…',
-  'collect.opening': 'Opening browser ({total} items)…',
-  'collect.preparing': 'Browser ready. Preparing question 1 of {total}…',
-  'collect.asking': 'Asking {engine} ({index}/{total})',
-  'collect.waitingAnswer': 'Waiting for AI answer ({index}/{total})',
-  'collect.saving': 'Answer captured. Analyzing and saving ({index}/{total})',
-  'collect.cooldown': 'Pacing cooldown {seconds}s ({done}/{total} done)…',
-  'collect.alreadyCollected': 'All questions in this batch are already collected.',
-  'collect.needsHandoff': 'Complete quick verification or sign-in in the open browser window, then click Resume.',
-  'collect.resumed': 'Resumed browser collection. Continuing current question…',
-  'collect.stopped': 'Browser collection stopped. Captured answers were kept.',
-  'collect.completed': 'ChatGPT and Google AI answer collection completed.',
 };
 
 export const UI_MESSAGES: Record<GeoLanguage, Record<UiMessageKey, string>> = {

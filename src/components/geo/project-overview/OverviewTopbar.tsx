@@ -4,6 +4,8 @@ import { Layers3, Loader2, RefreshCw } from 'lucide-react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { StartCollectOptions } from '@/components/geo/project-overview/useBrowserCollect';
 import type { BrowserCollectJobSnapshot } from '@/lib/geo/browser-collect-types';
+import type { GeoLanguage } from '@/lib/geo/i18n';
+import { CONSUMER_RESEARCH_ENGINES } from '@/lib/geo/research-engines';
 import type { ResearchEngine, ResearchQuestion } from '@/lib/geo/research-types';
 import type { ResearchFilter } from '@/lib/geo/research-view';
 import ResearchEngineIcon from '../ResearchEngineIcon';
@@ -12,6 +14,7 @@ import { getPlatformName } from './overview-format';
 
 type OverviewTopbarProps = {
   allQuestions: ResearchQuestion[];
+  activeLanguage: GeoLanguage;
   availableEngines: ('chatgpt' | 'google')[];
   dateRange: string;
   previewOnly: boolean;
@@ -26,8 +29,29 @@ type OverviewTopbarProps = {
   onFilters: (patch: Partial<ResearchFilter>) => void;
 };
 
+/** Answers a normal (not forced) run would still collect, by the collector's own rule. */
+function countUncollected(
+  questions: ResearchQuestion[],
+  language: GeoLanguage,
+  engine: 'all' | ResearchEngine,
+): number {
+  return questions
+    .filter((q) => q.decision === 'search_now' && q[language])
+    .reduce(
+      (sum, q) =>
+        sum +
+        CONSUMER_RESEARCH_ENGINES.filter(
+          (e) =>
+            (engine === 'all' || e === engine) &&
+            !q.observations.some((o) => o.engine === e && o.language === language),
+        ).length,
+      0,
+    );
+}
+
 export function OverviewTopbar({
   allQuestions,
+  activeLanguage,
   availableEngines,
   dateRange,
   previewOnly,
@@ -43,6 +67,13 @@ export function OverviewTopbar({
 }: OverviewTopbarProps) {
   const { t, uiLanguage } = useUiLanguage();
   const isEn = uiLanguage === 'en';
+  const targetEngine =
+    selectedEngine === 'chatgpt' || selectedEngine === 'google' ? selectedEngine : 'all';
+  // After a quick check or a round with skips, fill in what was never collected before
+  // offering a forced re-run of everything. A retest keeps its forced re-run.
+  const remaining = activeOptimizationRunId
+    ? 0
+    : countUncollected(allQuestions, activeLanguage, targetEngine);
   return (
     <header className="pov-topbar">
       <div className="pov-title-group">
@@ -63,10 +94,10 @@ export function OverviewTopbar({
             className="pov-secondary-btn pov-rerun-btn is-quiet"
             disabled={startingCollect || collectJob?.status === 'running'}
             onClick={() => {
-              const targetEngine =
-                selectedEngine === 'chatgpt' || selectedEngine === 'google'
-                  ? selectedEngine
-                  : 'all';
+              if (remaining > 0) {
+                void startCollect({ engine: targetEngine });
+                return;
+              }
               if (hrsSinceShip < 72) {
                 setEarlyRetestHours(Math.max(1, Math.round(hrsSinceShip)));
                 return;
@@ -87,13 +118,15 @@ export function OverviewTopbar({
               <>
                 <RefreshCw size={14} />
                 <span>
-                  {selectedEngine === 'chatgpt' || selectedEngine === 'google'
-                    ? isEn
-                      ? `Re-run ${getPlatformName(selectedEngine, isEn)}`
-                      : `重新实测 ${getPlatformName(selectedEngine, isEn)}`
-                    : isEn
-                      ? `Re-run all (${allQuestions.length})`
-                      : `重新实测全部 (${allQuestions.length}题)`}
+                  {remaining > 0
+                    ? t('overview.runRemainingBtn', { count: remaining })
+                    : selectedEngine === 'chatgpt' || selectedEngine === 'google'
+                      ? isEn
+                        ? `Re-run ${getPlatformName(selectedEngine, isEn)}`
+                        : `重新实测 ${getPlatformName(selectedEngine, isEn)}`
+                      : isEn
+                        ? `Re-run all (${allQuestions.length})`
+                        : `重新实测全部 (${allQuestions.length}题)`}
                 </span>
               </>
             )}

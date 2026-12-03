@@ -5,9 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { getChatGPTStatus } from '../chatgpt-auth';
-import ChatGPTModel from '../chatgpt-model';
-import { requireGeoModelConnection, shouldUseChatGPTSubscription } from '../connection-settings';
+import { requireGeoModelConnection } from '../connection-settings';
 import { singleRequestModel } from '../connection-test';
 import type { GeoLanguage } from '../i18n';
 import { OptimizationStateError, parseGitHubRepoSlug } from '../optimization';
@@ -15,7 +13,6 @@ import { buildOutreachDraftPayload } from '../optimization/citation-landscape';
 import { readProjectContext } from '../project-context';
 import { loadProjectSeed } from '../project-data';
 import { getProjectOnboarding } from '../project-onboarding-store';
-import { withGeoProject } from '../projects';
 import { getLatestResearch } from '../research';
 import type { ResearchBatch, ResearchEngine } from '../research-types';
 import { extractOutreachCitedPages } from '../research-view';
@@ -35,7 +32,6 @@ import {
   upsertOutreachRecord,
   type AwesomePrDraft,
   type CommunityPostDraft,
-  type DirectoryListingDraft,
   type OutreachActionRecord,
   type RepoMetaDraft,
 } from './outreach-store';
@@ -258,10 +254,7 @@ async function generateStructuredJson<T>(
   const timeoutMs = 25_000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const subscription = shouldUseChatGPTSubscription(getChatGPTStatus());
-    const model = subscription
-      ? new ChatGPTModel({ signal: controller.signal, timeoutMs })
-      : singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
+    const model = singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
 
     const raw = await model.generateObject({
       schema,

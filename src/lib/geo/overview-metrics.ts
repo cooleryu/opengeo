@@ -1,7 +1,10 @@
 import type { CompetitorComparison } from './competitor-types';
 import type { ResearchBatch, ResearchObservation } from './research-types';
 import type { ResearchRow } from './research-view';
-import type { ChatGPTReasoningEffort } from './chatgpt-types';
+
+/** Reasoning levels older audits may carry from the retired ChatGPT-subscription analysis. */
+export const AUDIT_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type AuditReasoningEffort = (typeof AUDIT_REASONING_EFFORTS)[number];
 
 export type AuditedCompetitor = {
   name: string;
@@ -28,7 +31,7 @@ export type AnswerAuditRecord = {
   method?: 'model' | 'legacy' | 'unavailable';
   analysisStatus?: 'complete' | 'needs_review' | 'failed' | 'not_applicable';
   analysisModel?: string;
-  reasoningEffort?: ChatGPTReasoningEffort;
+  reasoningEffort?: AuditReasoningEffort;
   limitations?: string[];
 };
 

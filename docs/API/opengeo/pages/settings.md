@@ -24,24 +24,9 @@
 
 源码：[设置页](../../../../src/components/geo/ConnectionSettingsPanel.tsx)、[设置路由](../../../../src/app/api/geo/settings/route.ts)、[配置读取与保存](../../../../src/lib/geo/connection-settings.ts)、[连接测试](../../../../src/lib/geo/connection-test.ts)。
 
-## 本地 ChatGPT 订阅分析
+## ChatGPT 订阅分析（已移除）
 
-设置页提供 `Continue with ChatGPT`，使用动态注册和订阅授权，不读取 Codex、浏览器或其他客户端的登录凭证。完成授权并选择模型后，可验证一条已有回答，也可显式启用订阅分析。启用后，回答审核、竞品分析及竞品引用审核使用所选订阅模型与思考强度；未启用时使用 API 分析模型。拟题与改进方案仍沿用 API 模型。搜索服务单独配置；订阅分析失败不会自动转用另一付费供应商。此能力不采集 ChatGPT 网页搜索结果。
-
-| 接口 | 请求与结果 |
-| --- | --- |
-| GET `/api/geo/chatgpt?project=…` | 本浏览器授权后返回连接状态、账号显示名、所选模型与思考强度、分析开关、可验证的已有回答及最近验证结果；未授权仅返回未连接状态。无模型调用。 |
-| POST `/api/geo/chatgpt`，`action:'signin'` | 生成随机待授权 Cookie，返回官方授权地址。独立回调只监听 `127.0.0.1`，校验 state、PKCE、ID Token 签名/身份/nonce 和发起浏览器 Cookie；成功后换发独立的 HttpOnly、SameSite=Strict 本地会话。 |
-| 同一路由，`action:'models'` / `action:'model',model,reasoningEffort?` | 读取当前授权账号的模型目录；只允许选目录中的模型及其支持的思考强度。需要已完成授权的浏览器会话。 |
-| 同一路由，`action:'auto-analysis',enabled:boolean` | 保存是否在支持的分析步骤使用订阅额度；启用前必须已授权套餐使用并选择模型。此操作本身不分析历史回答。 |
-| 同一路由，`action:'analyze',projectId,requestId,acknowledgeUsage:true` | 选一条此前已核实正文和引用采集完整的真实回答，用 OAuth 请求公开 Responses 接口。必填字段和证据通过现有审核后追加保存，并返回安全的模型、usage 与判断依据。重复 requestId 不重发；中断、拒绝或未知状态不伪装成功。 |
-| 同一路由，`action:'disconnect'` | 尝试撤销远端刷新会话并清除本地 Token 和浏览器授权；远端撤销未确认时明确说明。 |
-
-凭证在 `DATA_DIR/data/chatgpt-private/connection.json`（默认应用 `data/`），目录 `0700`、文件 `0600`，拒绝符号链接；不放在 `.env`、公开配置、前端存储或 API 响应。Git、Docker 构建上下文及 Next standalone 文件追踪均排除该目录。回调不经过 Next 路由，避免把授权码写入其请求日志。推理关闭 SDK 调试日志，不回显供应商原始异常；请求固定走 `https://api.openai.com/v1/responses`，`store:false`、`stream:true`，只在 `response.completed` 后采纳结果。保护边界是本机操作系统账号及完成授权的浏览器，不是远程多用户托管服务。
-
-真实验证记录仅保存判断和必要运行信息至 `data/chatgpt-analysis-verification.json`，同样不入 Git/构建包；本次公开发布未重新进行登录或真实请求验证。开源代码不包含任意用户的凭证，各安装自行授权。
-
-官方协议：[注册登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[账户与会话](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)、[推理要求](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)。
+旧版设置页曾提供 ChatGPT 订阅登录，用订阅额度做回答审核等分析。该入口已从界面移除，`/api/geo/chatgpt` 接口与相关服务端代码也已删除；所有分析统一使用上方保存的 API 分析模型。曾登录过的安装可能在 `DATA_DIR/data/chatgpt-private/` 留有旧授权文件，OpenGEO 不再读取；可先在 OpenAI 账户中撤销授权，再删除该目录。
 
 ## 原环境配置与兼容边界
 

@@ -6,11 +6,9 @@ import { getProjectOnboardingPlanningContext } from './project-onboarding-store'
 import { projectResearchContext } from './project-research-context';
 import type { GeoAsset, GeoSeed } from './types';
 import { resolveAssetOwnership } from './asset-ownership';
-import type { GeoQuestionPlan, QuestionCandidate, QuestionCategory, QuestionGenerationCheckpoint, QuestionGenerationProgress } from './question-types';
+import type { GeoQuestionPlan, QuestionCandidate, QuestionCategory, QuestionGenerationProgress } from './question-types';
 import type { GeoStructuredModel } from './connection-settings';
-import { getChatGPTStatus } from './chatgpt-auth';
-import ChatGPTModel from './chatgpt-model';
-import { buildSetReviewContext, resolveRepairQuote, snapCandidateEvidenceQuotes } from './question-planner-helpers';
+import { resolveRepairQuote, snapCandidateEvidenceQuotes } from './question-planner-helpers';
 import { demandSignalSchema, demandStatusSchema, tacticSchema } from './market-question-schemas';
 
 const callOptionsSchema = z.object({
@@ -19,8 +17,6 @@ const callOptionsSchema = z.object({
 const parametersSchema = z.object({
   maxNewCandidates: z.number().int().positive().max(100),
   maxInputBytes: z.number().int().positive().max(48 * 1024),
-  subscriptionTimeoutMs: z.number().int().positive(),
-  maxConcurrency: z.number().int().positive().max(3).default(3),
   materials: z.object({
     maxTotalCharacters: z.number().int().positive(),
     maxCharactersPerAsset: z.number().int().positive(),
@@ -71,8 +67,6 @@ function normalizeModelReview(input: z.infer<typeof wireModelReviewSchema>) {
 }
 type JsonRecord = Record<string, unknown>;
 const isRecord = (value: unknown): value is JsonRecord => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-const stringIds = (value: unknown) => [...new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [])];
-const idSet = (items: unknown) => new Set(Array.isArray(items) ? items.filter(isRecord).map(item => item.id).filter((id): id is string => typeof id === 'string') : []);
 
 /** Models sometimes repeat evidence under currentSupport as well as assessment; merge it before strict validation. */
 function mergeNestedReviewEvidence(raw: unknown): unknown {
@@ -87,57 +81,6 @@ function mergeNestedReviewEvidence(raw: unknown): unknown {
     delete support.evidence;
   }
   return raw;
-}
-
-/** Drops IDs the set review was never shown and keeps one selected candidate per duplicate group, before strict validation. */
-function cleanSetReview(context: unknown) {
-  const ctx = isRecord(context) ? context : {};
-  const candidates = Array.isArray(ctx.candidates) ? ctx.candidates.filter(isRecord) : [];
-  const validCandidateIds = idSet(candidates);
-  const eligibleSelectedIds = new Set(candidates.filter(c => typeof c.id === 'string' && isRecord(c.review)
-    && c.review.decision === 'include' && c.review.status === 'reviewed' && Boolean(c.review.assessment)).map(c => c.id as string));
-  const existingNeedIds = idSet(ctx.needs);
-  const validMaterialIds = idSet(ctx.materials);
-  return (raw: unknown): unknown => {
-    if (!isRecord(raw) || !Array.isArray(raw.selectedIds) || !Array.isArray(raw.coverage)) return raw;
-    const selectedIds = stringIds(raw.selectedIds).filter(id => eligibleSelectedIds.size === 0 || eligibleSelectedIds.has(id));
-    const selected = new Set(selectedIds);
-    const replaced = new Map<string, string>();
-    if (Array.isArray(raw.duplicates)) {
-      const seenGroups = new Set<string>();
-      raw.duplicates = raw.duplicates.filter(isRecord).flatMap(group => {
-        const candidateIds = stringIds(group.candidateIds).filter(id => validCandidateIds.size === 0 || validCandidateIds.has(id));
-        const groupKey = [...candidateIds].sort().join('\0');
-        if (candidateIds.length < 2 || seenGroups.has(groupKey)) return [];
-        seenGroups.add(groupKey);
-        const [kept, ...extras] = candidateIds.filter(id => selected.has(id));
-        for (const extra of extras) { selected.delete(extra); replaced.set(extra, kept); }
-        return [{ ...group, candidateIds }];
-      });
-    }
-    raw.selectedIds = selectedIds.filter(id => selected.has(id));
-    const resolve = (id: string) => {
-      const visited = new Set<string>();
-      while (replaced.has(id) && !visited.has(id)) { visited.add(id); id = replaced.get(id)!; }
-      return id;
-    };
-    for (const item of raw.coverage) {
-      if (!isRecord(item) || !Array.isArray(item.candidateIds)) continue;
-      const ids = [...new Set(stringIds(item.candidateIds).map(resolve))];
-      const inSelected = ids.filter(id => selected.has(id));
-      item.candidateIds = item.status === 'missing' || item.status === 'deferred' ? []
-        : item.status === 'covered' && inSelected.length ? inSelected : ids;
-    }
-    if (Array.isArray(raw.missingAdditionalNeeds)) {
-      const seenNeeds = new Set<string>();
-      raw.missingAdditionalNeeds = raw.missingAdditionalNeeds.filter(isRecord).flatMap(need => {
-        if (typeof need.id !== 'string' || seenNeeds.has(need.id) || existingNeedIds.has(need.id) || need.importance !== 'high') return [];
-        seenNeeds.add(need.id);
-        return [{ ...need, assetIds: stringIds(need.assetIds).filter(id => validMaterialIds.size === 0 || validMaterialIds.has(id)) }];
-      });
-    }
-    return raw;
-  };
 }
 
 const candidateSchema = draftSchema.extend({
@@ -374,14 +317,9 @@ type PlanningParameters = z.infer<typeof parametersSchema>;
 export type QuestionPlanningProgress = QuestionGenerationProgress;
 type PlanningRuntime = {
   model?: GeoStructuredModel; onProgress?: (progress: QuestionPlanningProgress) => void;
-  /** Server-only checkpoints. The caller must verify the source job's input fingerprint and base plan. */
-  resume?: readonly QuestionGenerationCheckpoint[];
-  maxConcurrency?: number;
-  subscriptionModel?: (options: { timeoutMs: number; onActivity?: (activity: NonNullable<QuestionPlanningProgress['request']>) => void }) => GeoStructuredModel;
 };
-type TrackedPlanningRuntime = PlanningRuntime & { onActivity?: (activity: NonNullable<QuestionPlanningProgress['request']>) => void };
 
-function trackPlanningRuntime(runtime: PlanningRuntime, initial: Pick<QuestionPlanningProgress, 'stage' | 'message'> & { stage: 'planning' | 'generating' | 'reviewing' | 'saving' }): TrackedPlanningRuntime {
+function trackPlanningRuntime(runtime: PlanningRuntime, initial: Pick<QuestionPlanningProgress, 'stage' | 'message'> & { stage: 'planning' | 'generating' | 'reviewing' | 'saving' }): PlanningRuntime {
   let current: Pick<QuestionPlanningProgress, 'stage' | 'message' | 'workflowStep'> = { ...initial, workflowStep: initial.stage };
   return { ...runtime,
     onProgress(progress) {
@@ -391,15 +329,13 @@ function trackPlanningRuntime(runtime: PlanningRuntime, initial: Pick<QuestionPl
       if (!progress.checkpoint) current = { stage: progress.stage, message: progress.message, workflowStep };
       runtime.onProgress?.({ ...progress, workflowStep });
     },
-    onActivity(request) { runtime.onProgress?.({ ...current, request }); },
   };
 }
 
-async function planningModel(runtime: TrackedPlanningRuntime, parameters: PlanningParameters): Promise<GeoStructuredModel> {
+async function planningModel(runtime: PlanningRuntime): Promise<GeoStructuredModel> {
   if (runtime.model) return runtime.model;
-  if (runtime.subscriptionModel) return runtime.subscriptionModel({ timeoutMs: parameters.subscriptionTimeoutMs, onActivity: runtime.onActivity });
-  const { loadGeoModel, shouldUseChatGPTSubscription } = await import('./connection-settings');
-  return shouldUseChatGPTSubscription(getChatGPTStatus()) ? new ChatGPTModel({ timeoutMs: parameters.subscriptionTimeoutMs, onActivity: runtime.onActivity }) : loadGeoModel();
+  const { loadGeoModel } = await import('./connection-settings');
+  return loadGeoModel();
 }
 
 function projectContext(seed: GeoSeed, positioning: string) {
@@ -573,7 +509,7 @@ export async function reviewQuestionCandidate(seed: GeoSeed, plan: GeoQuestionPl
   const candidates = [reviewCandidateInput(candidate)];
   const context = boundedContext(seed, { ...projectContext(seed, plan.positioning), candidates }, system, parameters, candidate.assetIds);
   const schema = z.object({ reviews: z.array(wireModelReviewSchema.extend({ id: z.string().min(1).max(180) })).length(1) }).strict();
-  const model = await planningModel(runtime, parameters);
+  const model = await planningModel(runtime);
   runtime.onProgress?.({ stage: 'reviewing', message: '正在独立审核这道问题的价值和现有依据。' });
   const result = schema.parse(await model.generateObject({ schema, messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(context) }], options: parameters.review, prepare: mergeNestedReviewEvidence }));
   const { id, ...wireReview } = result.reviews[0];
@@ -588,70 +524,6 @@ export async function reviewQuestionCandidate(seed: GeoSeed, plan: GeoQuestionPl
     return [validateQuestionPlan({ ...withoutSetReview, candidates: plan.candidates.map(item => item.id === candidateId ? items[0] : item) }, seed).candidates.find(item => item.id === candidateId)!];
   }, 'review', context, seed, model, parameters, runtime);
   return { ...withoutSetReview, candidates: plan.candidates.map(item => item.id !== candidateId ? item : { ...item, review: checked.review, selected: checked.review.decision === 'exclude' ? false : item.selected }) };
-}
-
-const directionSchema = z.object({
-  title: z.string().trim().min(2).max(100), audience: z.string().trim().min(2).max(200),
-  trigger: z.string().trim().min(5).max(300), assetIds: z.array(z.string().min(1).max(160)).max(8),
-  needIds: z.array(z.string().min(1).max(80)).min(1).max(16).optional(),
-}).strict();
-const maxDirections = 3;
-const batchSize = 4;
-const funnelPlanningSchema = z.object({
-  needs: z.array(needSchema).max(16), selectionAdvantages: z.array(advantageSchema).max(8),
-  directions: z.array(directionSchema.extend({ needIds: directionSchema.shape.needIds.unwrap() })).max(maxDirections),
-}).strict();
-const reviewDecisionLabels = { include: '纳入', explore: '暂缓', exclude: '排除' };
-const resumeCheckpointSchema = z.object({
-  key: z.string().min(1), title: z.string(), items: z.array(z.string()),
-  completedAt: z.string().datetime(), payload: z.unknown(),
-}).strict();
-const savedDraftSchema = candidateSchema.omit({
-  queryEn: true, originalQuestionId: true, sourceQuestionId: true, sourceResearchBatchId: true,
-  supersedesCandidateId: true, supersededByCandidateId: true,
-}).extend({
-  origin: z.literal('model'), selected: z.literal(false),
-  review: reviewSchema.extend({ status: z.literal('pending') }).strict(),
-}).strict();
-const savedReviewedSchema = candidateSchema.extend({
-  origin: z.literal('model'), review: reviewSchema.extend({ assessment: assessmentSchema,
-    source: z.literal('model'), status: z.literal('reviewed'), reviewedAt: z.string().datetime(),
-  }).strict(),
-}).strict();
-
-function candidateContent(candidate: QuestionCandidate) {
-  const { review: _review, selected: _selected, ...content } = candidate;
-  return content;
-}
-
-/** Settle every scheduled task before propagating a failure; completed checkpoints remain usable. */
-async function settledBatches<T, R>(items: readonly T[], concurrency: number, run: (item: T, index: number) => Promise<R>): Promise<R[]> {
-  const results: PromiseSettledResult<R>[] = new Array(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      try { results[index] = { status: 'fulfilled', value: await run(items[index], index) }; }
-      catch (reason) { results[index] = { status: 'rejected', reason }; }
-    }
-  }));
-  const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-  if (failure) throw failure.reason;
-  return results.map(result => (result as PromiseFulfilledResult<R>).value);
-}
-
-function validateNeedMap(planned: z.infer<typeof funnelPlanningSchema>, seed: GeoSeed) {
-  const needIds = new Set(planned.needs.map(need => need.id));
-  if (needIds.size !== planned.needs.length) throw new Error('需求地图包含重复 ID。');
-  for (const item of [...planned.needs, ...planned.selectionAdvantages, ...planned.directions]) {
-    if (new Set(item.assetIds).size !== item.assetIds.length || item.assetIds.some(id => !seed.assets.some(asset => asset.id === id))) throw new Error('需求地图引用了重复或不存在的材料。');
-  }
-  const assigned = new Set<string>();
-  for (const direction of planned.directions) {
-    if (new Set(direction.needIds).size !== direction.needIds.length || direction.needIds.some(id => !needIds.has(id))) throw new Error('工作分组引用了重复或不存在的需求。');
-    direction.needIds.forEach(id => assigned.add(id));
-  }
-  if (planned.directions.length && assigned.size !== needIds.size) throw new Error('工作分组没有覆盖完整需求地图。');
 }
 
 function validateSetReview(review: z.infer<typeof setReviewSchema>, needs: z.infer<typeof needSchema>[], candidates: QuestionCandidate[]) {
@@ -677,323 +549,4 @@ function validateSetReview(review: z.infer<typeof setReviewSchema>, needs: z.inf
     duplicateGroups.add(key);
   }
   return review;
-}
-
-/** A single bounded refinement round; successful stages remain independently resumable. */
-async function completeQuestionFunnel(input: {
-  seed: GeoSeed; positioning: string; runtime: PlanningRuntime; parameters: PlanningParameters; rules: string;
-  historical: QuestionCandidate[]; reviewed: QuestionCandidate[]; planned: z.infer<typeof funnelPlanningSchema>;
-  saved: Map<string, z.infer<typeof resumeCheckpointSchema>>;
-  validateDrafts: (items: QuestionCandidate[], context: ReturnType<typeof boundedContext>) => QuestionCandidate[];
-  makePlan: (items: QuestionCandidate[]) => GeoQuestionPlan;
-}) {
-  const { seed, positioning, runtime, parameters, rules, historical, planned, saved, validateDrafts, makePlan } = input;
-  let reviewed = input.reviewed;
-  let needs = [...planned.needs];
-  const emit = (key: string, title: string, items: string[], payload: unknown) => runtime.onProgress?.({
-    stage: 'checking', workflowStep: key === 'refinement-draft' ? 'generating' : 'reviewing', message: title, checkpoint: { key, title, items, payload },
-  });
-  const baseSetSystem = readAgentText('question-planning', 'set-review.md').replace('{{common}}', rules);
-  const setSystem = seed.project.targetLanguage === 'en'
-    ? `${baseSetSystem}\n\nSET-REVIEW JSON INVARIANT: Before writing selectedIds, mentally identify all duplicate candidate groups first so selectedIds NEVER contains 2+ candidates from any duplicates group (pick at most 1 per duplicate group, and only candidates with review.decision="include" and review.status="reviewed"). In coverage (one item per input needId), candidateIds MUST ONLY contain IDs present in selectedIds: if >=1 selectedId answers the need set status="covered" with only those selectedIds, otherwise set candidateIds=[] and status="missing" or "deferred" (NEVER "covered"). In missingAdditionalNeeds every item MUST have importance="high".`
-    : baseSetSystem;
-  const auditSet = async (round: 0 | 1) => {
-    const candidates = [...historical, ...reviewed];
-    const checkpoint = saved.get(`set-review-${round}`);
-    let result: z.infer<typeof setReviewSchema>;
-    if (checkpoint) result = setReviewSchema.parse(checkpoint.payload);
-    else {
-      const stageRuntime = trackPlanningRuntime(runtime, { stage: 'reviewing', message: round ? '正在复核补题后的需求覆盖和问题取舍。' : '正在审核整组问题的需求覆盖、重复和自然问法。' });
-      stageRuntime.onProgress?.({ stage: 'reviewing', message: round ? '正在复核补题后的需求覆盖和问题取舍。' : '正在审核整组问题的需求覆盖、重复和自然问法。' });
-      const context = buildSetReviewContext({ seed, positioning, understanding: getProjectOnboardingPlanningContext(seed.project.id), needs, selectionAdvantages: planned.selectionAdvantages, candidates, round, system: setSystem, maxInputBytes: parameters.maxInputBytes, resolveOwnership: resolveAssetOwnership });
-      const model = await planningModel(stageRuntime, parameters);
-      result = setReviewSchema.parse(await model.generateObject({ schema: setReviewSchema,
-        messages: [{ role: 'system', content: setSystem }, { role: 'user', content: JSON.stringify(context) }], options: parameters.review,
-        prepare: cleanSetReview(context),
-      }));
-    }
-    validateSetReview(result, needs, candidates);
-    for (const need of result.missingAdditionalNeeds) {
-      if (new Set(need.assetIds).size !== need.assetIds.length || need.assetIds.some(id => !seed.assets.some(asset => asset.id === id))) throw new Error('整组审核新增需求引用了重复或不存在的材料。');
-    }
-    emit(`set-review-${round}`, round ? '补题后的整组审核已完成' : '整组审核已完成', result.coverage.map(item => `${needs.find(need => need.id === item.needId)!.title}：${item.reason}`), result);
-    needs = [...needs, ...result.missingAdditionalNeeds];
-    const { missingAdditionalNeeds, ...review } = result;
-    return { ...review, coverage: [...review.coverage, ...missingAdditionalNeeds.map(need => ({ needId: need.id,
-      candidateIds: [] as string[], status: 'missing' as const, reason: `整组审核发现需求地图遗漏：${need.trigger}`,
-    }))] };
-  };
-  let result = await auditSet(0);
-  const missingNeeds = needs.filter(need => need.importance === 'high' && result.coverage.some(item => item.needId === need.id && item.status === 'missing'));
-  const limit = Math.min(batchSize, parameters.maxNewCandidates - reviewed.length);
-  let refinementRounds: 0 | 1 = 0;
-  if (!missingNeeds.length || limit <= 0) {
-    if (['refinement-draft', 'refinement-review', 'set-review-1'].some(key => saved.has(key))) throw new Error('保存的补题与首轮整组审核不匹配。');
-  } else {
-    refinementRounds = 1;
-    const system = readAgentText('question-planning', 'propose.md').replace('{{common}}', rules).replace('{{maxNewCandidates}}', String(limit));
-    const context = boundedContext(seed, { ...projectContext(seed, positioning), needs,
-      selectionAdvantages: planned.selectionAdvantages, missingNeeds, refinementRound: 1,
-      previousQuestions: [...historical, ...reviewed].map(candidate => ({ id: candidate.id, query: candidate.query })),
-    }, system, parameters, missingNeeds.flatMap(need => need.assetIds));
-    const draftCheckpoint = saved.get('refinement-draft');
-    let rawDrafts: QuestionCandidate[];
-    if (draftCheckpoint) {
-      rawDrafts = z.object({ candidates: z.array(savedDraftSchema).max(limit) }).strict().parse(draftCheckpoint.payload).candidates;
-      if (rawDrafts.some((candidate, index) => candidate.id !== `model-${maxDirections * batchSize + index + 1}`)) throw new Error('补题的问题 ID 与保存批次不匹配。');
-      rawDrafts = validateDrafts(rawDrafts, context);
-    } else {
-      const stageRuntime = trackPlanningRuntime(runtime, { stage: 'generating', message: '正在为尚未覆盖的重要需求补充问题。' });
-      stageRuntime.onProgress?.({ stage: 'generating', message: '正在为尚未覆盖的重要需求补充问题。' });
-      const model = await planningModel(stageRuntime, parameters);
-      const schema = z.object({ candidates: z.array(draftSchema).max(limit) }).strict();
-      const generated = schema.parse(await model.generateObject({ schema, messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(context) }], options: parameters.propose }));
-      rawDrafts = await validateWithEvidenceRepair(generated.candidates.map((draft, index) => ({ ...draft,
-        id: `model-${maxDirections * batchSize + index + 1}`, origin: 'model', demandStatus: 'unverified', selected: false,
-        review: { decision: 'explore', reason: '等待独立审阅，暂不进入正式题单。', concerns: [], status: 'pending' },
-      })), items => validateDrafts(items, context), 'draft', context, seed, model, parameters, stageRuntime);
-    }
-    emit('refinement-draft', '重要需求补题已核对原文', rawDrafts.map(candidate => candidate.query), { candidates: rawDrafts });
-    const seen = new Set([...historical, ...reviewed].map(candidate => queryKey(candidate.query)));
-    const drafts = rawDrafts.filter(candidate => { const key = queryKey(candidate.query); if (seen.has(key)) return false; seen.add(key); return true; });
-    const candidates = drafts.map(reviewCandidateInput);
-    const reviewSystem = readAgentText('question-planning', 'review.md').replace('{{common}}', rules);
-    // The independent reviewer receives neither the missing-needs instruction nor generation reasoning.
-    const reviewContext = boundedContext(seed, { ...projectContext(seed, positioning), candidates }, reviewSystem, parameters, drafts.flatMap(candidate => candidate.assetIds));
-    const validate = (items: QuestionCandidate[]) => {
-      for (const candidate of items) validateModelReview(candidate.review as z.infer<typeof modelReviewSchema>, reviewContext, candidates, candidate.id);
-      const ids = new Set(items.map(candidate => candidate.id));
-      return validateQuestionPlan(makePlan([...reviewed, ...items]), seed).candidates.filter(candidate => ids.has(candidate.id));
-    };
-    const reviewCheckpoint = saved.get('refinement-review');
-    let additions: QuestionCandidate[];
-    if (reviewCheckpoint) {
-      additions = z.object({ candidates: z.array(savedReviewedSchema).length(drafts.length) }).strict().parse(reviewCheckpoint.payload).candidates;
-      if (!isDeepStrictEqual(additions.map(candidateContent), drafts.map(candidateContent))) throw new Error('补题审核与已保存补题不匹配。');
-      additions = validate(additions);
-    } else if (!drafts.length) additions = [];
-    else {
-      const stageRuntime = trackPlanningRuntime(runtime, { stage: 'reviewing', message: '正在独立审核补充问题的价值和依据。' });
-      stageRuntime.onProgress?.({ stage: 'reviewing', message: '正在独立审核补充问题的价值和依据。' });
-      const model = await planningModel(stageRuntime, parameters);
-      const schema = z.object({ reviews: z.array(wireModelReviewSchema.extend({ id: z.string().min(1).max(180) })).length(drafts.length) }).strict();
-      const audit = schema.parse(await model.generateObject({ schema, messages: [{ role: 'system', content: reviewSystem }, { role: 'user', content: JSON.stringify(reviewContext) }], options: parameters.review, prepare: mergeNestedReviewEvidence }));
-      const reviews = new Map(audit.reviews.map(review => [review.id, review]));
-      if (reviews.size !== drafts.length || drafts.some(candidate => !reviews.has(candidate.id))) throw new Error('补题独立审核未逐项覆盖候选。');
-      additions = await validateWithEvidenceRepair(drafts.map(candidate => {
-        const { id: _id, ...wireReview } = reviews.get(candidate.id)!;
-        return { ...candidate, review: { ...normalizeModelReview(wireReview), source: 'model', status: 'reviewed', reviewedAt: new Date().toISOString() }, selected: false };
-      }), validate, 'review', reviewContext, seed, model, parameters, stageRuntime);
-    }
-    emit('refinement-review', '补充问题已完成独立审核', additions.map(candidate => `${reviewDecisionLabels[candidate.review.decision]}：${candidate.query}`), { candidates: additions });
-    reviewed = [...reviewed, ...additions];
-    result = await auditSet(1);
-  }
-  const status = needs.some(need => need.importance === 'high' && result.coverage.some(item => item.needId === need.id && item.status === 'missing')) ? 'incomplete' as const : 'complete' as const;
-  return { reviewed, coverageReview: { ...result, needs, selectionAdvantages: planned.selectionAdvantages, status, refinementRounds } };
-}
-
-/** Explicit generation only. Each bounded batch is checked before its checkpoint is exposed. */
-export async function generateQuestionPlan(seed: GeoSeed, positioning: string, runtime: PlanningRuntime = {}): Promise<GeoQuestionPlan> {
-  const callerRuntime = runtime;
-  runtime = trackPlanningRuntime(runtime, { stage: 'planning', message: '正在从项目材料中整理值得关注的需求方向。' });
-  const parameters = readAgentParameters('question-planning', parametersSchema);
-  const directionsSchema = z.object({ directions: z.array(directionSchema).max(maxDirections) }).strict();
-  const savedDirectionsSchema = z.union([directionsSchema.extend({ executionVersion: z.literal(2).optional() }),
-    funnelPlanningSchema.extend({ executionVersion: z.literal(3) })]);
-  const initial = buildInitialQuestionPlan(seed);
-  validateQuestionPlan({ ...initial, positioning }, seed);
-  const historical = initial.candidates.filter(candidate => candidate.origin === 'existing');
-  const makePlan = (items: QuestionCandidate[]) => ({ ...initial, positioning, source: 'model' as const, candidates: [...historical, ...items] });
-  const shared = {
-    ...projectContext(seed, positioning),
-    existingQuestions: seed.questions.map(question => ({ id: question.id, query: question.query })),
-  };
-  const rules = planningRules(seed);
-  const planningSystem = readAgentText('question-planning', 'directions.md').replace('{{common}}', rules);
-  const planningContext = boundedContext(seed, shared, planningSystem, parameters);
-  const resume = runtime.resume === undefined ? null : z.array(resumeCheckpointSchema).min(1).max(11).parse(runtime.resume);
-  const saved = new Map(resume?.map(checkpoint => [checkpoint.key, checkpoint]));
-  if (resume && (saved.size !== resume.length || !saved.has('directions'))) throw new Error('续跑中间成果缺少需求方向或包含重复批次。');
-  const savedDirections = saved.has('directions') ? savedDirectionsSchema.parse(saved.get('directions')!.payload) : undefined;
-  const legacyResume = Boolean(savedDirections && !savedDirections.executionVersion);
-  const llm = await planningModel(runtime, parameters);
-  if (!resume) runtime.onProgress?.({ stage: 'planning', message: '正在从项目材料中整理值得关注的需求方向。' });
-  const planned = savedDirections ?? funnelPlanningSchema.parse(await llm.generateObject({
-    schema: funnelPlanningSchema,
-    messages: [{ role: 'system', content: planningSystem }, { role: 'user', content: JSON.stringify(planningContext) }],
-    options: parameters.planning,
-  }));
-  const funnel = 'needs' in planned ? planned : undefined;
-  if (funnel) validateNeedMap(funnel, seed);
-  for (const direction of planned.directions) {
-    if (new Set(direction.assetIds).size !== direction.assetIds.length || direction.assetIds.some(id => !seed.assets.some(asset => asset.id === id))) {
-      throw new Error('需求方向引用了重复或不存在的材料，未继续生成问题。');
-    }
-  }
-  // New runs reserve IDs and quotas by direction, so completion order never changes them.
-  // Older jobs retain their cumulative IDs and original generation context exactly.
-  const draftSpecs = planned.directions.flatMap((direction, index) => {
-    const limit = legacyResume ? batchSize : Math.min(batchSize, parameters.maxNewCandidates - index * batchSize);
-    return limit > 0 ? [{ direction, index, limit }] : [];
-  });
-  const allowedKeys = new Set(['directions', ...draftSpecs.map(({ index }) => `draft-${index + 1}`),
-    ...Array.from({ length: maxDirections }, (_, index) => `review-${index + 1}`),
-    ...(funnel ? ['set-review-0', 'refinement-draft', 'refinement-review', 'set-review-1'] : [])]);
-  if ([...saved.keys()].some(key => !allowedKeys.has(key))) throw new Error('续跑包含不属于当前方向的批次。');
-  const hasAllDrafts = draftSpecs.every(({ index }) => saved.has(`draft-${index + 1}`));
-  if ((legacyResume || [...saved.keys()].some(key => key.startsWith('review-') || key.startsWith('set-review') || key.startsWith('refinement'))) && !hasAllDrafts) {
-    throw new Error('已保存审核或旧版续跑必须包含全部候选批次。');
-  }
-  const preparedDrafts: Array<{ candidates: QuestionCandidate[]; context: ReturnType<typeof boundedContext> } | undefined> = [];
-  const priorLegacyDrafts: QuestionCandidate[] = [];
-  const draftContext = (direction: z.infer<typeof directionSchema>, limit: number, previous: QuestionCandidate[] = []) => {
-    const system = readAgentText('question-planning', 'propose.md').replace('{{common}}', rules).replace('{{maxNewCandidates}}', String(limit));
-    const context = boundedContext(seed, { ...shared, direction,
-      ...(legacyResume ? { previousQuestions: previous.map(candidate => ({ id: candidate.id, query: candidate.query })) } : { allDirections: planned.directions }),
-      ...(funnel ? { needs: funnel.needs, selectionAdvantages: funnel.selectionAdvantages } : {}),
-    }, system, parameters, direction.assetIds);
-    return { system, context };
-  };
-  const validateDrafts = (items: QuestionCandidate[], context: ReturnType<typeof boundedContext>) => items.map(candidate => {
-    for (const evidence of candidate.evidence) {
-      if (!providedEvidence(evidence, context)) throw new EvidenceQuoteError('问题引用了未提供的材料原文，不能保存。', candidate.id, evidence);
-    }
-    // Validate every raw candidate, even duplicates, before checkpointing. Deduplication
-    // happens only when merging batches; the original batch payload is retained.
-    return validateQuestionPlan({ ...makePlan([]), candidates: [candidate] }, { ...seed, questions: [] }).candidates[0];
-  });
-  // Reject corrupt saved drafts before invoking any missing batch.
-  for (const spec of draftSpecs) {
-    const checkpoint = saved.get(`draft-${spec.index + 1}`);
-    if (!checkpoint) continue;
-    if (legacyResume) spec.limit = Math.min(batchSize, parameters.maxNewCandidates - priorLegacyDrafts.length);
-    if (spec.limit <= 0) throw new Error('续跑候选超出当前上限，不能丢弃已保存批次。');
-    const payload = z.object({ direction: directionSchema, candidates: z.array(savedDraftSchema).max(spec.limit) }).strict().parse(checkpoint.payload);
-    const offset = legacyResume ? priorLegacyDrafts.length : spec.index * batchSize;
-    if (!isDeepStrictEqual(payload.direction, spec.direction) || payload.candidates.some((candidate, index) => candidate.id !== `model-${offset + index + 1}`)) {
-      throw new Error('续跑候选的方向或问题 ID 与原批次不匹配。');
-    }
-    const { context } = draftContext(spec.direction, spec.limit, priorLegacyDrafts);
-    const candidates = validateDrafts(payload.candidates, context);
-    preparedDrafts[spec.index] = { candidates, context };
-    priorLegacyDrafts.push(...candidates);
-  }
-  runtime.onProgress?.({ stage: 'planning', message: `已整理 ${planned.directions.length} 个需求方向。`, checkpoint: {
-    key: 'directions', title: '需求方向', items: planned.directions.map(direction => direction.title),
-    payload: funnel ? { ...funnel, executionVersion: 3 } : legacyResume ? { directions: planned.directions } : { directions: planned.directions, executionVersion: 2 },
-  } });
-  const materials = [...planningContext.materials];
-  const concurrency = callerRuntime.maxConcurrency ?? parameters.maxConcurrency;
-  const draftResults = await settledBatches(draftSpecs, concurrency, async ({ direction, index, limit }) => {
-    const batchRuntime = trackPlanningRuntime(callerRuntime, { stage: 'generating', message: `正在生成第 ${index + 1}/${draftSpecs.length} 个方向的问题：${direction.title}。` });
-    const prepared = preparedDrafts[index];
-    const { system, context } = prepared ? { system: '', context: prepared.context } : draftContext(direction, limit);
-    let validated: QuestionCandidate[];
-    if (prepared) validated = prepared.candidates;
-    else {
-      batchRuntime.onProgress?.({ stage: 'generating', message: `正在生成第 ${index + 1}/${draftSpecs.length} 个方向的问题：${direction.title}。` });
-      const model = await planningModel(batchRuntime, parameters);
-      const generationSchema = z.object({ candidates: z.array(draftSchema).max(limit) }).strict();
-      const generated = generationSchema.parse(await model.generateObject({ schema: generationSchema,
-        messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(context) }], options: parameters.propose,
-      }));
-      const candidates: QuestionCandidate[] = generated.candidates.map((draft, draftIndex) => ({
-        ...draft, id: `model-${index * batchSize + draftIndex + 1}`, origin: 'model', demandStatus: 'unverified', selected: false,
-        review: { decision: 'explore', reason: '等待独立审阅，暂不进入正式题单。', concerns: [], status: 'pending' },
-      }));
-      batchRuntime.onProgress?.({ stage: 'checking', workflowStep: 'generating', message: `正在核对第 ${index + 1} 批问题和材料原文依据。` });
-      validated = await validateWithEvidenceRepair(candidates, items => validateDrafts(items, context), 'draft', context, seed, model, parameters, batchRuntime);
-    }
-    batchRuntime.onProgress?.({ stage: 'checking', workflowStep: 'generating', message: `第 ${index + 1} 批 ${validated.length} 道问题已核对原文，等待独立审核。`, checkpoint: {
-      key: `draft-${index + 1}`, title: direction.title, items: validated.map(candidate => candidate.query), payload: { direction, candidates: validated },
-    } });
-    return { candidates: validated, materials: context.materials };
-  });
-  const seen = new Set(historical.map(candidate => queryKey(candidate.query)));
-  const checked = draftResults.flatMap(result => result.candidates).filter(candidate => {
-    const key = queryKey(candidate.query);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  materials.push(...draftResults.flatMap(result => result.materials));
-  const reviewSystem = readAgentText('question-planning', 'review.md').replace('{{common}}', rules);
-  const batches = Array.from({ length: Math.ceil(checked.length / batchSize) }, (_, index) => checked.slice(index * batchSize, (index + 1) * batchSize));
-  if (funnel && saved.has('set-review-0') && batches.some((_, index) => !saved.has(`review-${index + 1}`))) throw new Error('整组审核续跑必须保留全部逐题审核。');
-  if (funnel && ['refinement-draft', 'refinement-review', 'set-review-1'].some(key => saved.has(key)) && !saved.has('set-review-0')) throw new Error('定向补题续跑缺少首轮整组审核。');
-  if (funnel && saved.has('refinement-review') && !saved.has('refinement-draft')) throw new Error('定向补题续跑缺少补题原文。');
-  if (funnel && saved.has('set-review-1') && !saved.has('refinement-review')) throw new Error('整组复核续跑缺少补题独立审核。');
-  if ([...saved.keys()].some(key => key.startsWith('review-') && !batches[Number(key.slice(7)) - 1])) throw new Error('续跑审核批次超出了已保存候选范围。');
-  const reviewSpecs = batches.map((batch, index) => {
-    const candidates = batch.map(reviewCandidateInput);
-    const context = boundedContext(seed, { ...projectContext(seed, positioning), candidates }, reviewSystem, parameters, batch.flatMap(candidate => candidate.assetIds));
-    const validate = (items: QuestionCandidate[]) => {
-      for (const item of items) validateModelReview(item.review as z.infer<typeof savedReviewedSchema>['review'], context, candidates, item.id);
-      const byId = new Map(items.map(candidate => [candidate.id, candidate]));
-      return validateQuestionPlan(makePlan(checked.map(candidate => byId.get(candidate.id) ?? candidate)), seed).candidates.filter(candidate => byId.has(candidate.id));
-    };
-    const checkpoint = saved.get(`review-${index + 1}`);
-    let restored: QuestionCandidate[] | undefined;
-    if (checkpoint) {
-      const payload = z.object({ candidates: z.array(savedReviewedSchema).length(batch.length) }).strict().parse(checkpoint.payload);
-      if (!isDeepStrictEqual(payload.candidates.map(candidateContent), batch.map(candidateContent))) throw new Error('续跑审核的问题 ID、顺序或问法依据与已保存候选不匹配。');
-      restored = validate(payload.candidates);
-    }
-    return { batch, candidates, context, validate, restored };
-  });
-  // All saved reviews have been revalidated before any remaining review is requested.
-  const reviewResults = await settledBatches(reviewSpecs, concurrency, async ({ batch, candidates, context, validate, restored }, index) => {
-    const batchNumber = index + 1;
-    const batchRuntime = trackPlanningRuntime(callerRuntime, { stage: 'reviewing', message: `正在独立审核第 ${batchNumber}/${batches.length} 批问题的价值和现有依据。` });
-    let validated: QuestionCandidate[];
-    if (restored) validated = restored;
-    else {
-      batchRuntime.onProgress?.({ stage: 'reviewing', message: `正在独立审核第 ${batchNumber}/${batches.length} 批问题的价值和现有依据。` });
-      const model = await planningModel(batchRuntime, parameters);
-      const auditSchema = z.object({ reviews: z.array(wireModelReviewSchema.extend({ id: z.string().min(1).max(180) })).length(batch.length) }).strict();
-      const audit = auditSchema.parse(await model.generateObject({ schema: auditSchema,
-        messages: [{ role: 'system', content: reviewSystem }, { role: 'user', content: JSON.stringify(context) }], options: parameters.review,
-        prepare: mergeNestedReviewEvidence,
-      }));
-      const reviews = new Map(audit.reviews.map(review => [review.id, review]));
-      if (reviews.size !== batch.length || batch.some(candidate => !reviews.has(candidate.id))) throw new Error('独立审核未逐项覆盖候选，题单未保存。');
-      const audited = batch.map(candidate => {
-        const { id: _id, ...wireReview } = reviews.get(candidate.id)!;
-        const review = normalizeModelReview(wireReview);
-        return { ...candidate, review: { ...review, source: 'model' as const, status: 'reviewed' as const, reviewedAt: new Date().toISOString() }, selected: review.decision === 'include' };
-      });
-      batchRuntime.onProgress?.({ stage: 'checking', workflowStep: 'reviewing', message: `正在核对第 ${batchNumber} 批审核覆盖范围和原文依据。` });
-      validated = await validateWithEvidenceRepair(audited, validate, 'review', context, seed, model, parameters, batchRuntime);
-    }
-    batchRuntime.onProgress?.({ stage: 'checking', workflowStep: 'reviewing', message: `第 ${batchNumber} 批 ${validated.length} 道问题已完成独立审核。`, checkpoint: {
-      key: `review-${batchNumber}`, title: `第 ${batchNumber} 批独立审核`,
-      items: validated.map(candidate => `${reviewDecisionLabels[candidate.review.decision]}：${candidate.query}`), payload: { candidates: validated },
-    } });
-    return { candidates: validated, materials: context.materials };
-  });
-  let reviewed = reviewResults.flatMap(result => result.candidates);
-  materials.push(...reviewResults.flatMap(result => result.materials));
-  const funnelResult = funnel ? await completeQuestionFunnel({ seed, positioning, runtime: callerRuntime, parameters, rules,
-    historical, reviewed, planned: funnel, saved, validateDrafts, makePlan }) : undefined;
-  if (funnelResult) reviewed = funnelResult.reviewed;
-  const priorityOrder = { high: 0, medium: 1, low: 2 };
-  const recommendations = reviewed.filter(candidate => candidate.review.decision === 'include')
-    .sort((a, b) => priorityOrder[a.review.priority ?? 'medium'] - priorityOrder[b.review.priority ?? 'medium']);
-  // This is a new draft recommendation. Confirmed monitoring data in seed is never changed.
-  const selectedIds = new Set(funnelResult?.coverageReview.selectedIds ?? [...recommendations, ...historical.filter(candidate => candidate.selected)].slice(0, 8).map(candidate => candidate.id));
-  const now = new Date().toISOString();
-  return validateQuestionPlan({
-    ...makePlan(reviewed), createdAt: now, updatedAt: now,
-    // Do not mutate candidate objects already exposed in an original checkpoint.
-    candidates: [...historical, ...reviewed].map(candidate => ({ ...candidate, selected: selectedIds.has(candidate.id) })),
-    ...(funnelResult ? { coverageReview: funnelResult.coverageReview } : {}),
-    notes: [funnelResult ? 'AI 先展开需求地图，再分组生成、逐题独立审核与整组覆盖审核；同一配置模型，不代表独立的人类评审。' : 'AI 按需求方向并行生成候选，再使用独立上下文并行审核；同一配置模型，不代表独立的人类评审。', '模型只收到项目材料和旧题原文，没有收到历史命中、排名或引擎结果。', '全部需求仍未验证；未执行新搜索。探索题和拒绝题不进入默认测量。',
-      ...(funnelResult?.coverageReview.status === 'incomplete' ? ['重要需求仍有遗漏，已保留未完成状态；当前仅为待人工审阅草稿。'] : []),
-      ...(draftResults.reduce((count, result) => count + result.candidates.length, 0) > checked.length ? ['合并时去除了与历史或其他方向重复的问题，原始候选仍保留在各批次记录中。'] : []),
-      ...(materials.some(asset => asset.markdownIsExcerpt) ? ['部分导入材料本身是原文节选，已标明；节选未见不代表完整页面没有。'] : []),
-      ...(materials.some(asset => asset.truncated) ? ['部分材料又因输入预算截断，已标明；只能根据提供部分审阅。'] : []),
-      ...(!materials.some(asset => asset.truncated || asset.markdownIsExcerpt) ? ['本次传入全部已有材料正文；完整性以导入材料的标记为准，未重新读取公开页面。'] : []),
-    ],
-  }, seed);
 }

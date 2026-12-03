@@ -510,6 +510,7 @@ export default function ProjectOverview({
       {/* Top Bar */}
       <OverviewTopbar
         allQuestions={allQuestions}
+        activeLanguage={activeLanguage}
         availableEngines={availableEngines}
         dateRange={dateRange}
         previewOnly={previewOnly}

@@ -3,6 +3,7 @@
 import { AlertTriangle, ArrowRight, Check, Copy, Loader2, Play, RefreshCw, Terminal } from 'lucide-react';
 import type { StartCollectOptions } from '@/components/geo/project-overview/useBrowserCollect';
 import type { BrowserCollectJobSnapshot } from '@/lib/geo/browser-collect-types';
+import { CONSUMER_RESEARCH_ENGINES } from '@/lib/geo/research-engines';
 import type { ResearchBatch } from '@/lib/geo/research-types';
 import { isBrandPrompt } from '@/lib/geo/research-view';
 import type { GeoProject } from '@/lib/geo/types';
@@ -44,6 +45,12 @@ export function OverviewEmptyState({
   activeLanguage,
 }: OverviewEmptyStateProps) {
   const { t } = useUiLanguage();
+  const askable = batch.questions.filter((q) => q.decision === 'search_now' && q[activeLanguage]);
+  // The quick check asks one question that does not name the brand, when there is one.
+  const quickQuestion = askable.find((q) => !isBrandPrompt(q, project?.name)) ?? askable[0];
+  const fullRoundAnswers = askable.length * CONSUMER_RESEARCH_ENGINES.length;
+  // Pacing between questions keeps a round near a minute per answer: a floor, not a promise.
+  const fullRoundMinutes = Math.max(10, fullRoundAnswers);
   return (
     <div className="pov-shell">
       <div className="pov-empty-card">
@@ -81,39 +88,62 @@ export function OverviewEmptyState({
           startingCollect={startingCollect}
           resumeCollect={resumeCollect}
         />
-        {collectJob?.status !== 'running' && (
-          <div className="pov-empty-actions">
-            {collectJob?.status === 'needs_handoff' ? (
-              <button
-                type="button"
-                className="pov-primary-btn"
-                disabled={startingCollect}
-                onClick={() => resumeCollect(collectJob)}
-              >
-                <RefreshCw size={15} />
-                {t('overview.resumeCollectBtn')}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="pov-primary-btn"
-                disabled={startingCollect}
-                onClick={() => void startCollect({ engine: 'all' })}
-              >
-                {startingCollect ? (
-                  <>
-                    <Loader2 size={15} className="spin" />
-                    {t('overview.startingBrowserCollectBtn')}
-                  </>
-                ) : (
-                  <>
-                    <Play size={15} />
-                    {t('overview.startBrowserCollectBtn')}
-                  </>
-                )}
-              </button>
-            )}
-          </div>
+        {collectJob?.status !== 'running' && (collectJob?.status === 'needs_handoff' || Boolean(quickQuestion)) && (
+          <>
+            <div className="pov-empty-actions">
+              {collectJob?.status === 'needs_handoff' ? (
+                <button
+                  type="button"
+                  className="pov-primary-btn"
+                  disabled={startingCollect}
+                  onClick={() => resumeCollect(collectJob)}
+                >
+                  <RefreshCw size={15} />
+                  {t('overview.resumeCollectBtn')}
+                </button>
+              ) : (
+                <>
+                  <div className="pov-empty-action">
+                    <button
+                      type="button"
+                      className="pov-primary-btn"
+                      disabled={startingCollect}
+                      onClick={() =>
+                        void startCollect({ engine: 'google', questionIds: [quickQuestion.id] })
+                      }
+                    >
+                      {startingCollect ? (
+                        <>
+                          <Loader2 size={15} className="spin" />
+                          {t('overview.startingBrowserCollectBtn')}
+                        </>
+                      ) : (
+                        <>
+                          <Play size={15} />
+                          {t('overview.quickCheckBtn')}
+                        </>
+                      )}
+                    </button>
+                    <span className="pov-empty-action-hint">{t('overview.quickCheckHint')}</span>
+                  </div>
+                  <div className="pov-empty-action">
+                    <button
+                      type="button"
+                      className="pov-secondary-btn"
+                      disabled={startingCollect}
+                      onClick={() => void startCollect({ engine: 'all' })}
+                    >
+                      {t('overview.fullRoundBtn', { count: fullRoundAnswers })}
+                    </button>
+                    <span className="pov-empty-action-hint">
+                      {t('overview.fullRoundHint', { minutes: fullRoundMinutes })}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+            <p className="pov-empty-note">{t('overview.collectCallsNote')}</p>
+          </>
         )}
         <details className="pov-cli-fallback">
           <summary>{t('overview.cliFallbackSummary')}</summary>

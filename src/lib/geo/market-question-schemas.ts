@@ -27,8 +27,6 @@ const callOptionsSchema = z.object({
 export const marketParametersSchema = z.object({
   maxNewCandidates: z.number().int().positive().max(100),
   maxInputBytes: z.number().int().positive().max(48 * 1024),
-  subscriptionTimeoutMs: z.number().int().positive(),
-  maxConcurrency: z.number().int().positive().max(3).default(3),
   materials: z.object({
     maxTotalCharacters: z.number().int().positive(),
     maxCharactersPerAsset: z.number().int().positive(),

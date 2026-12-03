@@ -6,10 +6,12 @@ import path from 'node:path';
 // shows, where the answer is and which links it cites is the AI page reader's job
 // (src/lib/geo/page-reader.ts), so nothing here depends on one site's layout.
 
-function taggedError(message, code) {
+// Each failure carries a code so the app can say what went wrong in the reader's language
+// (reasons are listed in collect-events.mjs); the message stays the detailed local log.
+function taggedError(message, code, extra = {}) {
   const error = new Error(message);
   error.code = code;
-  return error;
+  return Object.assign(error, extra);
 }
 
 const ENGINES = {
@@ -135,7 +137,7 @@ async function fetchLocal(url, init, retries = 1) {
   }
   const cause = lastError?.cause?.code || lastError?.cause?.message || '';
   const detail = cause ? ` (${cause})` : '';
-  throw new Error(`${lastError?.message ?? 'fetch failed'}${detail}`);
+  throw taggedError(`${lastError?.message ?? 'fetch failed'}${detail}`, 'APP_UNREACHABLE');
 }
 
 async function readPage(input, snapshot, attempt) {
@@ -146,11 +148,15 @@ async function readPage(input, snapshot, attempt) {
     signal: AbortSignal.timeout(240000),
   });
   const reading = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(`AI 读取页面未完成：${reading.error ?? response.status}`);
+  if (!response.ok) {
+    throw taggedError(`AI 读取页面未完成：${reading.error ?? response.status}`,
+      reading.code === 'model_not_configured' ? 'MODEL_NOT_CONFIGURED' : 'PAGE_READ_FAILED');
+  }
   return reading;
 }
 
-export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet = {} } = {}) {
+/** `onStage` hears 'waiting' once the question is asked and 'saving' once an answer is in hand. */
+export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet = {}, onStage } = {}) {
   const directory = path.join(input.root, 'data', 'browser-captures');
   const captureFile = path.join(directory, `${input.captureId}.json`);
   try {
@@ -158,6 +164,7 @@ export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet 
     if (prior.projectId !== input.projectId || prior.batchId !== input.batchId || prior.questionId !== input.questionId ||
       prior.query !== input.query || prior.engine !== input.engine || prior.language !== input.language) throw new Error('采集编号已对应其他问题。');
     const replayPayload = input.optimizationRunId ? { ...prior, optimizationRunId: input.optimizationRunId } : prior;
+    onStage?.('saving');
     return submitBrowserCapture(input, replayPayload);
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
@@ -169,13 +176,14 @@ export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet 
     await page.goto(engine.start(input.language));
     await sleep(quiet.settleMs ?? (input.humanPause ? 2500 : 1500));
     if (engine.requireSignIn && (await page.evaluate(signInShown))) {
-      throw taggedError(`${engine.label} 需要先登录账号，请在打开的浏览器窗口登录后点击继续。`, 'NEEDS_HUMAN_HANDOFF');
+      throw taggedError(`${engine.label} 需要先登录账号，请在打开的浏览器窗口登录后点击继续。`, 'NEEDS_HUMAN_HANDOFF', { handoffReason: 'sign_in' });
     }
     if (!(await askQuestion(page, input.query, input.humanPause, { retryMs: quiet.inputRetryMs ?? quiet.retryMs ?? 1200 }))) {
       console.log('页面上没有可点击的输入框，交给 AI 判断页面状态…');
     }
   }
 
+  onStage?.('waiting');
   let lastNote = '';
   for (let attempt = 1; attempt <= maxReads; attempt += 1) {
     await waitForQuietPage(page, { ...(attempt === 1 ? { minMs: 8000, maxMs: 180000 } : { minMs: 2000, maxMs: 45000 }), ...quiet });
@@ -188,13 +196,13 @@ export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet 
       continue;
     }
     if (reading.state === 'robot_check') {
-      throw taggedError(`${engine.label} 需要人工验证：请在浏览器窗口里完成“我不是机器人”检查后点击继续。未把这次搜索记为零。`, 'NEEDS_HUMAN_HANDOFF');
+      throw taggedError(`${engine.label} 需要人工验证：请在浏览器窗口里完成“我不是机器人”检查后点击继续。未把这次搜索记为零。`, 'NEEDS_HUMAN_HANDOFF', { handoffReason: 'robot_check' });
     }
     if (reading.state === 'login_required') {
-      throw taggedError(`${engine.label} 需要先登录，请在打开的浏览器窗口登录后点击继续。`, 'NEEDS_HUMAN_HANDOFF');
+      throw taggedError(`${engine.label} 需要先登录，请在打开的浏览器窗口登录后点击继续。`, 'NEEDS_HUMAN_HANDOFF', { handoffReason: 'sign_in' });
     }
     if (reading.state !== 'answer' && reading.state !== 'no_ai_answer') {
-      throw new Error(`没有取得可用回答：${reading.message ?? reading.error ?? '页面状态未知'}`);
+      throw taggedError(`没有取得可用回答：${reading.message ?? reading.error ?? '页面状态未知'}`, 'NO_ANSWER');
     }
     const payload = {
       projectId: input.projectId, batchId: input.batchId, questionId: input.questionId,
@@ -204,13 +212,14 @@ export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet 
       ...reading.observation,
       raw: { collector: 'ai-page-reader', attempt, reader: reading.reader, resolvedLinks: reading.resolvedLinks ?? [] },
     };
-    if (payload.entryType === 'web_answer' && !payload.answerText?.trim()) throw new Error('没有取得完整的可读回答，未提交空结果。');
+    if (payload.entryType === 'web_answer' && !payload.answerText?.trim()) throw taggedError('没有取得完整的可读回答，未提交空结果。', 'NO_ANSWER');
     // Recoverable local copy first; the app then stores it as immutable evidence.
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
     await fs.writeFile(captureFile, JSON.stringify(payload, null, 2), { mode: 0o600, flag: 'wx' });
+    onStage?.('saving');
     return submitBrowserCapture(input, payload);
   }
-  throw new Error(`回答一直没有生成完，已停止等待：${lastNote || '页面没有稳定下来。'}`);
+  throw taggedError(`回答一直没有生成完，已停止等待：${lastNote || '页面没有稳定下来。'}`, 'ANSWER_TIMEOUT');
 }
 
 export async function submitBrowserCapture(input, payload) {
@@ -222,7 +231,7 @@ export async function submitBrowserCapture(input, payload) {
     signal:AbortSignal.timeout(300000),
   });
   const saved=await response.json();
-  if (!response.ok) throw new Error(`入库未完成：${saved.error ?? response.status}。原文已保存在 ${captureFile}，可直接重试入库，无需重搜。`);
+  if (!response.ok) throw taggedError(`入库未完成：${saved.error ?? response.status}。原文已保存在 ${captureFile}，可直接重试入库，无需重搜。`, 'SAVE_FAILED');
   await fs.writeFile(path.join(directory,`${payload.captureId}.result.json`),JSON.stringify(saved,null,2),{mode:0o600});
   console.log(JSON.stringify({captureId:payload.captureId,status:saved.status,analysis:saved.audit?.analysisStatus,
     model:saved.audit?.analysisModel,reasoning:saved.audit?.reasoningEffort,

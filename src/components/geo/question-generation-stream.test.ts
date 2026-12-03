@@ -63,7 +63,7 @@ test('failed or incomplete streams never imply saved questions', async () => {
   );
 });
 
-test('request activity and completed checkpoints reach the UI before a later failure', async () => {
+test('stage progress and completed checkpoints reach the UI before a later failure', async () => {
   const observed: unknown[] = [];
   const checkpoints = {
     stage: 'planning',
@@ -78,14 +78,6 @@ test('request activity and completed checkpoints reach the UI before a later fai
   const activity = {
     stage: 'generating',
     message: '正在生成第一批问题',
-    request: {
-      phase: 'receiving',
-      elapsedMs: 2500,
-      eventCount: 3,
-      outputCharacters: 42,
-      lastEventAt: '2026-11-03T10:00:02.500Z',
-      requestId: 'request-1',
-    },
   };
   await assert.rejects(
     readQuestionGenerationStream(

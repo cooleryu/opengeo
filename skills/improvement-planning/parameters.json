@@ -1,5 +1,4 @@
 {
-  "subscriptionTimeoutMs": 1200000,
   "strategist": {
     "temperature": 0.25,
     "maxTurns": 8

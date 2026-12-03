@@ -20,7 +20,6 @@ import {
 import type { ReferenceWinner } from './types';
 
 const optimizationSkillParamsSchema = z.object({
-  subscriptionTimeoutMs: z.number().int().positive().optional(),
   strategist: z.object({
     temperature: z.number().min(0).max(2),
     maxTurns: z.number().int().positive(),

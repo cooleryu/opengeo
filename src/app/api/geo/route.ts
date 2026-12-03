@@ -7,7 +7,6 @@ import {
 } from '@/lib/geo/i18n-server';
 import type { GeoLanguage } from '@/lib/geo/i18n';
 import { GeoError, getGeoState, handleGeoAction } from '@/lib/geo/store';
-import { startGeoScheduler } from '@/lib/geo/scheduler';
 import { GeoProjectError, withGeoProject } from '@/lib/geo/projects';
 
 export const runtime = 'nodejs';
@@ -16,10 +15,9 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   const lang = resolveRequestUiLanguage(request);
   try {
-    return withGeoProject(request.nextUrl.searchParams.get('project'), () => {
-      startGeoScheduler();
-      return NextResponse.json(getGeoState(), { headers: { 'Cache-Control': 'no-store' } });
-    });
+    return withGeoProject(request.nextUrl.searchParams.get('project'), () =>
+      NextResponse.json(getGeoState(), { headers: { 'Cache-Control': 'no-store' } }),
+    );
   } catch (error) {
     return failure(error, lang);
   }
@@ -79,10 +77,9 @@ export async function POST(request: NextRequest) {
         },
       });
     }
-    return await withGeoProject(typeof body.projectId === 'string' ? body.projectId : null, async () => {
-      startGeoScheduler();
-      return NextResponse.json(await handleGeoAction(body), { headers: { 'Cache-Control': 'no-store' } });
-    });
+    return await withGeoProject(typeof body.projectId === 'string' ? body.projectId : null, async () =>
+      NextResponse.json(await handleGeoAction(body), { headers: { 'Cache-Control': 'no-store' } }),
+    );
   } catch (error) {
     return failure(error, lang);
   }

@@ -3,13 +3,11 @@ import path from 'node:path';
 import { JSDOM } from 'jsdom';
 import { z } from 'zod';
 import { readAgentParameters, readAgentText } from './agent-files';
-import { GeoSettingsError, requireGeoModelConnection, shouldUseChatGPTSubscription, type GeoStructuredModel } from './connection-settings';
+import { GeoSettingsError, requireGeoModelConnection, type GeoStructuredModel } from './connection-settings';
 import { singleRequestModel } from './connection-test';
-import { getChatGPTStatus } from './chatgpt-auth';
-import ChatGPTModel from './chatgpt-model';
 import { translateServerCode, type ServerErrorParams } from './i18n-server';
 import { loadProjectSeed } from './project-data';
-import { evidenceLocation, projectDataDirectory, withGeoProject } from './projects';
+import { evidenceLocation, withGeoProject } from './projects';
 import { completeProjectOnboarding, getProjectOnboarding, updateProjectOnboarding } from './project-onboarding-store';
 import { PublicSourceError, readPublicSource, type PublicSource } from './project-public-source';
 import type { OnboardingRecord } from './project-onboarding-types';
@@ -21,7 +19,7 @@ const parameterSchema = z.object({
   sourceTimeoutMs: z.number().int().positive(), sourceMaxBytes: z.number().int().positive(),
   totalSourceMaxBytes: z.number().int().positive(), modelSourceMaxBytes: z.number().int().positive(),
   inputLimitBytes: z.number().int().positive(), relatedSourceLimit: z.number().int().min(0).max(2),
-  apiTimeoutMs: z.number().int().positive(), subscriptionTimeoutMs: z.number().int().positive(),
+  apiTimeoutMs: z.number().int().positive(),
   temperature: z.number().min(0).max(2), maxTokens: z.number().int().positive(),
 }).strict();
 const resultSchema = z.object({
@@ -239,16 +237,14 @@ function researchModel(parameters: Parameters, injected?: GeoStructuredModel): G
       throw new UnderstandingError('input_too_large');
     }
     const controller = new AbortController();
-    const subscription = !injected && shouldUseChatGPTSubscription(getChatGPTStatus());
-    const timeoutMs = subscription ? parameters.subscriptionTimeoutMs : parameters.apiTimeoutMs;
+    const timeoutMs = parameters.apiTimeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => { controller.abort(); reject(new UnderstandingError('analysis_timeout', undefined, 504)); }, timeoutMs);
       });
       const call = async () => {
-        const model = injected ?? (subscription ? new ChatGPTModel({ signal: controller.signal, timeoutMs })
-          : singleRequestModel(requireGeoModelConnection(), fetch, controller.signal));
+        const model = injected ?? singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
         return model.generateObject(input);
       };
       return await Promise.race([call(), timeout]);
@@ -312,15 +308,12 @@ async function understand(record: OnboardingRecord, documents: ReadDocument[], l
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempted = false;
   try {
-    const subscription = !model && shouldUseChatGPTSubscription(getChatGPTStatus());
-    const timeoutMs = subscription ? parameters.subscriptionTimeoutMs : parameters.apiTimeoutMs;
+    const timeoutMs = parameters.apiTimeoutMs;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => { controller.abort(); reject(new UnderstandingError('analysis_timeout', undefined, 504)); }, timeoutMs);
     });
     const run = async () => {
-      const selected = model ?? (subscription
-        ? new ChatGPTModel({ signal: controller.signal, timeoutMs })
-        : singleRequestModel(requireGeoModelConnection(), fetch, controller.signal));
+      const selected = model ?? singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
       attempted = true;
       const raw = await selected.generateObject({ schema: resultSchema, messages,
         prepare: normalizeUnderstandingOutput,

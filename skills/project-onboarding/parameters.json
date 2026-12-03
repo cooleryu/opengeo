@@ -6,7 +6,6 @@
   "inputLimitBytes": 98304,
   "relatedSourceLimit": 2,
   "apiTimeoutMs": 90000,
-  "subscriptionTimeoutMs": 240000,
   "temperature": 0.1,
   "maxTokens": 2200
 }

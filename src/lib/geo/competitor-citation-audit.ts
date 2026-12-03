@@ -1,9 +1,7 @@
 import { z } from 'zod';
 import { readAgentParameters, readAgentText } from './agent-files';
-import { requireGeoModelConnection, shouldUseChatGPTSubscription, type GeoStructuredModel } from './connection-settings';
+import { requireGeoModelConnection, type GeoStructuredModel } from './connection-settings';
 import { singleRequestModel } from './connection-test';
-import { getChatGPTStatus } from './chatgpt-auth';
-import ChatGPTModel, { type ChatGPTInferenceMetadata } from './chatgpt-model';
 import { loadLegacyAnswerAudit } from './project-data';
 import { readCompetitorEvidence, readCompetitorObservationAnswer } from './competitors';
 import type { CollectedAnswer, AnswerCitation } from './providers/types';
@@ -37,7 +35,7 @@ export interface CompetitorCitationAuditOptions {
 const parameterSchema = z.object({
   inputLimitBytes: z.number().int().positive(), maxCandidates: z.number().int().positive(),
   maxObservations: z.number().int().positive(), maxModelRequests: z.number().int().nonnegative(),
-  apiTimeoutMs: z.number().int().positive(), subscriptionTimeoutMs: z.number().int().positive(),
+  apiTimeoutMs: z.number().int().positive(),
   temperature: z.number().min(0).max(2), maxTokens: z.number().int().positive(),
 }).strict();
 const resultSchema = z.object({ records: z.array(z.object({
@@ -200,7 +198,6 @@ export async function auditCompetitorCitations(
       let failure: string | undefined;
       let attempted = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let inference: ChatGPTInferenceMetadata | undefined;
       const controller = new AbortController();
       try {
         const messages = [
@@ -216,12 +213,8 @@ export async function auditCompetitorCitations(
         } else {
           let model = options.model;
           if (!model) {
-            const subscription = shouldUseChatGPTSubscription(getChatGPTStatus());
-            const timeout = subscription ? parameters.subscriptionTimeoutMs : parameters.apiTimeoutMs;
-            model = subscription ? new ChatGPTModel({ signal: controller.signal, timeoutMs: timeout,
-              onMetadata: (metadata) => { inference = metadata; } })
-              : singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
-            timer = setTimeout(() => controller.abort(), timeout);
+            model = singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
+            timer = setTimeout(() => controller.abort(), parameters.apiTimeoutMs);
           }
           attempted = true;
           requests++;
@@ -249,7 +242,6 @@ export async function auditCompetitorCitations(
                 record.analysisStatus = review.citation === 'unknown' ? 'needs_review' : 'complete';
               }
               record.method = 'model';
-              if (inference) record.analysisModel = inference.model;
             }
           }
         }
@@ -261,7 +253,6 @@ export async function auditCompetitorCitations(
         record.citation = 'unknown'; record.officialUrls = []; record.citationEvidence = failure;
         record.limitations = [failure]; record.analysisStatus = attempted ? 'failed' : 'needs_review';
         record.method = attempted ? 'model' : 'unavailable';
-        if (inference) record.analysisModel = inference.model;
       }
     }
     for (const record of pending) { persist(record); result.push(record); }

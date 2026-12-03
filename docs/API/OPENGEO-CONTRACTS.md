@@ -33,7 +33,6 @@
 | `/api/geo/traffic`、`/api/geo/conversions` | GET | [流量与转化](opengeo/pages/traffic.md) |
 | `/api/geo/settings` | GET、PUT | [连接配置](opengeo/pages/settings.md) |
 | `/api/geo/settings/test` | POST | [连接测试](opengeo/pages/settings.md) |
-| `/api/geo/chatgpt` | GET、POST | [ChatGPT 订阅分析](opengeo/pages/settings.md) |
 
 ## 共用部分
 

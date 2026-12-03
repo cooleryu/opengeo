@@ -149,6 +149,7 @@ test('localizeOnboardingRecord and localizeBrowserCollectSnapshot translate code
     optimizationRunId: null,
     spaceId: null,
     completedCount: 1,
+    skippedCount: 0,
     totalCount: 8,
     currentIndex: 2,
     currentQuestionId: 'Q1',

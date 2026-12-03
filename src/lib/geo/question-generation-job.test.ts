@@ -109,9 +109,7 @@ test('completed stages survive later failure and page responses omit full local 
     progress({ stage: 'planning', message: 'Direction ready', checkpoint: {
       key: 'directions', title: 'Needs', items: ['Find a document tool'], payload: { privateStage: 'full-local-evidence' },
     } });
-    progress({ stage: 'generating', message: 'Writing questions', request: {
-      phase: 'receiving', elapsedMs: 22, eventCount: 1, outputCharacters: 3,
-    } });
+    progress({ stage: 'generating', message: 'Writing questions' });
     throw new Error('Synthetic later failure');
   });
   await h.jobs.start(h.input(), value => observed.push(value)).completion;
@@ -119,7 +117,6 @@ test('completed stages survive later failure and page responses omit full local 
   assert.equal(reopened.status, 'failed');
   assert.equal(reopened.checkpoints?.length, 1);
   assert.deepEqual(reopened.checkpoints?.[0].items, ['Find a document tool']);
-  assert.equal(reopened.request?.eventCount, 1);
   assert.ok(reopened.checkpoints?.[0].completedAt);
   assert.ok(!JSON.stringify(reopened).includes('full-local-evidence'));
   assert.ok(!JSON.stringify(observed).includes('full-local-evidence'));

@@ -7,7 +7,7 @@ import { currentGeoProject, GeoProjectError, projectDataDirectory, withGeoProjec
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-/** A small read-only change notification. Never starts a scheduler or AI request. */
+/** A small read-only change notification. Never starts an AI request. */
 export function GET(request: NextRequest) {
   try {
     return withGeoProject(request.nextUrl.searchParams.get('project'), () => {

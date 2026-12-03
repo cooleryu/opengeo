@@ -35,12 +35,7 @@ export async function PUT(request: NextRequest) {
     if (body.length > 16_384) {
       throw new GeoSettingsError('input_too_large', 400);
     }
-    const parsed = JSON.parse(body) as { section?: unknown };
-    const saved = saveGeoConnectionSettings(parsed);
-    if (parsed?.section === 'model') {
-      const { setChatGPTAnalysisEnabled } = await import('@/lib/geo/chatgpt-auth');
-      await setChatGPTAnalysisEnabled(false).catch(() => {});
-    }
+    const saved = saveGeoConnectionSettings(JSON.parse(body));
     return NextResponse.json(
       { ...saved, modelConfigured: getGeoModelSettings().modelConfigured },
       { headers },

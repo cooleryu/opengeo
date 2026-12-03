@@ -221,7 +221,6 @@ const modelOptionsSchema = z.object({
   maxTokens: z.number().int().positive(),
 }).strict();
 const improvementParametersSchema = z.object({
-  subscriptionTimeoutMs: z.number().int().positive(),
   diagnose: modelOptionsSchema,
   propose: modelOptionsSchema,
   review: modelOptionsSchema,

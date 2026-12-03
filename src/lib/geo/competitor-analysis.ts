@@ -1,9 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { getGeoModelConnection, requireGeoModelConnection, shouldUseChatGPTSubscription, type GeoStructuredModel } from './connection-settings';
+import { getGeoModelConnection, requireGeoModelConnection, type GeoStructuredModel } from './connection-settings';
 import { singleRequestModel } from './connection-test';
-import { getChatGPTStatus } from './chatgpt-auth';
-import ChatGPTModel from './chatgpt-model';
 import { COMPETITOR_ANALYSIS_VERSION, readCompetitorAnalysis, readLatestCompetitorAnalysis, saveCompetitorAnalysis, type StoredCompetitorAnalysis } from './competitor-store';
 import type { CompetitorCandidate, CompetitorComparison, CompetitorRanking, CompetitorRankingScope, CompetitorRecommendationEvidence } from './competitor-types';
 import { RESEARCH_ENGINE_NAMES } from './research-engines';
@@ -245,7 +243,6 @@ const parametersSchema = z.object({
   maxRecommendations: z.number().int().min(1).max(3),
   temperature: z.number().min(0).max(2),
   maxTokens: z.number().int().positive(),
-  subscriptionTimeoutMs: z.number().int().positive(),
   apiTimeoutMs: z.number().int().positive(),
   completionGraceMs: z.number().int().nonnegative(),
   inputMaxBytes: z.number().int().positive(),
@@ -268,7 +265,7 @@ function checkedAnalysisOwner(saved: StoredCompetitorAnalysis | null, projectId:
   if (saved?.state.status !== 'running') return saved;
   const startedAt = Date.parse(saved.state.startedAt ?? saved.state.generatedAt ?? '');
   const parameters = readParameters();
-  const deadline = saved.expiresAt ? Date.parse(saved.expiresAt) : startedAt + parameters.subscriptionTimeoutMs + parameters.completionGraceMs;
+  const deadline = saved.expiresAt ? Date.parse(saved.expiresAt) : startedAt + parameters.apiTimeoutMs + parameters.completionGraceMs;
   const expired = !Number.isFinite(deadline) || Date.now() > deadline;
   if (expired || (!running.has(`${projectId}:${saved.inputKey}`) && !ownerProcessMayBeRunning(saved.ownerPid))) {
     const interrupted: StoredCompetitorAnalysis = { ...saved, candidates: [], state: {
@@ -343,7 +340,7 @@ export async function analyzePreparedCompetitors(prepared: PreparedCompetitorAna
       return empty;
     }
     const parameters = readParameters();
-    const saveProgress = (phase: 'preparing' | 'generating' | 'validating' | 'saving', timeoutMs = parameters.subscriptionTimeoutMs) =>
+    const saveProgress = (phase: 'preparing' | 'generating' | 'validating' | 'saving', timeoutMs = parameters.apiTimeoutMs) =>
       persist({ ...base, ownerPid: process.pid,
         expiresAt: new Date(Date.parse(startedAt) + timeoutMs + parameters.completionGraceMs).toISOString(),
         state: { status: 'running', summary: '正在依据已保存的搜索记录分析候选。', ...progress, phase }, candidates: [] });
@@ -356,14 +353,11 @@ export async function analyzePreparedCompetitors(prepared: PreparedCompetitorAna
       if (Buffer.byteLength(JSON.stringify({ messages, schema: z.toJSONSchema(competitorResultSchema) }), 'utf8') > parameters.inputMaxBytes) throw new Error('input_limit');
       let model = options.model;
       let modelName: string | undefined;
-      const subscription = !model && shouldUseChatGPTSubscription(getChatGPTStatus());
-      // Respect the saved model/reasoning choice. A full evidence comparison can
-      // take longer at high reasoning effort, while remaining one bounded request.
-      const timeoutMs = options.timeoutMs ?? (subscription ? parameters.subscriptionTimeoutMs : parameters.apiTimeoutMs);
-      if (!model) model = subscription
-        ? new ChatGPTModel({ signal: controller.signal, timeoutMs, onMetadata: (metadata) => { modelName = metadata.model; } })
-        : singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
-      if (!subscription && !options.model) modelName = getGeoModelConnection().model;
+      const timeoutMs = options.timeoutMs ?? parameters.apiTimeoutMs;
+      if (!model) {
+        model = singleRequestModel(requireGeoModelConnection(), fetch, controller.signal);
+        modelName = getGeoModelConnection().model;
+      }
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => { controller.abort(); reject(new Error('timeout')); }, timeoutMs);
       });
