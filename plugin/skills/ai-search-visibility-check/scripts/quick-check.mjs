@@ -15,6 +15,9 @@
  *   hands control to the human.
  * - Strips URL credentials and secret query parameters from captured links and
  *   reads only main content (never chat sidebars).
+ * - Resolves opaque HTTPS Google /goto citation links via non-following GET
+ *   (redirect: 'manual') requests strictly to read the Location header and
+ *   identify the real cited domain (pass --no-resolve-redirects to disable).
  */
 
 import { spawn } from 'node:child_process';
@@ -156,8 +159,9 @@ export function usageText() {
     '  --min-wait-ms <ms>    Minimum settle wait after submitting a prompt (default: 8000)',
     '  --quiet-ms <ms>       Required stable period before reading page (default: 6000)',
     '  --max-wait-ms <ms>    Maximum wait for an answer to finish (default: 120000)',
-    '  --keep-open           Keep the launched browser window open after finishing',
-    '  --help                Show this help message',
+    '  --keep-open             Keep the launched browser window open after finishing',
+    '  --no-resolve-redirects  Skip reading Location headers on Google /goto citation links',
+    '  --help                  Show this help message',
   ].join('\n');
 }
 
@@ -177,6 +181,7 @@ export function parseCliArgs(argv) {
     quietMs: 6000,
     maxWaitMs: 120000,
     keepOpen: false,
+    resolveRedirects: true,
     help: false,
   };
 
@@ -192,6 +197,10 @@ export function parseCliArgs(argv) {
     }
     if (token === '--keep-open') {
       opts.keepOpen = true;
+      continue;
+    }
+    if (token === '--no-resolve-redirects') {
+      opts.resolveRedirects = false;
       continue;
     }
     if (!token.startsWith('--')) {
@@ -406,6 +415,7 @@ export async function resolveCapturedLinks(links, { fetchImpl = fetch, maxResolv
     const cleaned = unwrapDirectRedirect(l.url);
     if (cleaned) unwrapped.push({ n: l.n, text: l.text, url: cleaned });
   }
+  if (maxResolve <= 0) return unwrapped;
 
   const uniqueGoto = [];
   const seen = new Set();
@@ -1153,7 +1163,9 @@ async function runSingleCapture(client, item, opts) {
     };
   }
 
-  const resolvedLinks = await resolveCapturedLinks(snapshot.links);
+  const resolvedLinks = opts.resolveRedirects
+    ? await resolveCapturedLinks(snapshot.links)
+    : await resolveCapturedLinks(snapshot.links, { maxResolve: 0 });
   const cleanedSnapshot = {
     ...snapshot,
     pageText: cleanCapturedText(snapshot.pageText),
