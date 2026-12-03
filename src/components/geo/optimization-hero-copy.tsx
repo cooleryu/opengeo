@@ -72,12 +72,21 @@ export function formatNextOutreachCta(
   );
 }
 
+function formatHeroTargetTitle(raw: string, maxLen = 64): string {
+  const cleaned = raw
+    .trim()
+    .replace(/^[“”"']+|[“”"']+$/g, '')
+    .replace(/\s+/g, ' ');
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
 export function formatNextOutreachHeadline(
   next: HeroNextOutreach,
   stage: 'awaiting' | 'indexing' | 'post_window',
   isEn: boolean,
 ): ReactNode {
-  const titleNode = <span data-i18n-skip="">{next.title}</span>;
+  const titleNode = <span data-i18n-skip="">{formatHeroTargetTitle(next.title)}</span>;
   const prefix = isEn
     ? stage === 'awaiting'
       ? 'Docs are live'

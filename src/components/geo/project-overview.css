@@ -48,6 +48,7 @@
   font-size: 12.5px;
   line-height: 1.55;
   color: #52525b;
+  overflow-wrap: anywhere;
 }
 
 /* Top Bar */
