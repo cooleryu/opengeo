@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { GeoAsset, GeoState } from '@/lib/geo/types';
+import type { RobotsCheckResult } from '@/lib/geo/robots-check';
 import { getBatchResearchEngines } from '@/lib/geo/research-engines';
 import { auditRows, isAiAnswerRow } from '@/lib/geo/overview-metrics';
 import {
@@ -83,12 +84,7 @@ function OpenGeoAppInner() {
     [busy, setBusy] = useState(''),
     [toast, setToast] = useState(''),
     [toastCode, setToastCode] = useState('');
-  const [robotsNotice, setRobotsNotice] = useState<{
-    checked: boolean;
-    origin: string | null;
-    robotsUrl: string | null;
-    blockedBots: string[];
-  } | null>(null);
+  const [robotsNotice, setRobotsNotice] = useState<RobotsCheckResult | null>(null);
   const [dismissedRobotsOrigin, setDismissedRobotsOrigin] = useState<string | null>(null);
   const robotsProjectId = storedData?.project.id || '';
 
@@ -102,22 +98,9 @@ function OpenGeoAppInner() {
       signal: controller.signal,
     })
       .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          payload: {
-            check?: {
-              checked: boolean;
-              origin: string | null;
-              robotsUrl: string | null;
-              blockedBots: string[];
-            };
-          } | null,
-        ) => {
-          if (!controller.signal.aborted) {
-            setRobotsNotice(payload?.check ?? null);
-          }
-        },
-      )
+      .then((payload: { check?: RobotsCheckResult } | null) => {
+        if (!controller.signal.aborted) setRobotsNotice(payload?.check ?? null);
+      })
       .catch(() => {
         // Silent best-effort check; never block the workspace.
       });
@@ -780,22 +763,23 @@ function OpenGeoAppInner() {
           </div>
         )}
         {robotsNotice &&
-          robotsNotice.blockedBots.length > 0 &&
-          dismissedRobotsOrigin !== robotsNotice.origin && (
+          dismissedRobotsOrigin !== robotsNotice.origin &&
+          ((robotsNotice.blockedSearchBots ?? robotsNotice.blockedBots).length > 0 ||
+            robotsNotice.robotsBlockedByWaf) && (
             <div className="og-robots-notice" role="status">
               <div className="og-robots-notice-main">
                 <AlertTriangle size={15} aria-hidden="true" />
                 <span>
-                  {uiLanguage === 'en'
-                    ? `${robotsNotice.origin || 'Your site'} robots.txt blocks ${robotsNotice.blockedBots.join(', ')} at /.`
-                    : `${robotsNotice.origin || '官网'} 的 robots.txt 拦截了 ${robotsNotice.blockedBots.join('、')} 访问根目录。`}
+                  {robotsNotice.robotsBlockedByWaf
+                    ? uiLanguage === 'en'
+                      ? `${robotsNotice.origin || 'Your site'} blocked robots.txt with a firewall response (403 / challenge). Check WAF rules for AI search crawlers.`
+                      : `访问 ${robotsNotice.origin || '官网'} 的 robots.txt 时被防火墙拦截（403 / 质询），请检查 WAF 是否挡住了 AI 搜索爬虫。`
+                    : uiLanguage === 'en'
+                      ? `${robotsNotice.origin || 'Your site'} robots.txt blocks AI search crawlers (${(robotsNotice.blockedSearchBots ?? robotsNotice.blockedBots).join(', ')}) at /.`
+                      : `${robotsNotice.origin || '官网'} 的 robots.txt 拦截了 AI 搜索爬虫（${(robotsNotice.blockedSearchBots ?? robotsNotice.blockedBots).join('、')}）访问根目录。`}
                 </span>
                 {robotsNotice.robotsUrl && (
-                  <a
-                    href={robotsNotice.robotsUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
+                  <a href={robotsNotice.robotsUrl} target="_blank" rel="noreferrer">
                     robots.txt
                   </a>
                 )}
@@ -803,9 +787,7 @@ function OpenGeoAppInner() {
               <button
                 type="button"
                 aria-label={uiLanguage === 'en' ? 'Dismiss' : '关闭提示'}
-                onClick={() =>
-                  setDismissedRobotsOrigin(robotsNotice.origin ?? '__dismissed__')
-                }
+                onClick={() => setDismissedRobotsOrigin(robotsNotice.origin ?? '__dismissed__')}
               >
                 <X size={14} aria-hidden="true" />
               </button>

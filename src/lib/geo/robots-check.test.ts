@@ -1,19 +1,53 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  analyzeAiBotsInRobotsTxt,
   findBlockedAiBotsInRobotsTxt,
+  isRobotsResponseWafBlocked,
   resolveCheckableWebsiteOrigin,
 } from './robots-check';
 
-test('flags Cloudflare-style User-agent blocks against OpenAI & Google crawlers', () => {
+test('separates Tier 1 AI search crawlers from Tier 2 training crawlers', () => {
   const robots = `
 User-agent: GPTBot
 Disallow: /
 
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
 User-agent: OAI-SearchBot
 Disallow: /
+
+User-agent: Claude-SearchBot
+Disallow: /
 `;
-  assert.deepEqual(findBlockedAiBotsInRobotsTxt(robots), ['OAI-SearchBot', 'GPTBot']);
+  const analysis = analyzeAiBotsInRobotsTxt(robots);
+  assert.deepEqual(analysis.blockedSearchBots, ['OAI-SearchBot', 'Claude-SearchBot']);
+  assert.deepEqual(analysis.blockedTrainingBots, ['GPTBot', 'ClaudeBot', 'Google-Extended']);
+  assert.deepEqual(findBlockedAiBotsInRobotsTxt(robots), ['OAI-SearchBot', 'Claude-SearchBot']);
+});
+
+test('does not raise search-visibility warnings when only training crawlers are blocked', () => {
+  const robots = `
+User-agent: *
+Allow: /
+
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+`;
+  const analysis = analyzeAiBotsInRobotsTxt(robots);
+  assert.deepEqual(analysis.blockedSearchBots, []);
+  assert.deepEqual(analysis.blockedTrainingBots, ['GPTBot', 'ClaudeBot', 'Google-Extended']);
+  assert.deepEqual(findBlockedAiBotsInRobotsTxt(robots), []);
 });
 
 test('ignores subpath Disallow rules so normal sites without root block trigger zero noise', () => {
@@ -25,18 +59,38 @@ Disallow: /admin
   assert.deepEqual(findBlockedAiBotsInRobotsTxt(robots), []);
 });
 
-test('respects specific User-agent Allow: / overriding wildcard Disallow: /', () => {
+test('respects specific User-agent Allow: / and empty Disallow: overriding wildcard Disallow: /', () => {
   const robots = `
 User-agent: *
 Disallow: /
 
 User-agent: OAI-SearchBot
 Allow: /
+
+User-agent: Perplexity-User
+Disallow:
 `;
-  const blocked = findBlockedAiBotsInRobotsTxt(robots);
-  assert.equal(blocked.includes('OAI-SearchBot'), false);
-  assert.equal(blocked.includes('GPTBot'), true);
-  assert.equal(blocked.includes('Googlebot'), true);
+  const analysis = analyzeAiBotsInRobotsTxt(robots);
+  assert.equal(analysis.blockedSearchBots.includes('OAI-SearchBot'), false);
+  assert.equal(analysis.blockedSearchBots.includes('Perplexity-User'), false);
+  assert.equal(analysis.blockedSearchBots.includes('ChatGPT-User'), true);
+  assert.equal(analysis.blockedSearchBots.includes('Claude-SearchBot'), true);
+  assert.equal(analysis.blockedSearchBots.includes('Googlebot'), true);
+  assert.equal(analysis.blockedSearchBots.includes('Bingbot'), true);
+  assert.equal(analysis.blockedTrainingBots.includes('GPTBot'), true);
+});
+
+test('strips leading UTF-8 BOM so the first User-agent group is parsed properly', () => {
+  const robots = `\uFEFFUser-agent: OAI-SearchBot\nDisallow: /\n`;
+  assert.deepEqual(findBlockedAiBotsInRobotsTxt(robots), ['OAI-SearchBot']);
+});
+
+test('detects WAF blocks on /robots.txt via HTTP 403 or cf-mitigated header', () => {
+  assert.equal(isRobotsResponseWafBlocked(403, null), true);
+  assert.equal(isRobotsResponseWafBlocked(200, 'challenge'), true);
+  assert.equal(isRobotsResponseWafBlocked(200, null), false);
+  assert.equal(isRobotsResponseWafBlocked(404, null), false);
+  assert.equal(isRobotsResponseWafBlocked(200, '   '), false);
 });
 
 test('resolveCheckableWebsiteOrigin skips local IPs and shared platforms', () => {
