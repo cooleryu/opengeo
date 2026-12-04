@@ -9,7 +9,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { bringPageToFront, collectBrowserQuestion, submitBrowserCapture } from './browser-collector.mjs';
 import { browserLaunchFailureCode, collectFailureReason, formatCollectEvent } from './collect-events.mjs';
-import { DEFAULT_ENGINE_COOLDOWNS, runCollectionBatch } from './collect-scheduler.mjs';
+import { createMutex, DEFAULT_ENGINE_COOLDOWNS, runCollectionBatch } from './collect-scheduler.mjs';
 
 // The browser remains the collection surface. This command never reads cookies
 // or subscription credentials and never substitutes an API answer for a web answer.
@@ -295,10 +295,75 @@ async function openChromeWorkspace() {
   if (cdpUrl) {
     const browser = await chromium.connectOverCDP(cdpUrl);
     const context = browser.contexts()[0] ?? await browser.newContext({ viewport: null });
+    const getPageTargetId = async (page) => {
+      if (!page || page.isClosed()) return null;
+      let session = null;
+      try {
+        session = await context.newCDPSession(page);
+        const info = await session.send('Target.getTargetInfo');
+        return info?.targetInfo?.targetId ?? null;
+      } catch {
+        return null;
+      } finally {
+        await session?.detach().catch(() => {});
+      }
+    };
+    const createBackgroundWindowPage = async () => {
+      let browserCdp = null;
+      let createdTargetId = null;
+      try {
+        browserCdp = await browser.newBrowserCDPSession();
+        const appeared = [];
+        const onPage = (p) => { appeared.push(p); };
+        context.on('page', onPage);
+        try {
+          const created = await browserCdp.send('Target.createTarget', {
+            url: 'about:blank',
+            newWindow: true,
+            background: true,
+            focus: false,
+            width: 1180,
+            height: 820,
+          });
+          createdTargetId = created?.targetId ?? null;
+          if (createdTargetId) {
+            const deadline = Date.now() + 8000;
+            const checked = new Set();
+            while (Date.now() < deadline) {
+              const candidates = [...appeared, ...context.pages()].filter(
+                (p) => !p.isClosed() && !checked.has(p),
+              );
+              for (const candidate of candidates) {
+                checked.add(candidate);
+                if ((await getPageTargetId(candidate)) === createdTargetId) {
+                  createdTargetId = null; // ownership transferred to Playwright Page
+                  return candidate;
+                }
+              }
+              await new Promise((resolve) => setTimeout(resolve, 60));
+            }
+          }
+        } finally {
+          context.off('page', onPage);
+        }
+      } catch {
+        // Fall back to a normal new tab if the connected browser rejects newWindow/background flags.
+      } finally {
+        if (createdTargetId && browserCdp) {
+          await browserCdp.send('Target.closeTarget', { targetId: createdTargetId }).catch(() => {});
+        }
+        await browserCdp?.detach().catch(() => {});
+      }
+      return context.newPage();
+    };
     return {
       context,
+      externalCdp: true,
+      createPage: createBackgroundWindowPage,
       browserLabel: 'Chrome (CDP)',
-      close: async () => {},
+      close: async () => {
+        await browser.close().catch(() => {});
+      },
     };
   }
   const profileDir = path.join(root, 'data', 'browser-profile');
@@ -344,37 +409,64 @@ async function runChromeDriver() {
   }
   const lineReader = createLineReader(process.stdin);
   const isBatch = !args.question;
+  const externalCdp = Boolean(workspace.externalCdp);
   const pagesByEngine = new Map();
+  const ownedPages = new Set();
+  const pageCreateMutex = createMutex();
+  let keepOwnedPagesOpen = false;
   let stopping = false;
 
-  const ensurePageForEngine = async (engine) => {
-    const key = parallelEngines ? engine : 'single';
-    const existing = pagesByEngine.get(key);
-    if (existing && !existing.isClosed()) return existing;
-    const inUse = new Set([...pagesByEngine.values()].filter((p) => !p.isClosed()));
-    const openPage =
-      workspace.context.pages().find((p) => !p.isClosed() && !inUse.has(p)) ??
-      (await workspace.context.newPage());
-    const attached = attachCdp(workspace.context, openPage);
-    pagesByEngine.set(key, attached);
-    return attached;
+  const ensurePageForEngine = (engine) =>
+    pageCreateMutex(async () => {
+      if (stopping) {
+        const aborted = new Error('Collection aborted');
+        aborted.code = 'COLLECT_ABORTED';
+        throw aborted;
+      }
+      const key = parallelEngines ? engine : 'single';
+      const existing = pagesByEngine.get(key);
+      if (existing && !existing.isClosed()) return existing;
+      const inUse = new Set([...pagesByEngine.values()].filter((p) => !p.isClosed()));
+      // When attached to a user's existing Chrome via --cdp-url, ALWAYS open a dedicated
+      // background Chrome window so we never hijack or switch tabs in the user's active window.
+      const openPage = externalCdp
+        ? await workspace.createPage()
+        : (workspace.context.pages().find((p) => !p.isClosed() && !inUse.has(p)) ??
+            (await workspace.context.newPage()));
+      if (stopping) {
+        if (externalCdp && !openPage.isClosed()) await openPage.close().catch(() => {});
+        const aborted = new Error('Collection aborted');
+        aborted.code = 'COLLECT_ABORTED';
+        throw aborted;
+      }
+      if (externalCdp) ownedPages.add(openPage);
+      const attached = attachCdp(workspace.context, openPage);
+      pagesByEngine.set(key, attached);
+      return attached;
+    });
+
+  const closeOwnedTabs = async () => {
+    for (const p of ownedPages) {
+      if (!p.isClosed()) await p.close().catch(() => {});
+    }
+    ownedPages.clear();
   };
 
   const handleSignal = async () => {
     if (stopping) return;
     stopping = true;
     lineReader.close();
+    if (externalCdp) await closeOwnedTabs();
     await workspace.close();
     process.exit(130);
   };
   process.on('SIGTERM', handleSignal);
   process.on('SIGINT', handleSignal);
 
-  await ensurePageForEngine(queue[0]?.engine ?? 'chatgpt');
-  console.log(`[BROWSER_READY] browser: ${workspace.browserLabel} total: ${queue.length} language: ${language} humanPace: ${humanPace} parallel: ${parallelEngines}`);
-  emit({ type: 'browser_ready' });
-
   try {
+    await ensurePageForEngine(queue[0]?.engine ?? 'chatgpt');
+    console.log(`[BROWSER_READY] browser: ${workspace.browserLabel} total: ${queue.length} language: ${language} humanPace: ${humanPace} parallel: ${parallelEngines}`);
+    emit({ type: 'browser_ready' });
     const summary = await runCollectionBatch({
       queue,
       isBatch,
@@ -394,6 +486,7 @@ async function runChromeDriver() {
           onQuestionAsked,
           onStage,
           signal,
+          skipBringToFront: externalCdp,
         });
       },
       submitItem: (item, payload) => submitBrowserCapture(item, payload),
@@ -414,9 +507,14 @@ async function runChromeDriver() {
             console.error('请在打开的 Chrome 窗口完成验证或登录后，按回车继续（输入 stop 并回车可终止）…');
           }
           const line = await lineReader.nextLine();
-          if (line !== null && !/^stop$/i.test(line.trim())) {
+          if (line !== null && /^stop$/i.test(line.trim())) {
+            stopping = true;
+            return 'stop';
+          }
+          if (line !== null) {
             item.captureId = `browser-${randomUUID()}`;
             item.resume = false;
+            item.reuseMatchingPage = true;
             console.log(`[HANDOFF_RESUMED] 已恢复采集 ${item.questionId}`);
             return 'retry';
           }
@@ -430,6 +528,7 @@ async function runChromeDriver() {
       return;
     }
     if (summary.handoffAborted) {
+      keepOwnedPagesOpen = true;
       emit({ type: 'failed', reason: 'handoff', detail: summary.handoffAborted.detail });
       process.exitCode = 1;
       return;
@@ -470,6 +569,7 @@ async function runChromeDriver() {
     process.off('SIGTERM', handleSignal);
     process.off('SIGINT', handleSignal);
     lineReader.close();
+    if (externalCdp && !keepOwnedPagesOpen) await closeOwnedTabs();
     await workspace.close();
   }
 }
@@ -628,7 +728,7 @@ async function acquireCollectionSpace(targetId, fallbackName) {
   return { task: t, ownedByCollector };
 }
 
-async function ensurePagesForEngines(task, engineKeys) {
+async function ensurePagesForEngines(task, engineKeys, preferredEngine, matchPagesToEnginesFn, hostPatterns) {
   const needed = Math.max(1, engineKeys.length);
   let pages = [...(await task.pages())];
   if (!pages.length) {
@@ -637,7 +737,14 @@ async function ensurePagesForEngines(task, engineKeys) {
       pages.push(await task.adopt(up));
     } else {
       const tabs = await task.tabs();
-      const ordered = [...tabs].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
+      const targetEngines = engineKeys.map((k) => (k === 'single' ? preferredEngine : k)).filter(Boolean);
+      const matchesTargetHost = (tab) =>
+        targetEngines.some((eng) => hostPatterns[eng]?.test(String(tab.url || '')));
+      const ordered = [...tabs].sort(
+        (a, b) =>
+          Number(matchesTargetHost(b)) - Number(matchesTargetHost(a)) ||
+          Number(Boolean(b.active)) - Number(Boolean(a.active)),
+      );
       for (const tab of ordered) {
         if (pages.length >= needed) break;
         pages.push(tab.label ? task.page(tab.label) : await task.adopt(tab.page));
@@ -647,32 +754,45 @@ async function ensurePagesForEngines(task, engineKeys) {
   while (pages.length < needed) {
     pages.push(await task.newPage());
   }
-  const byEngine = {};
-  for (let i = 0; i < engineKeys.length; i += 1) {
-    byEngine[engineKeys[i]] = pages[i];
-  }
-  return byEngine;
+  return matchPagesToEnginesFn(pages, engineKeys, { preferredEngine });
 }
 `;
 
   const distinctEngines = [...new Set(queue.map((item) => item.engine))];
-  const engineKeys = parallelEngines && distinctEngines.length > 1 ? distinctEngines : ['single'];
+  const preferredEngine = queue[0]?.engine ?? null;
+  const engineKeys =
+    distinctEngines.length === 1
+      ? distinctEngines
+      : parallelEngines && distinctEngines.length > 1
+        ? distinctEngines
+        : ['single'];
+  const egoQueue = queue.map((item) => ({ ...item }));
+  if (requestedSpaceId) {
+    const seen = new Set();
+    for (const item of egoQueue) {
+      if (!seen.has(item.engine)) {
+        seen.add(item.engine);
+        item.reuseMatchingPage = true;
+      }
+    }
+  }
 
   try {
     const batchScript = `
-const { bringPageToFront, collectBrowserQuestion, submitBrowserCapture } = await import(${JSON.stringify(collectorUrl)});
+const { bringPageToFront, collectBrowserQuestion, ENGINE_HOST_PATTERNS, matchPagesToEngines, submitBrowserCapture } = await import(${JSON.stringify(collectorUrl)});
 const { collectFailureReason, formatCollectEvent } = await import(${JSON.stringify(eventsUrl)});
 const { DEFAULT_ENGINE_COOLDOWNS, runCollectionBatch } = await import(${JSON.stringify(schedulerUrl)});
 const emitEvents = ${JSON.stringify(emitEvents)};
 const emit = (event) => { if (emitEvents) console.log(formatCollectEvent(event)); };
-const queue = ${JSON.stringify(queue)};
+const queue = ${JSON.stringify(egoQueue)};
 const parallelEngines = ${JSON.stringify(parallelEngines)};
 const engineKeys = ${JSON.stringify(engineKeys)};
+const preferredEngine = ${JSON.stringify(preferredEngine)};
 ${acquireSpaceFn}
 
 const { task, ownedByCollector } = await acquireCollectionSpace(${JSON.stringify(requestedSpaceId)}, ${JSON.stringify(defaultSpaceName)});
 const spaceId = task.spaceId;
-const pagesByEngine = await ensurePagesForEngines(task, engineKeys);
+const pagesByEngine = await ensurePagesForEngines(task, engineKeys, preferredEngine, matchPagesToEngines, ENGINE_HOST_PATTERNS);
 console.log('[BROWSER_READY] browser: Ego Lite spaceId: ' + spaceId + ' total: ' + queue.length + ' language: ' + ${JSON.stringify(language)} + ' humanPace: ' + ${JSON.stringify(humanPace)} + ' parallel: ' + parallelEngines);
 emit({ type: 'browser_ready', spaceId });
 
@@ -687,7 +807,7 @@ const summary = await runCollectionBatch({
   submitConcurrency: ${JSON.stringify(submitConcurrency)},
   emit,
   collectItem: (item, { withInputLock, onQuestionAsked, onStage, signal }) => {
-    const page = pagesByEngine[parallelEngines && engineKeys.length > 1 ? item.engine : 'single'];
+    const page = pagesByEngine[item.engine] ?? pagesByEngine.single;
     return collectBrowserQuestion({ page: () => page }, item, {
       deferSubmit: true,
       withInputLock,
@@ -699,7 +819,7 @@ const summary = await runCollectionBatch({
   submitItem: (item, payload) => submitBrowserCapture(item, payload),
   onHandoff: async (item, stepError, { abortSiblings } = {}) => {
     abortSiblings?.();
-    const page = pagesByEngine[parallelEngines && engineKeys.length > 1 ? item.engine : 'single'];
+    const page = pagesByEngine[item.engine] ?? pagesByEngine.single;
     await bringPageToFront(page);
     await task.handOff().catch(() => {});
     console.error('[NEEDS_BROWSER_HANDOFF]');

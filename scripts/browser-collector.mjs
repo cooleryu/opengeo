@@ -49,6 +49,59 @@ export async function bringPageToFront(page) {
   }
 }
 
+/** True when a Google tab is already on the exact /search?q= page for this query (e.g. right after Continue). */
+export function matchesOpenGoogleQuery(currentUrl, query) {
+  if (!currentUrl || !query) return false;
+  try {
+    const parsed = new URL(String(currentUrl));
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (!/^(?:www\.)?google\.(?:com|[a-z]{2,3}|com?\.[a-z]{2})$/i.test(parsed.hostname)) return false;
+    if (parsed.pathname !== '/search') return false;
+    const norm = (value) => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const target = norm(query);
+    if (!target) return false;
+    return norm(parsed.searchParams.get('q')) === target;
+  } catch {
+    return false;
+  }
+}
+
+export const ENGINE_HOST_PATTERNS = {
+  chatgpt: /^https?:\/\/(?:www\.)?chatgpt\.com(?:\/|$)/i,
+  google: /^https?:\/\/(?:www\.)?google\.(?:com|[a-z]{2,3}|com?\.[a-z]{2})(?:\/|$)/i,
+};
+
+/** Safe URL read that tolerates both sync/async page.url() implementations and sync throws. */
+export async function safePageUrl(page) {
+  if (!page || typeof page.url !== 'function') return '';
+  return Promise.resolve().then(() => page.url()).then((u) => String(u || '')).catch(() => '');
+}
+
+/**
+ * Bind existing browser pages to engine keys by hostname first (so resumed runs keep
+ * the exact unlocked Google or ChatGPT tab even if only 1 engine remains in the queue).
+ */
+export async function matchPagesToEngines(pages, engineKeys, { preferredEngine = null } = {}) {
+  const byEngine = {};
+  const remaining = [...pages];
+  for (const key of engineKeys) {
+    const lookupEngine = key === 'single' ? preferredEngine : key;
+    const pat = lookupEngine ? ENGINE_HOST_PATTERNS[lookupEngine] : null;
+    if (!pat) continue;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const u = await safePageUrl(remaining[i]);
+      if (pat.test(u)) {
+        byEngine[key] = remaining.splice(i, 1)[0];
+        break;
+      }
+    }
+  }
+  for (const key of engineKeys) {
+    if (!byEngine[key] && remaining.length) byEngine[key] = remaining.shift();
+  }
+  return byEngine;
+}
+
 /** Runs in the page. Copies the main content with a [Ln] mark after each link. */
 export function capturePage() {
   const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
@@ -194,7 +247,7 @@ async function readPage(input, snapshot, attempt, externalSignal) {
 export async function collectBrowserQuestion(
   task,
   input,
-  { maxReads = 5, quiet = {}, onStage, deferSubmit = false, withInputLock, onQuestionAsked, signal } = {},
+  { maxReads = 5, quiet = {}, onStage, deferSubmit = false, withInputLock, onQuestionAsked, signal, skipBringToFront = false } = {},
 ) {
   const checkAborted = () => {
     if (signal?.aborted) throw taggedError('本轮采集已中止。', 'COLLECT_ABORTED');
@@ -217,10 +270,19 @@ export async function collectBrowserQuestion(
   const runInput = typeof withInputLock === 'function' ? withInputLock : (fn) => fn();
   console.log('正在浏览器采集这一题…');
   checkAborted();
-  if (!input.resume) {
+  let reusedOpenPage = false;
+  if (!input.resume && input.reuseMatchingPage && input.engine === 'google') {
+    const currentUrl = await safePageUrl(page);
+    if (matchesOpenGoogleQuery(currentUrl, input.query)) {
+      reusedOpenPage = true;
+      console.log('检测到 Google 标签页已在当前问题结果页，直接读取回答（不重复搜索）…');
+      onQuestionAsked?.();
+    }
+  }
+  if (!input.resume && !reusedOpenPage) {
     await runInput(async () => {
       checkAborted();
-      await bringPageToFront(page);
+      if (!skipBringToFront) await bringPageToFront(page);
       await page.goto(engine.start(input.language));
       await sleep(quiet.settleMs ?? (input.humanPause ? 2500 : 1500));
       checkAborted();
@@ -239,7 +301,8 @@ export async function collectBrowserQuestion(
   let lastNote = '';
   for (let attempt = 1; attempt <= maxReads; attempt += 1) {
     checkAborted();
-    await waitForQuietPage(page, { ...(attempt === 1 ? { minMs: 8000, maxMs: 180000 } : { minMs: 2000, maxMs: 45000 }), ...quiet, signal });
+    const firstMinMs = input.resume || reusedOpenPage ? 2000 : 8000;
+    await waitForQuietPage(page, { ...(attempt === 1 ? { minMs: firstMinMs, maxMs: 180000 } : { minMs: 2000, maxMs: 45000 }), ...quiet, signal });
     checkAborted();
     const snapshot = await page.evaluate(capturePage);
     checkAborted();

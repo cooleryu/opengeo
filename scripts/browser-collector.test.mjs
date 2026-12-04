@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { JSDOM } from 'jsdom';
-import { bringPageToFront, capturePage, collectBrowserQuestion, markInputBox } from './browser-collector.mjs';
+import { bringPageToFront, capturePage, collectBrowserQuestion, markInputBox, matchesOpenGoogleQuery, matchPagesToEngines } from './browser-collector.mjs';
 
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 const originalFetch = globalThis.fetch;
@@ -267,4 +267,74 @@ test('bringPageToFront falls back to CDP Page.bringToFront on pages without brin
   });
   assert.deepEqual(directCalls, ['direct']);
   assert.deepEqual(cdpCalls, ['Page.bringToFront']);
+});
+
+test('reuseMatchingPage reads an already-unlocked Google /search?q= tab without re-navigating or re-searching', async () => {
+  assert.equal(
+    matchesOpenGoogleQuery('https://www.google.com/search?q=What+is+SampleProject%3F&hl=en', 'What is SampleProject?'),
+    true,
+  );
+  assert.equal(
+    matchesOpenGoogleQuery('https://www.google.com/search?q=other+query', 'What is SampleProject?'),
+    false,
+  );
+  assert.equal(
+    matchesOpenGoogleQuery('https://evil.example.com/search?q=What+is+SampleProject%3F', 'What is SampleProject?'),
+    false,
+  );
+  assert.equal(
+    matchesOpenGoogleQuery('ftp://www.google.com/search?q=What+is+SampleProject%3F', 'What is SampleProject?'),
+    false,
+  );
+  assert.equal(
+    matchesOpenGoogleQuery('https://www.google.com/search', '   '),
+    false,
+  );
+
+  mount('<main><p>SampleProject is a local tool.</p></main>', 'https://www.google.com/search?q=What+is+SampleProject%3F&hl=en');
+  const { input, submitted, pageReads } = await setup([
+    { state: 'answer', observation, reader: { pageState: 'answer' }, resolvedLinks: [] },
+  ]);
+  const page = {
+    ...fakePage(),
+    url: async () => 'https://www.google.com/search?q=What+is+SampleProject%3F&hl=en',
+  };
+  await collectBrowserQuestion(page, { ...input, reuseMatchingPage: true }, fast);
+  assert.deepEqual(page.calls, [], 'must not call goto/click/type when the matching Google results page is already open');
+  assert.equal(pageReads.length, 1);
+  assert.equal(submitted.length, 1);
+});
+
+test('skipBringToFront avoids focusing the tab during routine capture on attached Chrome CDP windows', async () => {
+  mount('<main><textarea name="q"></textarea><p>SampleProject is a local tool.</p></main>');
+  const { input } = await setup([
+    { state: 'answer', observation, reader: { pageState: 'answer' }, resolvedLinks: [] },
+  ]);
+  let focused = 0;
+  const page = {
+    ...fakePage(),
+    bringToFront: async () => { focused += 1; },
+    cdp: async (method) => { if (method === 'Page.bringToFront') focused += 1; },
+  };
+  await collectBrowserQuestion(page, input, { ...fast, skipBringToFront: true });
+  assert.equal(focused, 0, 'skipBringToFront must never steal tab focus');
+});
+
+test('matchPagesToEngines matches existing Google/ChatGPT tabs by hostname across 1-engine, 2-engine, and single-mode resumes', async () => {
+  const chatgptTab = { id: 'p1', url: async () => 'https://chatgpt.com/c/abc' };
+  const googleTab = { id: 'p2', url: () => 'https://www.google.com/search?q=test' };
+  const throwingTab = { id: 'p3', url: () => { throw new Error('detached'); } };
+
+  // Only Google remains after ChatGPT finished
+  const oneRemaining = await matchPagesToEngines([chatgptTab, googleTab], ['google']);
+  assert.equal(oneRemaining.google, googleTab);
+
+  // Sequential mode (--parallel false) with preferredEngine = google
+  const sequentialMode = await matchPagesToEngines([throwingTab, chatgptTab, googleTab], ['single'], { preferredEngine: 'google' });
+  assert.equal(sequentialMode.single, googleTab);
+
+  // Two-engine parallel resume when tabs arrive in swapped order
+  const swappedTwo = await matchPagesToEngines([googleTab, chatgptTab], ['chatgpt', 'google']);
+  assert.equal(swappedTwo.chatgpt, chatgptTab);
+  assert.equal(swappedTwo.google, googleTab);
 });
