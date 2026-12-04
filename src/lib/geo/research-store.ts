@@ -100,11 +100,20 @@ const schema = `
     UNIQUE(project_id, id)
   );
   CREATE UNIQUE INDEX IF NOT EXISTS geo_research_one_running
-    ON geo_research_runs(project_id) WHERE status = 'running';
+    ON geo_research_runs(project_id) WHERE status = 'running' AND id NOT LIKE 'browser-%';
 `;
 
 function initializeResearch(db: Database.Database, projectId: string): void {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'geo_research_one_running'").get()) db.exec(schema);
+  const runningIdx = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'geo_research_one_running'").get() as { sql?: string | null } | undefined;
+  if (!runningIdx) {
+    db.exec(schema);
+  } else if (!runningIdx.sql?.includes("browser-%")) {
+    db.exec(`
+      DROP INDEX IF EXISTS geo_research_one_running;
+      CREATE UNIQUE INDEX IF NOT EXISTS geo_research_one_running
+        ON geo_research_runs(project_id) WHERE status = 'running' AND id NOT LIKE 'browser-%';
+    `);
+  }
   for (const batch of loadInitialResearch().filter((item) => item.projectId === projectId)) {
     if (!db.prepare('SELECT 1 FROM geo_research_batches WHERE project_id = ? AND id = ?').get(projectId, batch.id)) {
       // A completed import is never refreshed from the fixture. Its original
@@ -298,7 +307,12 @@ export function saveResearchRun(projectId: string, record: ResearchRunRecord, ex
         if (questions.get(input.questionId)?.[record.language] !== input.query) throw new ResearchStoreError('冻结问法必须与研究题目的对应语言原文一致。');
       }
     }
-    if (record.status === 'running' && db.prepare("SELECT 1 FROM geo_research_runs WHERE project_id = ? AND status = 'running' AND id <> ?").get(id, record.id)) throw new ResearchStoreError('当前项目已有研究采集正在运行。', 409);
+    const isBrowserCaptureRun = record.id.startsWith('browser-');
+    if (
+      record.status === 'running' &&
+      !isBrowserCaptureRun &&
+      db.prepare("SELECT 1 FROM geo_research_runs WHERE project_id = ? AND status = 'running' AND id NOT LIKE 'browser-%' AND id <> ?").get(id, record.id)
+    ) throw new ResearchStoreError('当前项目已有研究采集正在运行。', 409);
     db.prepare('INSERT INTO geo_research_runs (id, project_id, status, payload, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, id) DO UPDATE SET status = excluded.status, payload = excluded.payload, updated_at = excluded.updated_at')
       .run(record.id, id, record.status, JSON.stringify(record), record.startedAt, record.updatedAt);
     return record;

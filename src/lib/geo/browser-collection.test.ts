@@ -150,6 +150,53 @@ test('concurrent duplicate submission does not run a second model request', asyn
   assert.equal((await first).status, 'complete');
 });
 
+test('concurrent distinct browser captures on the same project analyze in parallel without 409 conflict (including migrated legacy index)', async () => {
+  const firstItem = input({ captureId: 'parallel-capture-chatgpt', engine: 'chatgpt' });
+  // Simulate an existing legacy database whose geo_research_one_running index did not exempt browser-* runs.
+  const db = new Database(path.join(temporary, 'data', 'db.sqlite'));
+  try {
+    db.exec(`
+      DROP INDEX IF EXISTS geo_research_one_running;
+      CREATE UNIQUE INDEX geo_research_one_running ON geo_research_runs(project_id) WHERE status = 'running';
+    `);
+  } finally { db.close(); }
+
+  const secondItem = input({
+    captureId: 'parallel-capture-google',
+    engine: 'google',
+    pageUrl: 'https://www.google.com/search?q=sample-project',
+    conditions: { mode: 'ai_overview', region: 'unknown', loginState: 'signed_out', searchMode: 'Google default search page' },
+  });
+
+  const resolvers: Array<(value: unknown) => void> = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const model: GeoStructuredModel = {
+    generateObject: async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const result = await new Promise((resolve) => { resolvers.push(resolve); });
+      inFlight -= 1;
+      return result;
+    },
+  };
+
+  const p1 = ingestBrowserObservation(firstItem, { model });
+  const p2 = ingestBrowserObservation(secondItem, { model });
+  // Wait for both calls to enter analyzeResearchObservation concurrently.
+  for (let i = 0; i < 20 && resolvers.length < 2; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(maxInFlight, 2, 'two distinct browser captures must overlap in running/analyzing state');
+  resolvers.forEach((resolve) => resolve(positive()));
+
+  const [res1, res2] = await Promise.all([p1, p2]);
+  assert.equal(res1.status, 'complete');
+  assert.equal(res2.status, 'complete');
+  assert.equal(res1.duplicate, false);
+  assert.equal(res2.duplicate, false);
+});
+
 test('rechecks persisted audits after acquiring the lease when a different worker finishes in between', async () => {
   const item = input();
   const completed = await ingestBrowserObservation(item, { model: { generateObject: async () => positive() } });

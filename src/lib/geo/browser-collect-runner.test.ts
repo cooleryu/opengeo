@@ -343,3 +343,18 @@ test('retest finalization waits until a round completes with zero skipped answer
   clean.child.emit('exit', 0);
   assert.equal(shouldFinalizeRetest(status()), true);
 });
+
+test('parallel handoff event uses its explicit engine instead of the most recently started sibling', async () => {
+  const { child } = start();
+  await say(
+    child.stdout,
+    { type: 'queue', total: 4 },
+    item(1, 4, 'chatgpt'),
+    item(2, 4, 'google'),
+    { type: 'handoff', reason: 'sign_in', engine: 'chatgpt', spaceId: 9, detail: 'ChatGPT 需要先登录账号' },
+  );
+  assert.equal(status().status, 'needs_handoff');
+  assert.equal(status().currentEngine, 'chatgpt');
+  assert.match(en().error ?? '', /^ChatGPT /);
+  assert.match(zh().error ?? '', /^ChatGPT /);
+});

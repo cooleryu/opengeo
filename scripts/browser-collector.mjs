@@ -20,7 +20,34 @@ const ENGINES = {
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleepWithSignal = (ms, signal) => {
+  if (!signal || ms <= 0) return sleep(ms);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+};
 const jitter = (minMs, maxMs) => sleep(minMs + Math.floor(Math.random() * Math.max(1, maxMs - minMs + 1)));
+
+/** Bring a page/tab to the front across Playwright/Chrome and Ego Lite (CDP fallback). */
+export async function bringPageToFront(page) {
+  if (!page) return;
+  if (typeof page.bringToFront === 'function') {
+    await page.bringToFront().catch(() => {});
+    return;
+  }
+  if (typeof page.cdp === 'function') {
+    await page.cdp('Page.bringToFront').catch(() => {});
+  }
+}
 
 /** Runs in the page. Copies the main content with a [Ln] mark after each link. */
 export function capturePage() {
@@ -86,12 +113,14 @@ export function pageActivity() {
 }
 
 /** Wait until the page has stopped changing for a while. The AI reader still has the final say. */
-export async function waitForQuietPage(page, { minMs = 8000, quietMs = 6000, maxMs = 180000, pollMs = 2000 } = {}) {
+export async function waitForQuietPage(page, { minMs = 8000, quietMs = 6000, maxMs = 180000, pollMs = 2000, signal } = {}) {
   const started = Date.now();
   let last = -1;
   let quietSince = Date.now();
   while (Date.now() - started < maxMs) {
-    await sleep(pollMs);
+    if (signal?.aborted) return false;
+    await sleepWithSignal(pollMs, signal);
+    if (signal?.aborted) return false;
     const { length, busy } = await page.evaluate(pageActivity);
     if (busy || length !== last) {
       last = length;
@@ -125,12 +154,14 @@ async function askQuestion(page, query, humanPause, { maxAttempts = 3, retryMs =
   return true;
 }
 
-async function fetchLocal(url, init, retries = 1) {
+async function fetchLocal(url, init, retries = 1, externalSignal) {
   let lastError;
   for (let i = 0; i <= retries; i += 1) {
+    if (externalSignal?.aborted) throw taggedError('本轮采集已中止。', 'COLLECT_ABORTED');
     try {
       return await fetch(url, init);
     } catch (error) {
+      if (externalSignal?.aborted) throw taggedError('本轮采集已中止。', 'COLLECT_ABORTED');
       lastError = error;
       if (i < retries) await sleep(1500);
     }
@@ -140,13 +171,17 @@ async function fetchLocal(url, init, retries = 1) {
   throw taggedError(`${lastError?.message ?? 'fetch failed'}${detail}`, 'APP_UNREACHABLE');
 }
 
-async function readPage(input, snapshot, attempt) {
+async function readPage(input, snapshot, attempt, externalSignal) {
+  const timeoutSignal = AbortSignal.timeout(240000);
+  const signal = externalSignal && typeof AbortSignal.any === 'function'
+    ? AbortSignal.any([timeoutSignal, externalSignal])
+    : timeoutSignal;
   const response = await fetchLocal(`${input.base}/api/geo/browser-pages`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: input.base },
     body: JSON.stringify({ projectId: input.projectId, batchId: input.batchId, questionId: input.questionId,
       captureId: input.captureId, attempt, query: input.query, language: input.language, engine: input.engine, ...snapshot }),
-    signal: AbortSignal.timeout(240000),
-  });
+    signal,
+  }, 1, externalSignal);
   const reading = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw taggedError(`AI 读取页面未完成：${reading.error ?? response.status}`,
@@ -156,7 +191,14 @@ async function readPage(input, snapshot, attempt) {
 }
 
 /** `onStage` hears 'waiting' once the question is asked and 'saving' once an answer is in hand. */
-export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet = {}, onStage } = {}) {
+export async function collectBrowserQuestion(
+  task,
+  input,
+  { maxReads = 5, quiet = {}, onStage, deferSubmit = false, withInputLock, onQuestionAsked, signal } = {},
+) {
+  const checkAborted = () => {
+    if (signal?.aborted) throw taggedError('本轮采集已中止。', 'COLLECT_ABORTED');
+  };
   const directory = path.join(input.root, 'data', 'browser-captures');
   const captureFile = path.join(directory, `${input.captureId}.json`);
   try {
@@ -164,6 +206,7 @@ export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet 
     if (prior.projectId !== input.projectId || prior.batchId !== input.batchId || prior.questionId !== input.questionId ||
       prior.query !== input.query || prior.engine !== input.engine || prior.language !== input.language) throw new Error('采集编号已对应其他问题。');
     const replayPayload = input.optimizationRunId ? { ...prior, optimizationRunId: input.optimizationRunId } : prior;
+    if (deferSubmit) return { deferred: true, captureFile, payload: replayPayload };
     onStage?.('saving');
     return submitBrowserCapture(input, replayPayload);
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -171,28 +214,42 @@ export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet 
   const engine = ENGINES[input.engine];
   if (!engine) throw new Error(`不支持的平台：${input.engine}`);
   const page = typeof task.page === 'function' ? task.page('p1') : task;
+  const runInput = typeof withInputLock === 'function' ? withInputLock : (fn) => fn();
   console.log('正在浏览器采集这一题…');
+  checkAborted();
   if (!input.resume) {
-    await page.goto(engine.start(input.language));
-    await sleep(quiet.settleMs ?? (input.humanPause ? 2500 : 1500));
-    if (engine.requireSignIn && (await page.evaluate(signInShown))) {
-      throw taggedError(`${engine.label} 需要先登录账号，请在打开的浏览器窗口登录后点击继续。`, 'NEEDS_HUMAN_HANDOFF', { handoffReason: 'sign_in' });
-    }
-    if (!(await askQuestion(page, input.query, input.humanPause, { retryMs: quiet.inputRetryMs ?? quiet.retryMs ?? 1200 }))) {
-      console.log('页面上没有可点击的输入框，交给 AI 判断页面状态…');
-    }
+    await runInput(async () => {
+      checkAborted();
+      await bringPageToFront(page);
+      await page.goto(engine.start(input.language));
+      await sleep(quiet.settleMs ?? (input.humanPause ? 2500 : 1500));
+      checkAborted();
+      if (engine.requireSignIn && (await page.evaluate(signInShown))) {
+        throw taggedError(`${engine.label} 需要先登录账号，请在打开的浏览器窗口登录后点击继续。`, 'NEEDS_HUMAN_HANDOFF', { handoffReason: 'sign_in' });
+      }
+      if (!(await askQuestion(page, input.query, input.humanPause, { retryMs: quiet.inputRetryMs ?? quiet.retryMs ?? 1200 }))) {
+        console.log('页面上没有可点击的输入框，交给 AI 判断页面状态…');
+      }
+      onQuestionAsked?.();
+    });
   }
+  checkAborted();
 
   onStage?.('waiting');
   let lastNote = '';
   for (let attempt = 1; attempt <= maxReads; attempt += 1) {
-    await waitForQuietPage(page, { ...(attempt === 1 ? { minMs: 8000, maxMs: 180000 } : { minMs: 2000, maxMs: 45000 }), ...quiet });
+    checkAborted();
+    await waitForQuietPage(page, { ...(attempt === 1 ? { minMs: 8000, maxMs: 180000 } : { minMs: 2000, maxMs: 45000 }), ...quiet, signal });
+    checkAborted();
     const snapshot = await page.evaluate(capturePage);
-    const reading = await readPage(input, snapshot, attempt);
+    checkAborted();
+    const reading = await readPage(input, snapshot, attempt, signal);
+    checkAborted();
     if (reading.state === 'not_finished') {
       lastNote = reading.message ?? '';
       console.log('AI 判断回答还没生成完，稍等后再读…');
-      await sleep(quiet.retryMs ?? 8000);
+      await sleepWithSignal(quiet.retryMs ?? 8000, signal);
+      checkAborted();
       continue;
     }
     if (reading.state === 'robot_check') {
@@ -216,6 +273,7 @@ export async function collectBrowserQuestion(task, input, { maxReads = 5, quiet 
     // Recoverable local copy first; the app then stores it as immutable evidence.
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
     await fs.writeFile(captureFile, JSON.stringify(payload, null, 2), { mode: 0o600, flag: 'wx' });
+    if (deferSubmit) return { deferred: true, captureFile, payload };
     onStage?.('saving');
     return submitBrowserCapture(input, payload);
   }

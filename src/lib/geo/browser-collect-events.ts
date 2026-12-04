@@ -60,6 +60,7 @@ const collectEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('handoff'),
     reason: z.enum(HANDOFF_REASONS).catch('unknown'),
+    engine: z.enum(['chatgpt', 'google']).optional(),
     spaceId,
     detail,
   }),
@@ -86,7 +87,7 @@ type Cause = { reason: CollectFailureReason; detail: string };
 
 /** What the run has reported beyond the snapshot itself; reset for every new job. */
 export interface CollectRunTracking {
-  handoff: { reason: CollectHandoffReason; detail: string } | null;
+  handoff: { reason: CollectHandoffReason; engine?: 'chatgpt' | 'google'; detail: string } | null;
   failure: Cause | null;
   lastSkip: Cause | null;
   nothingToDo: boolean;
@@ -134,7 +135,9 @@ function applyHandoff(
 ): void {
   const code =
     handoff.reason === 'unknown' ? 'collect.needsHandoff' : `collect.needsHandoff.${handoff.reason}`;
-  const params = { engine: ENGINE_LABELS[snap.currentEngine ?? 'chatgpt'] };
+  const engine = handoff.engine ?? snap.currentEngine ?? 'chatgpt';
+  snap.currentEngine = engine;
+  const params = { engine: ENGINE_LABELS[engine] };
   applyStatusCode(snap, code, params);
   applyErrorCode(snap, code, params, handoff.detail || undefined);
 }
@@ -203,7 +206,7 @@ export function applyCollectEvent(
       tracking.lastSkip = { reason: event.reason, detail: event.detail };
       return;
     case 'handoff':
-      tracking.handoff = { reason: event.reason, detail: event.detail };
+      tracking.handoff = { reason: event.reason, ...(event.engine ? { engine: event.engine } : {}), detail: event.detail };
       if (event.spaceId) snap.spaceId = event.spaceId;
       snap.waitSeconds = null;
       if (live) {

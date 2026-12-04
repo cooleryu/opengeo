@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { JSDOM } from 'jsdom';
-import { capturePage, collectBrowserQuestion, markInputBox } from './browser-collector.mjs';
+import { bringPageToFront, capturePage, collectBrowserQuestion, markInputBox } from './browser-collector.mjs';
 
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 const originalFetch = globalThis.fetch;
@@ -199,4 +199,72 @@ test('a page reader without a model says so, so the round can stop instead of sk
   const { input } = await setup([]);
   globalThis.fetch = async () => new Response(JSON.stringify({ error: 'No AI model is set up for reading pages.', code: 'model_not_configured' }), { status: 400 });
   await assert.rejects(collectBrowserQuestion(fakePage(), input, fast), error => error.code === 'MODEL_NOT_CONFIGURED');
+});
+
+test('deferSubmit writes the capture file and returns payload without blocking on submission, while withInputLock wraps only input', async () => {
+  mount('<main><textarea name="q"></textarea><p>SampleProject is a local tool.</p></main>');
+  const { input, submitted, pageReads } = await setup([
+    { state: 'answer', observation, reader: { pageState: 'answer' }, resolvedLinks: [] },
+  ]);
+  const page = fakePage();
+  let lockActive = false;
+  let lockActiveDuringRead = false;
+  let lockCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/api/geo/browser-pages')) lockActiveDuringRead = lockActive;
+    return origFetch(url, init);
+  };
+
+  const res = await collectBrowserQuestion(page, input, {
+    ...fast,
+    deferSubmit: true,
+    withInputLock: async (fn) => {
+      lockCalls += 1;
+      lockActive = true;
+      try {
+        return await fn();
+      } finally {
+        lockActive = false;
+      }
+    },
+  });
+
+  assert.equal(lockCalls, 1);
+  assert.equal(lockActive, false);
+  assert.equal(lockActiveDuringRead, false, 'readPage must run outside the input focus lock');
+  assert.equal(pageReads.length, 1);
+  assert.equal(submitted.length, 0, 'deferSubmit must not call submitBrowserCapture inline');
+  assert.equal(res.deferred, true);
+  assert.equal(res.payload.answerText, observation.answerText);
+  const disk = JSON.parse(await fs.readFile(res.captureFile, 'utf8'));
+  assert.equal(disk.captureId, input.captureId);
+});
+
+test('aborted signal exits collectBrowserQuestion cleanly with COLLECT_ABORTED', async () => {
+  mount('<main><textarea name="q"></textarea><p>SampleProject is a local tool.</p></main>');
+  const { input, submitted } = await setup([]);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    collectBrowserQuestion(fakePage(), input, { ...fast, signal: controller.signal }),
+    error => error.code === 'COLLECT_ABORTED',
+  );
+  assert.equal(submitted.length, 0);
+});
+
+test('bringPageToFront falls back to CDP Page.bringToFront on pages without bringToFront (Ego Lite)', async () => {
+  const cdpCalls = [];
+  await bringPageToFront({
+    cdp: async (method) => { cdpCalls.push(method); },
+  });
+  assert.deepEqual(cdpCalls, ['Page.bringToFront']);
+
+  const directCalls = [];
+  await bringPageToFront({
+    bringToFront: async () => { directCalls.push('direct'); },
+    cdp: async (method) => { cdpCalls.push(method); },
+  });
+  assert.deepEqual(directCalls, ['direct']);
+  assert.deepEqual(cdpCalls, ['Page.bringToFront']);
 });

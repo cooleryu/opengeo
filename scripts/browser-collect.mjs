@@ -7,8 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { collectBrowserQuestion, submitBrowserCapture } from './browser-collector.mjs';
-import { browserLaunchFailureCode, collectFailureReason, endsRound, formatCollectEvent } from './collect-events.mjs';
+import { bringPageToFront, collectBrowserQuestion, submitBrowserCapture } from './browser-collector.mjs';
+import { browserLaunchFailureCode, collectFailureReason, formatCollectEvent } from './collect-events.mjs';
+import { DEFAULT_ENGINE_COOLDOWNS, runCollectionBatch } from './collect-scheduler.mjs';
 
 // The browser remains the collection surface. This command never reads cookies
 // or subscription credentials and never substitutes an API answer for a web answer.
@@ -150,6 +151,11 @@ if (args.since && !Number.isFinite(sinceMs)) {
   throw new Error('--since 时间格式无效。');
 }
 const humanPace = args.pace !== 'false';
+const parallelEngines = args.parallel !== 'false';
+const submitConcurrency = Number(args['submit-concurrency'] ?? 3);
+if (!Number.isSafeInteger(submitConcurrency) || submitConcurrency < 1 || submitConcurrency > 6) {
+  throw new Error('--submit-concurrency 必须是 1 到 6 之间的整数。');
+}
 const minDelayMs = Number(args['min-delay-ms'] ?? 5000);
 const maxDelayMs = Number(args['max-delay-ms'] ?? 9000);
 if (!Number.isFinite(minDelayMs) || !Number.isFinite(maxDelayMs) || minDelayMs < 0 || maxDelayMs < minDelayMs) {
@@ -338,18 +344,20 @@ async function runChromeDriver() {
   }
   const lineReader = createLineReader(process.stdin);
   const isBatch = !args.question;
-  const engineCooldowns = { chatgpt: [38000, 52000], google: [28000, 42000] };
-  const randomBetween = (min, max) => min + Math.floor(Math.random() * Math.max(1, max - min + 1));
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const lastByEngine = {};
-  let activePage = null;
+  const pagesByEngine = new Map();
   let stopping = false;
 
-  const ensureActivePage = async () => {
-    if (activePage && !activePage.isClosed()) return activePage;
-    const openPage = workspace.context.pages().find((p) => !p.isClosed()) ?? await workspace.context.newPage();
-    activePage = attachCdp(workspace.context, openPage);
-    return activePage;
+  const ensurePageForEngine = async (engine) => {
+    const key = parallelEngines ? engine : 'single';
+    const existing = pagesByEngine.get(key);
+    if (existing && !existing.isClosed()) return existing;
+    const inUse = new Set([...pagesByEngine.values()].filter((p) => !p.isClosed()));
+    const openPage =
+      workspace.context.pages().find((p) => !p.isClosed() && !inUse.has(p)) ??
+      (await workspace.context.newPage());
+    const attached = attachCdp(workspace.context, openPage);
+    pagesByEngine.set(key, attached);
+    return attached;
   };
 
   const handleSignal = async () => {
@@ -362,96 +370,97 @@ async function runChromeDriver() {
   process.on('SIGTERM', handleSignal);
   process.on('SIGINT', handleSignal);
 
-  await ensureActivePage();
-  console.log(`[BROWSER_READY] browser: ${workspace.browserLabel} total: ${queue.length} language: ${language} humanPace: ${humanPace}`);
+  await ensurePageForEngine(queue[0]?.engine ?? 'chatgpt');
+  console.log(`[BROWSER_READY] browser: ${workspace.browserLabel} total: ${queue.length} language: ${language} humanPace: ${humanPace} parallel: ${parallelEngines}`);
   emit({ type: 'browser_ready' });
 
-  let savedCount = 0;
-  let reviewPendingCount = 0;
-  let failedCount = 0;
-  let skipNextCooldown = false;
   try {
-    for (let i = 0; i < queue.length; i += 1) {
-      const item = queue[i];
-      if (humanPace && i > 0 && !skipNextCooldown) {
-        const stepWait = randomBetween(minDelayMs, maxDelayMs);
-        const lastAt = lastByEngine[item.engine] ?? 0;
-        const [coolMin, coolMax] = engineCooldowns[item.engine] ?? [28000, 40000];
-        const targetCooldown = lastAt ? randomBetween(coolMin, coolMax) : 0;
-        const engineRemaining = lastAt ? Math.max(0, targetCooldown - (Date.now() - lastAt)) : 0;
-        let remainingMs = Math.max(stepWait, engineRemaining);
-        while (remainingMs > 0) {
-          console.log(`[防封停等待] 间隔 ${Math.ceil(remainingMs / 1000)}s 后采集 ${item.engine} (${item.questionId})…`);
-          emit({ type: 'cooldown', seconds: Math.ceil(remainingMs / 1000) });
-          const chunk = Math.min(5000, remainingMs);
-          await sleep(chunk);
-          remainingMs -= chunk;
-        }
-      }
-      skipNextCooldown = false;
-      await ensureActivePage();
-      console.log(`[${i + 1}/${queue.length}] ${item.questionId} (${item.engine}, ${item.language}): ${item.query}`);
-      emit({ type: 'item_start', index: i + 1, total: queue.length, questionId: item.questionId, engine: item.engine, query: item.query });
-      // A platform's cooldown counts from when it was asked, not from when our own review finished.
-      lastByEngine[item.engine] = Date.now();
-      try {
-        await collectBrowserQuestion({ page: () => activePage }, item, { onStage: (stage) => emit({ type: 'stage', stage }) });
-        savedCount += 1;
-        emit({ type: 'item_saved' });
-      } catch (stepError) {
+    const summary = await runCollectionBatch({
+      queue,
+      isBatch,
+      parallel: parallelEngines,
+      humanPace,
+      minDelayMs,
+      maxDelayMs,
+      engineCooldowns: DEFAULT_ENGINE_COOLDOWNS,
+      submitConcurrency,
+      isStopped: () => stopping,
+      emit,
+      collectItem: async (item, { withInputLock, onQuestionAsked, onStage, signal }) => {
+        const page = await ensurePageForEngine(item.engine);
+        return collectBrowserQuestion({ page: () => page }, item, {
+          deferSubmit: true,
+          withInputLock,
+          onQuestionAsked,
+          onStage,
+          signal,
+        });
+      },
+      submitItem: (item, payload) => submitBrowserCapture(item, payload),
+      onHandoff: async (item, stepError) => {
         const message = stepError?.message ?? String(stepError);
-        if (isBatch && (stepError?.code === 'REVIEW_PENDING' || /回答已入库.*(?:审核仍待核实|模型分析失败)/.test(message))) {
-          reviewPendingCount += 1;
-          console.log(`[已入库待核实] ${item.questionId} (${item.engine})：${message} — 继续下一题。`);
-          emit({ type: 'item_saved', reviewPending: true });
-          continue;
-        }
-        const needsHumanAction =
-          stepError?.code === 'NEEDS_HUMAN_HANDOFF' ||
-          /人工验证|风控|限流|人工校验|需要先登录/.test(message);
-        if (needsHumanAction) {
-          await activePage?.bringToFront().catch(() => {});
-          console.error(message);
-          console.error('[NEEDS_BROWSER_HANDOFF]');
-          emit({ type: 'handoff', reason: stepError?.handoffReason ?? 'unknown', detail: message });
-          if (interactiveHandoff || process.stdin.isTTY) {
-            if (process.stdin.isTTY && !interactiveHandoff) {
-              console.error('请在打开的 Chrome 窗口完成验证或登录后，按回车继续（输入 stop 并回车可终止）…');
-            }
-            const line = await lineReader.nextLine();
-            if (line !== null && !/^stop$/i.test(line.trim())) {
-              item.captureId = `browser-${randomUUID()}`;
-              item.resume = false;
-              skipNextCooldown = true;
-              i -= 1;
-              console.log(`[HANDOFF_RESUMED] 已恢复采集 ${item.questionId}`);
-              emit({ type: 'handoff_resumed' });
-              continue;
-            }
+        const page = pagesByEngine.get(parallelEngines ? item.engine : 'single');
+        await bringPageToFront(page);
+        console.error(message);
+        console.error('[NEEDS_BROWSER_HANDOFF]');
+        emit({
+          type: 'handoff',
+          reason: stepError?.handoffReason ?? 'unknown',
+          engine: item.engine,
+          detail: message,
+        });
+        if (interactiveHandoff || process.stdin.isTTY) {
+          if (process.stdin.isTTY && !interactiveHandoff) {
+            console.error('请在打开的 Chrome 窗口完成验证或登录后，按回车继续（输入 stop 并回车可终止）…');
           }
-          throw stepError;
+          const line = await lineReader.nextLine();
+          if (line !== null && !/^stop$/i.test(line.trim())) {
+            item.captureId = `browser-${randomUUID()}`;
+            item.resume = false;
+            console.log(`[HANDOFF_RESUMED] 已恢复采集 ${item.questionId}`);
+            return 'retry';
+          }
         }
-        const reason = collectFailureReason(stepError);
-        if (endsRound(reason)) throw stepError;
-        if (isBatch && i + 1 < queue.length) {
-          failedCount += 1;
-          console.log(`[单题跳过] ${item.questionId} (${item.engine}) 采集失败：${message} — 继续下一题。`);
-          emit({ type: 'item_skipped', reason, detail: message });
-          continue;
-        }
-        if (isBatch && failedCount < queue.length - 1) {
-          failedCount += 1;
-          console.log(`[单题跳过] ${item.questionId} (${item.engine}) 采集失败：${message}`);
-          emit({ type: 'item_skipped', reason, detail: message });
-          continue;
-        }
-        throw stepError;
-      }
+        return 'stop';
+      },
+    });
+
+    if (summary.stopped) {
+      process.exitCode = 130;
+      return;
     }
+    if (summary.handoffAborted) {
+      emit({ type: 'failed', reason: 'handoff', detail: summary.handoffAborted.detail });
+      process.exitCode = 1;
+      return;
+    }
+    if (summary.roundError) {
+      const message =
+        summary.roundError instanceof Error ? summary.roundError.message : String(summary.roundError);
+      emit({ type: 'failed', reason: collectFailureReason(summary.roundError), detail: message });
+      console.error(message);
+      process.exitCode = 1;
+      return;
+    }
+    if (isBatch && summary.failedCount >= queue.length) {
+      const reason = summary.lastFailure?.reason ?? 'unknown';
+      const detail = summary.lastFailure?.detail ?? '所有问题均未采集成功。';
+      emit({ type: 'failed', reason, detail });
+      console.error(detail);
+      process.exitCode = 1;
+      return;
+    }
+
     // Only finalize a retest when the round completed without skipped answers.
-    if (failedCount === 0) await finalizeRetestIfNeeded();
-    console.log(`本轮批量采集完成（跳过失败: ${failedCount}，待人工核实: ${reviewPendingCount}）！请刷新 OpenGEO 概览查看最新表现。`);
-    emit({ type: 'done', saved: savedCount + reviewPendingCount, skipped: failedCount });
+    if (summary.failedCount === 0) await finalizeRetestIfNeeded();
+    console.log(
+      `本轮批量采集完成（跳过失败: ${summary.failedCount}，待人工核实: ${summary.reviewPendingCount}）！请刷新 OpenGEO 概览查看最新表现。`,
+    );
+    emit({
+      type: 'done',
+      saved: summary.savedCount + summary.reviewPendingCount,
+      skipped: summary.failedCount,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     emit({ type: 'failed', reason: collectFailureReason(error), detail: message });
@@ -465,13 +474,13 @@ async function runChromeDriver() {
   }
 }
 
-const ITEM_ERROR_MARKER = '__OPENGEO_ITEM_ERROR__';
+const EGO_SUMMARY_MARKER = '__OPENGEO_EGO_SUMMARY__';
 
-function readItemError(text) {
-  const at = text.lastIndexOf(ITEM_ERROR_MARKER);
+function readEgoSummary(text) {
+  const at = text.lastIndexOf(EGO_SUMMARY_MARKER);
   if (at < 0) return null;
   try {
-    return JSON.parse(text.slice(at + ITEM_ERROR_MARKER.length).split(/\r?\n/)[0]);
+    return JSON.parse(text.slice(at + EGO_SUMMARY_MARKER.length).split(/\r?\n/)[0]);
   } catch {
     return null;
   }
@@ -482,11 +491,8 @@ async function runEgoDriver() {
   const requestedSpaceId = args.space ? Number(args.space) : null;
   const collectorUrl = new URL('./browser-collector.mjs', import.meta.url).href;
   const eventsUrl = new URL('./collect-events.mjs', import.meta.url).href;
+  const schedulerUrl = new URL('./collect-scheduler.mjs', import.meta.url).href;
   const isBatch = !args.question;
-  const engineCooldowns = { chatgpt: [38000, 52000], google: [28000, 42000] };
-  const randomBetween = (min, max) => min + Math.floor(Math.random() * Math.max(1, max - min + 1));
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const lastByEngine = {};
   const lineReader = createLineReader(process.stdin);
   let currentChild = null;
   let stopping = false;
@@ -534,7 +540,7 @@ async function runEgoDriver() {
         const line = rawLine.replace(/\r$/, '');
         if (!line.trim()) return;
         if (line.includes('[NEEDS_BROWSER_HANDOFF]')) sawHandoff = true;
-        if (!forwardOutput) return;
+        if (!forwardOutput || line.includes(EGO_SUMMARY_MARKER)) return;
         const trimmed = line.trim();
         const isErrorLine =
           /^\[error\]/i.test(trimmed) ||
@@ -552,6 +558,10 @@ async function runEgoDriver() {
       const finish = (result) => {
         if (settled) return;
         settled = true;
+        if (forwardOutput && outLineBuf) {
+          if (!outLineBuf.includes(EGO_SUMMARY_MARKER)) process.stdout.write(`${outLineBuf}\n`);
+          outLineBuf = '';
+        }
         if (errLineBuf) {
           routeStderrLine(errLineBuf);
           errLineBuf = '';
@@ -563,10 +573,17 @@ async function runEgoDriver() {
         });
       };
 
+      let outLineBuf = '';
       child.stdout?.on('data', (chunk) => {
         const text = chunk.toString();
         outText += text;
-        if (forwardOutput) process.stdout.write(text);
+        if (!forwardOutput) return;
+        outLineBuf += text;
+        const lines = outLineBuf.split('\n');
+        outLineBuf = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.includes(EGO_SUMMARY_MARKER)) process.stdout.write(`${line}\n`);
+        }
       });
       child.stderr?.on('data', (chunk) => {
         const text = chunk.toString();
@@ -599,7 +616,7 @@ async function acquireCollectionSpace(targetId, fallbackName) {
   if (!found) {
     if (!fallbackName) throw new Error('未找到指定的 Ego Lite 工作区。');
     const created = await taskSpace(fallbackName);
-    return { task: created, activePage: created.page('p1'), ownedByCollector: true };
+    return { task: created, ownedByCollector: true };
   }
   const resolvedId = found.id;
   const t = found.ownership === 'agentDelegatedToUser'
@@ -608,189 +625,209 @@ async function acquireCollectionSpace(targetId, fallbackName) {
       ? await claimTaskSpace(resolvedId)
       : await taskSpace(resolvedId);
   const ownedByCollector = Boolean(found.name?.startsWith('OpenGEO 批量采集 '));
-  let activePage = (await t.pages())[0] ?? null;
-  if (!activePage) {
-    const up = typeof t.userPage === 'function' ? t.userPage() : null;
+  return { task: t, ownedByCollector };
+}
+
+async function ensurePagesForEngines(task, engineKeys) {
+  const needed = Math.max(1, engineKeys.length);
+  let pages = [...(await task.pages())];
+  if (!pages.length) {
+    const up = typeof task.userPage === 'function' ? task.userPage() : null;
     if (up) {
-      activePage = await t.adopt(up);
+      pages.push(await task.adopt(up));
     } else {
-      const tabs = await t.tabs();
-      const targetTab = tabs.find((item) => item.active) || tabs[0];
-      if (targetTab) {
-        activePage = targetTab.label ? t.page(targetTab.label) : await t.adopt(targetTab.page);
-      } else {
-        activePage = await t.newPage();
+      const tabs = await task.tabs();
+      const ordered = [...tabs].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
+      for (const tab of ordered) {
+        if (pages.length >= needed) break;
+        pages.push(tab.label ? task.page(tab.label) : await task.adopt(tab.page));
       }
     }
   }
-  return { task: t, activePage, ownedByCollector };
+  while (pages.length < needed) {
+    pages.push(await task.newPage());
+  }
+  const byEngine = {};
+  for (let i = 0; i < engineKeys.length; i += 1) {
+    byEngine[engineKeys[i]] = pages[i];
+  }
+  return byEngine;
 }
 `;
 
+  const distinctEngines = [...new Set(queue.map((item) => item.engine))];
+  const engineKeys = parallelEngines && distinctEngines.length > 1 ? distinctEngines : ['single'];
+
   try {
-    const initScript = `
+    const batchScript = `
+const { bringPageToFront, collectBrowserQuestion, submitBrowserCapture } = await import(${JSON.stringify(collectorUrl)});
+const { collectFailureReason, formatCollectEvent } = await import(${JSON.stringify(eventsUrl)});
+const { DEFAULT_ENGINE_COOLDOWNS, runCollectionBatch } = await import(${JSON.stringify(schedulerUrl)});
+const emitEvents = ${JSON.stringify(emitEvents)};
+const emit = (event) => { if (emitEvents) console.log(formatCollectEvent(event)); };
+const queue = ${JSON.stringify(queue)};
+const parallelEngines = ${JSON.stringify(parallelEngines)};
+const engineKeys = ${JSON.stringify(engineKeys)};
 ${acquireSpaceFn}
+
 const { task, ownedByCollector } = await acquireCollectionSpace(${JSON.stringify(requestedSpaceId)}, ${JSON.stringify(defaultSpaceName)});
-console.log('__EGO_SPACE_INIT__' + JSON.stringify({ spaceId: task.spaceId, ownedByCollector }));
+const spaceId = task.spaceId;
+const pagesByEngine = await ensurePagesForEngines(task, engineKeys);
+console.log('[BROWSER_READY] browser: Ego Lite spaceId: ' + spaceId + ' total: ' + queue.length + ' language: ' + ${JSON.stringify(language)} + ' humanPace: ' + ${JSON.stringify(humanPace)} + ' parallel: ' + parallelEngines);
+emit({ type: 'browser_ready', spaceId });
+
+const summary = await runCollectionBatch({
+  queue,
+  isBatch: ${JSON.stringify(isBatch)},
+  parallel: parallelEngines,
+  humanPace: ${JSON.stringify(humanPace)},
+  minDelayMs: ${JSON.stringify(minDelayMs)},
+  maxDelayMs: ${JSON.stringify(maxDelayMs)},
+  engineCooldowns: DEFAULT_ENGINE_COOLDOWNS,
+  submitConcurrency: ${JSON.stringify(submitConcurrency)},
+  emit,
+  collectItem: (item, { withInputLock, onQuestionAsked, onStage, signal }) => {
+    const page = pagesByEngine[parallelEngines && engineKeys.length > 1 ? item.engine : 'single'];
+    return collectBrowserQuestion({ page: () => page }, item, {
+      deferSubmit: true,
+      withInputLock,
+      onQuestionAsked,
+      onStage,
+      signal,
+    });
+  },
+  submitItem: (item, payload) => submitBrowserCapture(item, payload),
+  onHandoff: async (item, stepError, { abortSiblings } = {}) => {
+    abortSiblings?.();
+    const page = pagesByEngine[parallelEngines && engineKeys.length > 1 ? item.engine : 'single'];
+    await bringPageToFront(page);
+    await task.handOff().catch(() => {});
+    console.error('[NEEDS_BROWSER_HANDOFF]');
+    console.error(stepError?.message ?? String(stepError));
+    console.error('浏览器页面已保留；可加上 --space ' + spaceId + ' 继续余下未采问题（已保存的会自动跳过）。');
+    return 'stop';
+  },
+});
+
+const out = {
+  spaceId,
+  ownedByCollector,
+  savedCount: summary.savedCount,
+  reviewPendingCount: summary.reviewPendingCount,
+  failedCount: summary.failedCount,
+  lastFailure: summary.lastFailure,
+  handoffAborted: summary.handoffAborted
+    ? {
+        reason: summary.handoffAborted.reason,
+        engine: summary.handoffAborted.engine,
+        detail: summary.handoffAborted.detail,
+      }
+    : null,
+  roundError: summary.roundError
+    ? {
+        reason: collectFailureReason(summary.roundError),
+        detail: summary.roundError?.message ?? String(summary.roundError),
+      }
+    : null,
+};
+console.log(${JSON.stringify(EGO_SUMMARY_MARKER)} + JSON.stringify(out));
+if (out.handoffAborted || out.roundError) process.exitCode = 1;
 `;
-    const initRes = await runEgoScript(initScript, { forwardOutput: false });
-    if (initRes.spawnError) {
+
+    const batchRes = await runEgoScript(batchScript, { forwardOutput: true });
+    if (stopping) {
+      process.exitCode = 130;
+      return;
+    }
+    if (batchRes.spawnError) {
       const message = '未检测到 ego-browser（可使用 --driver chrome 切换本机 Chrome 驱动）。';
       emit({ type: 'failed', reason: 'browser_launch_failed', detail: message });
       console.error(message);
       process.exitCode = 1;
       return;
     }
-    const initMatch = initRes.combinedText.match(/__EGO_SPACE_INIT__(\{[^\n\r]+\})/);
-    if (initRes.code !== 0 || !initMatch) {
-      const cleanedErr = initRes.errText
+
+    const summary = readEgoSummary(batchRes.combinedText);
+    if (!summary) {
+      const cleanedErr = batchRes.errText
         .split(/\r?\n/)
         .map((line) => line.replace(/^\[error\]\s*/i, '').trim())
         .filter((line) => line && !line.startsWith("ego's nodejs process exited"))
         .join('\n');
-      const message = cleanedErr || `无法初始化 Ego Lite 采集工作区（退出码 ${initRes.code}）。`;
-      if (!stopping) emit({ type: 'failed', reason: 'browser_launch_failed', detail: message });
+      const message = cleanedErr || `无法初始化或运行 Ego Lite 采集工作区（退出码 ${batchRes.code}）。`;
+      const inferred = collectFailureReason(cleanedErr);
+      const reason =
+        inferred !== 'unknown'
+          ? inferred
+          : batchRes.combinedText.includes('[BROWSER_READY]')
+            ? 'unknown'
+            : 'browser_launch_failed';
+      emit({ type: 'failed', reason, detail: message });
       console.error(message);
-      process.exitCode = stopping ? 130 : (initRes.code || 1);
+      process.exitCode = batchRes.code || 1;
       return;
     }
 
-    const { spaceId, ownedByCollector } = JSON.parse(initMatch[1]);
-    console.log(`[BROWSER_READY] browser: Ego Lite spaceId: ${spaceId} total: ${queue.length} language: ${language} humanPace: ${humanPace}`);
-    emit({ type: 'browser_ready', spaceId });
-
-    let savedCount = 0;
-    let reviewPendingCount = 0;
-    let failedCount = 0;
-    let lastFailure = null;
-    for (let i = 0; i < queue.length; i += 1) {
-      if (stopping) break;
-      const item = queue[i];
-      if (humanPace && i > 0) {
-        const stepWait = randomBetween(minDelayMs, maxDelayMs);
-        const lastAt = lastByEngine[item.engine] ?? 0;
-        const [coolMin, coolMax] = engineCooldowns[item.engine] ?? [28000, 40000];
-        const targetCooldown = lastAt ? randomBetween(coolMin, coolMax) : 0;
-        const engineRemaining = lastAt ? Math.max(0, targetCooldown - (Date.now() - lastAt)) : 0;
-        let remainingMs = Math.max(stepWait, engineRemaining);
-        let lastLogAt = 0;
-        while (remainingMs > 0 && !stopping) {
-          const now = Date.now();
-          if (now - lastLogAt >= 4800) {
-            console.log(`[防封停等待] 间隔 ${Math.ceil(remainingMs / 1000)}s 后采集 ${item.engine} (${item.questionId})…`);
-            emit({ type: 'cooldown', seconds: Math.ceil(remainingMs / 1000) });
-            lastLogAt = now;
-          }
-          const chunk = Math.min(1000, remainingMs);
-          await sleep(chunk);
-          remainingMs -= chunk;
-        }
+    if (summary.handoffAborted) {
+      emit({
+        type: 'handoff',
+        reason: summary.handoffAborted.reason ?? 'unknown',
+        engine: summary.handoffAborted.engine,
+        spaceId: summary.spaceId,
+        detail: summary.handoffAborted.detail ?? '',
+      });
+      if (process.platform === 'darwin') {
+        try {
+          spawn('open', ['-a', 'ego lite'], { stdio: 'ignore', detached: true }).unref();
+        } catch {}
       }
-      if (stopping) break;
-
-      console.log(`[${i + 1}/${queue.length}] ${item.questionId} (${item.engine}, ${item.language}): ${item.query}`);
-      emit({ type: 'item_start', index: i + 1, total: queue.length, questionId: item.questionId, engine: item.engine, query: item.query });
-      // With --events the item script reports its stages, and its failure reason back to this process.
-      const itemScript = `
-const { collectBrowserQuestion } = await import(${JSON.stringify(collectorUrl)});
-const { collectFailureReason, formatCollectEvent } = await import(${JSON.stringify(eventsUrl)});
-const emitEvents = ${JSON.stringify(emitEvents)};
-${acquireSpaceFn}
-const { task, activePage } = await acquireCollectionSpace(${JSON.stringify(spaceId)}, null);
-try {
-  await collectBrowserQuestion({ page: () => activePage }, ${JSON.stringify(item)}, {
-    onStage: (stage) => { if (emitEvents) console.log(formatCollectEvent({ type: 'stage', stage })); },
-  });
-} catch (error) {
-  if (emitEvents) {
-    console.log(${JSON.stringify(ITEM_ERROR_MARKER)} + JSON.stringify({ reason: collectFailureReason(error),
-      handoffReason: error?.handoffReason ?? null, message: error?.message ?? String(error) }));
-  }
-  const needsHumanAction =
-    error?.code === 'NEEDS_HUMAN_HANDOFF' ||
-    /人工验证|风控|限流|人工校验|需要先登录/.test(error?.message ?? '');
-  if (needsHumanAction) {
-    await task.handOff().catch(() => {});
-    console.error('[NEEDS_BROWSER_HANDOFF]');
-  }
-  if (error?.code === 'REVIEW_PENDING') {
-    console.error('[REVIEW_PENDING]');
-  }
-  console.error(error?.message ?? String(error));
-  console.error('浏览器页面已保留；可加上 --space ' + task.spaceId + ' 继续余下未采问题（已保存的会自动跳过）。');
-  process.exitCode = 1;
-}
-`;
-      // A platform's cooldown counts from when it was asked, not from when our own review finished.
-      lastByEngine[item.engine] = Date.now();
-      const stepRes = await runEgoScript(itemScript, { forwardOutput: true });
-
-      if (stopping) break;
-      if (stepRes.code !== 0) {
-        if (stepRes.spawnError) {
-          const message = '未检测到 ego-browser（可使用 --driver chrome 切换本机 Chrome 驱动）。';
-          emit({ type: 'failed', reason: 'browser_launch_failed', detail: message });
-          console.error(message);
-          process.exitCode = 1;
-          return;
-        }
-        const combined = `${stepRes.errText}\n${stepRes.outText}`;
-        const itemError = readItemError(combined);
-        const reason = itemError?.reason ?? 'unknown';
-        const detail = itemError?.message ?? '';
-        if (isBatch && (combined.includes('[REVIEW_PENDING]') || /回答已入库.*(?:审核仍待核实|模型分析失败)/.test(combined))) {
-          reviewPendingCount += 1;
-          console.log(`[已入库待核实] ${item.questionId} (${item.engine}) — 继续下一题。`);
-          emit({ type: 'item_saved', reviewPending: true });
-          continue;
-        }
-        if (stepRes.sawHandoff) {
-          emit({ type: 'handoff', reason: itemError?.handoffReason ?? 'unknown', spaceId, detail });
-          if (process.platform === 'darwin') {
-            try {
-              spawn('open', ['-a', 'ego lite'], { stdio: 'ignore', detached: true }).unref();
-            } catch {}
-          }
-          process.exitCode = stepRes.code || 1;
-          return;
-        }
-        if (isBatch && queue.length > 1 && !endsRound(reason)) {
-          failedCount += 1;
-          lastFailure = { reason, detail };
-          console.log(`[单题跳过] ${item.questionId} (${item.engine}) 采集失败，继续下一题。`);
-          emit({ type: 'item_skipped', reason, detail });
-          continue;
-        }
-        emit({ type: 'failed', reason, detail });
-        process.exitCode = stepRes.code || 1;
-        return;
-      }
-      savedCount += 1;
-      emit({ type: 'item_saved' });
-    }
-
-    if (stopping) {
-      process.exitCode = 130;
+      process.exitCode = 1;
       return;
     }
 
-    if (ownedByCollector) {
+    if (summary.roundError) {
+      const detail = summary.roundError.detail ?? '';
+      emit({
+        type: 'failed',
+        reason: summary.roundError.reason ?? 'unknown',
+        detail,
+      });
+      if (detail) console.error(detail);
+      process.exitCode = 1;
+      return;
+    }
+
+    if (summary.ownedByCollector) {
       const finishScript = `
 ${acquireSpaceFn}
-const { task } = await acquireCollectionSpace(${JSON.stringify(spaceId)}, null);
+const { task } = await acquireCollectionSpace(${JSON.stringify(summary.spaceId)}, null);
 await task.finish({ keep: [] });
 `;
       await runEgoScript(finishScript, { forwardOutput: false });
     }
-    if (failedCount >= queue.length) {
-      emit({ type: 'failed', reason: lastFailure?.reason ?? 'unknown', detail: lastFailure?.detail ?? '' });
+
+    if (isBatch && summary.failedCount >= queue.length) {
+      const detail = summary.lastFailure?.detail ?? '所有问题均未采集成功。';
+      emit({
+        type: 'failed',
+        reason: summary.lastFailure?.reason ?? 'unknown',
+        detail,
+      });
+      console.error(detail);
       process.exitCode = 1;
       return;
     }
+
     // Only finalize a retest when the round completed without skipped answers.
-    if (failedCount === 0) await finalizeRetestIfNeeded();
-    console.log(`本轮批量采集完成（跳过失败: ${failedCount}，待人工核实: ${reviewPendingCount}）！请刷新 OpenGEO 概览查看最新表现。`);
-    emit({ type: 'done', saved: savedCount + reviewPendingCount, skipped: failedCount });
+    if (summary.failedCount === 0) await finalizeRetestIfNeeded();
+    console.log(
+      `本轮批量采集完成（跳过失败: ${summary.failedCount}，待人工核实: ${summary.reviewPendingCount}）！请刷新 OpenGEO 概览查看最新表现。`,
+    );
+    emit({
+      type: 'done',
+      saved: summary.savedCount + summary.reviewPendingCount,
+      skipped: summary.failedCount,
+    });
   } finally {
     process.off('SIGTERM', stopEgoDriver);
     process.off('SIGINT', stopEgoDriver);
