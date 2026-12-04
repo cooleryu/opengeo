@@ -44,7 +44,7 @@ https://github.com/user-attachments/assets/49595f80-6840-4854-a01b-7c04a91bfe61
 
 ## 快速开始
 
-**60 秒轻量体验（Claude Code / Cursor / Codex，免 `npm install`、免额外 API Key）：**
+**在 Claude Code / Cursor / Codex 中快速体检（免 `npm install`、免额外 API Key；约 1 分钟出首条 Google 实测，完整 3 题双引擎需数分钟）：**
 
 ```bash
 npx skills add cooleryu/opengeo

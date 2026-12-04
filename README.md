@@ -49,7 +49,7 @@ OpenGEO is built for indie SaaS teams, docs owners, and open-source maintainers 
 
 ## Quick Start
 
-**60-second check in Claude Code / Cursor / Codex (no `npm install`, no extra API key):**
+**Quick check in Claude Code / Cursor / Codex (no `npm install`, no extra API key; first Google result in about a minute, a full 3-prompt check takes a few minutes):**
 
 ```bash
 npx skills add cooleryu/opengeo

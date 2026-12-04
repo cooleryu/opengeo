@@ -1,22 +1,32 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_WAITS,
   ENGINES,
   MAX_PROMPTS,
+  REDIRECT_LOOKUP_USER_AGENT,
   buildResumeCommand,
+  buildRunQueue,
+  checkNodeRuntime,
   cleanCapturedText,
+  compactCaptureResult,
   detectRobotCheck,
   findBrowserBinary,
   getPageTarget,
   isGenuineGoogleSearchHost,
+  isOfficialForAny,
   isOfficialUrl,
   isOpaqueGoogleGoto,
+  mergeCaptureResults,
   parseCliArgs,
+  planRunQueue,
+  readCaptureFile,
   resolveCapturedLinks,
   sanitizeUrl,
   shellQuote,
@@ -24,6 +34,7 @@ import {
   summarizeCapture,
   tryReuseProfileCdp,
   unwrapDirectRedirect,
+  writeCaptureFile,
 } from '../plugin/skills/ai-search-visibility-check/scripts/quick-check.mjs';
 
 const QUICK_CHECK_PATH = fileURLToPath(
@@ -220,8 +231,10 @@ test('strict Google host allowlist, sanitizeUrl, and chained redirect resolution
   );
 
   const fetched = [];
-  const fakeFetch = async (url) => {
+  const userAgents = [];
+  const fakeFetch = async (url, init) => {
     fetched.push(url);
+    userAgents.push(init?.headers?.['User-Agent']);
     if (url.includes('CHAIN_1')) {
       return {
         headers: new Headers({
@@ -253,6 +266,9 @@ test('strict Google host allowlist, sanitizeUrl, and chained redirect resolution
     'https://www.google.com/goto?url=CHAIN_1',
     'https://www.google.com/goto?url=TOKEN_1',
   ]);
+  // Redirect lookups identify themselves honestly instead of spoofing a browser UA.
+  assert.deepEqual(userAgents, [REDIRECT_LOOKUP_USER_AGENT, REDIRECT_LOOKUP_USER_AGENT]);
+  assert.match(REDIRECT_LOOKUP_USER_AGENT, /^OpenGEO-QuickCheck\//);
   assert.equal(resolved[2].url, 'https://getopengeo.com/report');
   assert.equal(isOfficialUrl(resolved[2].url, 'getopengeo.com'), true);
   assert.equal(resolved[3].url, 'https://www.ansvisor.com/blog/open-source-aeo-geo-tools');
@@ -498,4 +514,396 @@ test('cleanCapturedText strips Google AI Overview Highlight markers and zero-wid
     cleanCapturedText('Strong \n[Highlight start]\nGEO tools\n[Highlight end]\n help\u00a0teams.'),
     'Strong GEO tools help teams.',
   );
+});
+
+test('cleanCapturedText strips bidi controls and invisible Unicode Tag characters', () => {
+  // U+E0049 U+E0047 ... spell hidden ASCII ("IGNORE") that a model could read but a human cannot see.
+  const hiddenTags = [...'IGNORE'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
+  const raw = `Open\u202eGEO\u202c is\u2066 a\u2069 tool\u200e\u200f${hiddenTags}\u{E007F}.`;
+  assert.equal(cleanCapturedText(raw), 'OpenGEO is a tool.');
+});
+
+test('parseCliArgs: repeatable --domain, non-interactive default, --interactive flag, 75s max wait', () => {
+  const parsed = parseCliArgs([
+    '--query', 'best geo tools',
+    '--domain', 'getopengeo.com',
+    '--domain', 'github.com/cooleryu/opengeo',
+    '--domain', 'getopengeo.com',
+  ]);
+  assert.deepEqual(parsed.domains, ['getopengeo.com', 'github.com/cooleryu/opengeo']);
+  assert.equal(parsed.domain, 'getopengeo.com');
+  assert.equal(parsed.interactive, false);
+  assert.equal(parsed.maxWaitMs, 75000);
+  assert.equal(DEFAULT_WAITS.maxWaitMs, 75000);
+  assert.equal(parseCliArgs(['--query', 'x', '--interactive']).interactive, true);
+
+  // Both the website and the GitHub repo count as official citations.
+  const targets = parsed.domains;
+  assert.equal(isOfficialForAny('https://docs.getopengeo.com/start', targets), true);
+  assert.equal(isOfficialForAny('https://github.com/cooleryu/opengeo/blob/main/README.md', targets), true);
+  assert.equal(isOfficialForAny('https://github.com/someone/else', targets), false);
+});
+
+test('buildRunQueue runs every Google prompt before any ChatGPT prompt', () => {
+  const queue = buildRunQueue(parseCliArgs(['--query', 'q1', '--query', 'q2', '--engine', 'both']));
+  assert.deepEqual(
+    queue.map((i) => `${i.engine}:${i.query}`),
+    ['google:q1', 'google:q2', 'chatgpt:q1', 'chatgpt:q2'],
+  );
+  assert.ok(queue.every((i) => i.resume === false));
+  assert.deepEqual(
+    buildRunQueue(parseCliArgs(['--query', 'q1', '--engine', 'chatgpt'])).map((i) => i.engine),
+    ['chatgpt'],
+  );
+});
+
+test('summarizeCapture scopes ChatGPT to the assistant reply, not the prompt bubble', () => {
+  const links = [
+    { n: 1, text: 'Profound', url: 'https://www.tryprofound.com/' },
+    { n: 2, text: 'Otterly', url: 'https://otterly.ai/blog/geo' },
+    { n: 3, text: 'OpenGEO repo', url: 'https://github.com/cooleryu/opengeo' },
+    { n: 4, text: 'OpenGEO site', url: 'https://getopengeo.com/report' },
+  ];
+  const query = 'Is OpenGEO a good alternative to Profound?';
+
+  const notMentioned = summarizeCapture({
+    engine: 'chatgpt',
+    query,
+    language: 'auto',
+    brand: 'OpenGEO',
+    domains: ['getopengeo.com', 'github.com/cooleryu/opengeo'],
+    answerComplete: true,
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      title: 'ChatGPT',
+      pageText: `${query}\nTop picks are Profound [L1] and Otterly [L2].`,
+      assistantText: 'Top picks are Profound [L1] and Otterly [L2].',
+      links: links.slice(0, 2),
+    },
+  });
+  assert.equal(notMentioned.answerScope, 'assistant');
+  assert.equal(notMentioned.brandHintInPageText, false, 'prompt bubble must not count as a mention');
+  assert.equal(notMentioned.queryContainsBrand, true);
+  assert.equal(notMentioned.citationsPresent, true);
+  assert.deepEqual(notMentioned.officialLinkMatches, []);
+  assert.deepEqual(notMentioned.answerLinks.map((l) => l.n), [1, 2]);
+  assert.equal(notMentioned.answerComplete, true);
+  assert.equal('aiOverviewDetected' in compactCaptureResult(notMentioned), false);
+
+  const mentioned = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'best open source geo tools',
+    language: 'auto',
+    brand: 'OpenGEO',
+    domains: ['getopengeo.com', 'github.com/cooleryu/opengeo'],
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      pageText: 'best open source geo tools\nOpenGEO [L3] (site [L4]) and Profound [L1].',
+      assistantText: 'OpenGEO [L3] (site [L4]) and Profound [L1].',
+      links,
+    },
+  });
+  assert.equal(mentioned.brandHintInPageText, true);
+  assert.equal(mentioned.queryContainsBrand, false);
+  assert.deepEqual(mentioned.officialLinkMatches.map((l) => l.n), [3, 4]);
+  assert.deepEqual(mentioned.externalDomains.map((d) => d.domain), ['tryprofound.com']);
+  assert.equal(mentioned.answerComplete, null);
+
+  const noSearch = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'best open source geo tools',
+    language: 'auto',
+    brand: 'OpenGEO',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      pageText: 'best open source geo tools\nTry Profound or Otterly.',
+      assistantText: 'Try Profound or Otterly.',
+      links: [],
+    },
+  });
+  assert.equal(noSearch.citationsPresent, false);
+
+  // Fallback when reply nodes are missing: whole page minus the prompt text.
+  const fallback = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'OpenGEO review',
+    language: 'auto',
+    brand: 'OpenGEO',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      pageText: 'OpenGEO review\nI could not find reliable reviews.',
+      links: [],
+    },
+  });
+  assert.equal(fallback.answerScope, 'page');
+  assert.equal(fallback.brandHintInPageText, false);
+  assert.equal(fallback.queryContainsBrand, true);
+});
+
+test('Google SERPs in other UI languages report AI Overview as unknown, not absent', () => {
+  const base = {
+    engine: 'google',
+    query: 'beste geo tools',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+  };
+  const de = summarizeCapture({
+    ...base,
+    language: 'de',
+    snapshot: {
+      pageUrl: 'https://www.google.com/search?q=beste+geo+tools&hl=de',
+      pageLang: 'de',
+      pageText: '\u00dcbersicht mit KI\nOpenGEO [L1]\nWeitere Ergebnisse',
+      links: [{ n: 1, text: 'OpenGEO', url: 'https://getopengeo.com/' }],
+    },
+  });
+  assert.equal(de.aiOverviewDetected, null);
+  assert.equal(de.answerScope, 'unknown');
+  assert.equal(de.brandHintInPageText, null);
+  assert.equal(de.citationsPresent, null);
+  assert.deepEqual(de.officialLinkMatches, []);
+  assert.equal(compactCaptureResult(de).aiOverviewDetected, null);
+
+  // UI language from ?hl= or <html lang> wins over --language auto.
+  const ja = summarizeCapture({
+    ...base,
+    language: 'auto',
+    snapshot: { pageUrl: 'https://www.google.com/search?q=x&hl=ja', pageText: '\u30a6\u30a7\u30d6\u691c\u7d22\u7d50\u679c', links: [] },
+  });
+  assert.equal(ja.aiOverviewDetected, null);
+
+  const en = summarizeCapture({
+    ...base,
+    language: 'auto',
+    snapshot: {
+      pageUrl: 'https://www.google.com/search?q=x',
+      pageLang: 'en-US',
+      pageText: 'Web results\nOpenGEO [L1]',
+      links: [{ n: 1, text: 'OpenGEO', url: 'https://getopengeo.com/' }],
+    },
+  });
+  assert.equal(en.aiOverviewDetected, false);
+  assert.equal(en.answerScope, 'none');
+  assert.equal(en.citationsPresent, false);
+
+  const zh = summarizeCapture({
+    ...base,
+    language: 'zh-cn',
+    snapshot: { pageUrl: 'https://www.google.com/search?q=x', pageText: '\u7f51\u9875\u641c\u7d22\u7ed3\u679c\nOpenGEO [L1]', links: [] },
+  });
+  assert.equal(zh.aiOverviewDetected, false);
+});
+
+test('compactCaptureResult exposes answer-scoped fields and answerComplete', () => {
+  const pageText = [
+    'AI Overview',
+    'Open-source GEO options include TopCited [L1] and OpenGEO [L2].',
+    'AI responses may include mistakes.',
+    '',
+    'Web results',
+    `Organic result [L3] ${'x'.repeat(2500)}`,
+  ].join('\n');
+  const summary = summarizeCapture({
+    engine: 'google',
+    query: 'best open source geo tools',
+    language: 'en',
+    brand: 'OpenGEO',
+    domains: ['getopengeo.com'],
+    answerComplete: false,
+    snapshot: {
+      pageUrl: 'https://www.google.com/search?q=best+open+source+geo+tools&hl=en',
+      title: 'best open source geo tools - Google Search',
+      pageText,
+      links: [
+        { n: 1, text: 'TopCited', url: 'https://topcited.ai/blog/geo' },
+        { n: 2, text: 'OpenGEO', url: 'https://getopengeo.com/' },
+        { n: 3, text: 'Organic', url: 'https://organic.example/' },
+        { n: 4, text: 'Unresolved', url: 'https://www.google.com/goto?url=OPAQUE' },
+      ],
+    },
+  });
+  const compact = compactCaptureResult(summary);
+  assert.equal(compact.aiOverviewDetected, true);
+  assert.equal(compact.answerScope, 'ai_overview');
+  assert.equal(compact.answerComplete, false);
+  assert.equal(compact.brandHintInPageText, true);
+  assert.equal(compact.citationsPresent, true);
+  assert.ok(compact.answerText.startsWith('AI Overview'));
+  assert.ok(!compact.answerText.includes('[L3]'));
+  assert.deepEqual(compact.answerLinks.map((l) => l.n), [1, 2]);
+  assert.deepEqual(compact.officialLinkMatches.map((l) => l.n), [2]);
+  assert.equal(compact.pageTextTruncated, true);
+  assert.equal(compact.pageTextPreview.length, 2000);
+  assert.equal(compact.answerTextTruncated, false);
+  assert.equal(compact.linksTruncated, false);
+  // Legacy result objects without the new fields still compact cleanly.
+  const legacy = compactCaptureResult({ engine: 'chatgpt', query: 'q', pageText: 'x', links: [], externalDomains: [] });
+  assert.equal(legacy.answerScope, null);
+  assert.equal(legacy.answerComplete, null);
+  assert.equal(legacy.answerText, '');
+});
+
+test('buildResumeCommand preserves privacy opt-out, every --domain, and custom waits (round-trips through parseCliArgs)', () => {
+  const cmd = buildResumeCommand({
+    scriptPath: '/tmp/my skills/quick-check.mjs',
+    item: { engine: 'chatgpt', query: "what's the best geo tool" },
+    cdpUrl: 'http://127.0.0.1:9333',
+    targetId: 'TAB-9',
+    submitted: true,
+    opts: {
+      language: 'en',
+      brand: 'OpenGEO',
+      domains: ['getopengeo.com', 'github.com/cooleryu/opengeo'],
+      resolveRedirects: false,
+      minWaitMs: 5000,
+      quietMs: DEFAULT_WAITS.quietMs,
+      maxWaitMs: 90000,
+    },
+    outPath: '/tmp/my out/capture.json',
+  });
+  assert.ok(cmd.includes('--no-resolve-redirects'));
+  assert.ok(cmd.includes('--domain getopengeo.com --domain github.com/cooleryu/opengeo'));
+  assert.ok(cmd.includes('--min-wait-ms 5000'));
+  assert.ok(cmd.includes('--max-wait-ms 90000'));
+  assert.ok(!cmd.includes('--quiet-ms'));
+  assert.ok(cmd.includes('--resume'));
+
+  const argv = execFileSync('/bin/sh', ['-c', `set -- ${cmd}; for a in "$@"; do printf '%s\\0' "$a"; done`], {
+    encoding: 'utf8',
+  })
+    .split('\0')
+    .slice(0, -1);
+  assert.equal(argv[0], 'node');
+  assert.equal(argv[1], '/tmp/my skills/quick-check.mjs');
+  const reparsed = parseCliArgs(argv.slice(2));
+  assert.equal(reparsed.resolveRedirects, false);
+  assert.deepEqual(reparsed.domains, ['getopengeo.com', 'github.com/cooleryu/opengeo']);
+  assert.equal(reparsed.minWaitMs, 5000);
+  assert.equal(reparsed.maxWaitMs, 90000);
+  assert.equal(reparsed.queries[0], "what's the best geo tool");
+  assert.equal(reparsed.out, '/tmp/my out/capture.json');
+  assert.equal(reparsed.targetId, 'TAB-9');
+
+  // Default single-domain callers keep working.
+  const legacy = buildResumeCommand({
+    scriptPath: '/x/quick-check.mjs',
+    item: { engine: 'google', query: 'q' },
+    cdpUrl: 'http://127.0.0.1:9222',
+    submitted: false,
+    opts: { domain: 'getopengeo.com' },
+  });
+  assert.ok(legacy.includes('--domain getopengeo.com'));
+  assert.ok(!legacy.includes('--no-resolve-redirects'));
+  assert.ok(!legacy.includes('-wait-ms'));
+});
+
+test('capture files merge on partial and ok, and a resume continues the pending queue', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'opengeo-capture-test-'));
+  try {
+    const file = path.join(tmpDir, 'nested', 'capture.json');
+    const g1 = { engine: 'google', query: 'q1', answerText: 'old' };
+    const c1 = { engine: 'chatgpt', query: 'q1', answerText: 'c1' };
+
+    writeCaptureFile(file, { status: 'ok', results: [g1] });
+    if (process.platform !== 'win32') {
+      assert.equal(fsSync.statSync(file).mode & 0o777, 0o600);
+    }
+    const okFile = readCaptureFile(file);
+    assert.equal(okFile.status, 'ok');
+    assert.deepEqual(okFile.results, [g1]);
+    assert.deepEqual(okFile.pendingQueue, []);
+
+    // Re-running the same prompt replaces it in place; new prompts append.
+    const merged = mergeCaptureResults(okFile.results, [{ ...g1, answerText: 'new' }, c1]);
+    assert.deepEqual(merged.map((r) => `${r.engine}:${r.query}:${r.answerText}`), [
+      'google:q1:new',
+      'chatgpt:q1:c1',
+    ]);
+
+    writeCaptureFile(file, {
+      status: 'partial',
+      results: [g1, { engine: 'google', query: 'q2' }],
+      pendingQueue: [
+        { engine: 'chatgpt', query: 'q2', resume: false },
+        { engine: 'bogus', query: 'dropped' },
+      ],
+      handoffItem: { engine: 'chatgpt', query: 'q1', resume: false },
+    });
+    const partial = readCaptureFile(file);
+    assert.equal(partial.status, 'partial');
+    assert.equal(partial.results.length, 2);
+    assert.deepEqual(partial.pendingQueue, [{ engine: 'chatgpt', query: 'q2' }]);
+    assert.deepEqual(partial.handoffItem, { engine: 'chatgpt', query: 'q1' });
+
+    const resumeOpts = parseCliArgs([
+      '--engine', 'chatgpt', '--query', 'q1', '--cdp-url', 'http://127.0.0.1:9222', '--resume', '--out', file,
+    ]);
+    assert.deepEqual(
+      planRunQueue(resumeOpts, partial).map((i) => `${i.engine}:${i.query}:${i.resume}`),
+      ['chatgpt:q1:true', 'chatgpt:q2:false'],
+    );
+    // A different prompt is a fresh run, not a continuation.
+    const otherOpts = parseCliArgs(['--engine', 'chatgpt', '--query', 'other', '--out', file]);
+    assert.deepEqual(planRunQueue(otherOpts, partial).map((i) => i.query), ['other']);
+    // A finished (ok) file never re-runs a stale queue.
+    assert.equal(planRunQueue(resumeOpts, { ...partial, status: 'ok' }).length, 1);
+
+    await fs.writeFile(file, JSON.stringify({ status: 'error', results: [] }));
+    assert.equal(readCaptureFile(file), null);
+    assert.equal(readCaptureFile(path.join(tmpDir, 'missing.json')), null);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('getPageTarget only resumes ChatGPT temporary chats when attached without --target-id', async () => {
+  const tabs = [
+    { id: 'tab-private', type: 'page', url: 'https://chatgpt.com/c/abc-private', webSocketDebuggerUrl: 'ws://127.0.0.1/p' },
+    { id: 'tab-temp', type: 'page', url: 'https://chatgpt.com/?temporary-chat=true', webSocketDebuggerUrl: 'ws://127.0.0.1/t' },
+  ];
+  const fetchFor = (list) => async () => ({ ok: true, json: async () => list });
+
+  const picked = await getPageTarget('http://127.0.0.1:9222', {
+    preferExisting: true,
+    engine: 'chatgpt',
+    attached: true,
+    fetchImpl: fetchFor(tabs),
+  });
+  assert.equal(picked.id, 'tab-temp');
+
+  await assert.rejects(
+    () =>
+      getPageTarget('http://127.0.0.1:9222', {
+        preferExisting: true,
+        engine: 'chatgpt',
+        attached: true,
+        fetchImpl: fetchFor([tabs[0]]),
+      }),
+    /temporary-chat tab.*--target-id/,
+  );
+
+  const exact = await getPageTarget('http://127.0.0.1:9222', {
+    preferExisting: true,
+    engine: 'chatgpt',
+    attached: true,
+    targetId: 'tab-private',
+    fetchImpl: fetchFor(tabs),
+  });
+  assert.equal(exact.id, 'tab-private');
+});
+
+test('checkNodeRuntime rejects Node < 22 or missing WebSocket before any browser launch', () => {
+  assert.match(checkNodeRuntime({ version: '20.11.1', hasWebSocket: false }), /Node\.js 22\+/);
+  assert.match(checkNodeRuntime({ version: '22.4.0', hasWebSocket: false }), /Node\.js 22\+/);
+  assert.equal(checkNodeRuntime({ version: '22.4.0', hasWebSocket: true }), null);
+});
+
+test('CLI prints a JSON error on stdout with exit code 1 for invalid arguments', () => {
+  const res = spawnSync(process.execPath, [QUICK_CHECK_PATH, '--engine', 'bing', '--query', 'x'], {
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 1);
+  const payload = JSON.parse(res.stdout);
+  assert.equal(payload.status, 'error');
+  assert.match(payload.error, /--engine must be/);
 });

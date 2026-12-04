@@ -1,23 +1,28 @@
 #!/usr/bin/env node
 /**
- * OpenGEO AI Search Visibility Quick Check — zero-dependency local browser capture.
+ * OpenGEO AI Search Visibility Quick Check: zero-dependency local browser capture.
  *
- * Uses Node.js 22+ built-ins (fetch + WebSocket) and Chrome DevTools Protocol (CDP)
- * to run 1–3 buyer prompts in your own visible Chrome/Edge browser session and
- * capture the main page text with [L1]..[Ln] link markers for your coding agent
- * to audit brand mentions vs. official site citations.
+ * Uses Node.js 22+ built-ins (fetch + WebSocket) and the Chrome DevTools Protocol (CDP)
+ * to run 1-3 buyer prompts in a visible Chrome / Edge / Chromium / Brave window and
+ * capture the AI answer text with [L1]..[Ln] link markers for your coding agent to
+ * audit brand mentions vs. official site citations.
  *
  * Guardrails:
  * - Hard cap of 3 prompts per run (low-frequency self-audit only).
- * - Visible browser with an isolated profile (~/.opengeo-check/profile); never
- *   reads your default Chrome profile or cookies.
- * - Never bypasses login screens, CAPTCHAs, or anti-bot challenges; pauses and
- *   hands control to the human.
+ * - By default launches a visible browser with an isolated profile
+ *   (~/.opengeo-check/profile) and never opens your everyday Chrome profile.
+ *   --cdp-url instead attaches to whatever browser you point it at: the script then
+ *   drives and reads the tab it opens there (or, with --resume, the paused tab).
+ * - Never bypasses login screens, CAPTCHAs, or anti-bot challenges; it stops and
+ *   hands control to the human. Pacing delays keep the request rate low and let
+ *   pages load; they do not disguise automation.
  * - Strips URL credentials and secret query parameters from captured links and
  *   reads only main content (never chat sidebars).
- * - Resolves opaque HTTPS Google /goto citation links via non-following GET
- *   (redirect: 'manual') requests strictly to read the Location header and
- *   identify the real cited domain (pass --no-resolve-redirects to disable).
+ * - Resolves opaque HTTPS Google /goto citation links with one non-following GET
+ *   (redirect: 'manual', honest User-Agent) strictly to read the Location header
+ *   and identify the real cited domain (pass --no-resolve-redirects to disable).
+ * - Saves progress to the capture file after every answer, and again on errors or
+ *   SIGINT / SIGTERM, so finished captures survive timeouts.
  */
 
 import { spawn } from 'node:child_process';
@@ -30,6 +35,16 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 export const MAX_PROMPTS = 3;
+export const DEFAULT_WAITS = Object.freeze({ minWaitMs: 8000, quietMs: 6000, maxWaitMs: 75000 });
+export const REDIRECT_LOOKUP_USER_AGENT =
+  'OpenGEO-QuickCheck/0.2 (+https://github.com/cooleryu/opengeo)';
+
+const ANSWER_PREVIEW_CHARS = 4000;
+const ANSWER_LINKS_LIMIT = 30;
+const PAGE_PREVIEW_CHARS = 2000;
+const PAGE_LINKS_LIMIT = 20;
+// Google UI languages whose AI Overview heading splitGoogleAiOverview() recognizes.
+const AI_OVERVIEW_HEADING_LANGS = new Set(['en', 'zh']);
 
 const SECRET_QUERY_KEY =
   /^(?:auth|authorization|cookie|set-cookie|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|session|session[_-]?id|sid|sig|signature)$/i;
@@ -90,6 +105,15 @@ function isChatGptHost(hostname) {
   );
 }
 
+export function isTemporaryChatUrl(urlString) {
+  try {
+    const u = new URL(urlString);
+    return isChatGptHost(u.hostname) && u.searchParams.get('temporary-chat') === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export const ENGINES = {
   chatgpt: {
     label: 'ChatGPT',
@@ -129,6 +153,7 @@ export const ENGINES = {
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Pacing only: short pauses let pages load and keep the request rate low.
 const jitter = (minMs, maxMs) =>
   sleep(minMs + Math.floor(Math.random() * Math.max(1, maxMs - minMs + 1)));
 
@@ -136,6 +161,17 @@ export function shellQuote(arg) {
   const s = String(arg);
   if (/^[A-Za-z0-9_./:@=+-]+$/.test(s)) return s;
   return `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+export function checkNodeRuntime({
+  version = process.versions.node,
+  hasWebSocket = typeof WebSocket === 'function',
+} = {}) {
+  const major = Number(String(version || '').split('.')[0]);
+  if (!Number.isFinite(major) || major < 22 || !hasWebSocket) {
+    return `Node.js 22+ is required for built-in WebSocket support (found ${version || 'unknown'}). Install a current Node.js LTS and run again.`;
+  }
+  return null;
 }
 
 export function usageText() {
@@ -147,41 +183,46 @@ export function usageText() {
     '',
     'Options:',
     '  --query <text>        Buyer prompt to check (repeat up to 3 times; required unless --resume)',
-    '  --engine <name>       chatgpt | google | both (default: both)',
+    '  --engine <name>       chatgpt | google | both (default: both; both runs every Google prompt first)',
     '  --language <lang>     Optional Google UI language (auto, en, zh, ja, de, etc.; default: auto)',
-    '  --brand <name>        Optional brand name for naive text hint',
-    '  --domain <host/path>  Optional official domain or repo path (e.g. getopengeo.com or github.com/owner/repo)',
+    '  --brand <name>        Optional brand name for a naive answer-text mention hint',
+    '  --domain <host/path>  Official domain or repo path; repeatable (e.g. example.com and github.com/owner/repo)',
     '  --cdp-url <url>       Attach to an open Chrome/Edge CDP endpoint (e.g. http://127.0.0.1:9222)',
     '  --target-id <id>      Attach to a specific CDP tab ID from a paused handoff',
     '  --resume              Read the paused tab on --cdp-url without re-navigating or re-typing',
     '  --profile-dir <dir>   Isolated browser profile directory (default: ~/.opengeo-check/profile)',
-    '  --out <path>          Write full JSON capture to this file path',
-    '  --min-wait-ms <ms>    Minimum settle wait after submitting a prompt (default: 8000)',
-    '  --quiet-ms <ms>       Required stable period before reading page (default: 6000)',
-    '  --max-wait-ms <ms>    Maximum wait for an answer to finish (default: 120000)',
+    '  --out <path>          Capture JSON file (default: new private temp dir); existing captures are merged',
+    `  --min-wait-ms <ms>    Minimum settle wait after submitting a prompt (default: ${DEFAULT_WAITS.minWaitMs})`,
+    `  --quiet-ms <ms>       Required stable period before reading page (default: ${DEFAULT_WAITS.quietMs})`,
+    `  --max-wait-ms <ms>    Maximum wait for an answer to finish (default: ${DEFAULT_WAITS.maxWaitMs})`,
     '  --keep-open             Keep the launched browser window open after finishing',
     '  --no-resolve-redirects  Skip reading Location headers on Google /goto citation links',
+    '  --interactive           On sign-in / verification, wait for Enter in this terminal instead of exiting',
     '  --help                  Show this help message',
+    '',
+    'Environment: OPENGEO_CHROME_BIN=<path> picks a specific Chrome/Edge/Chromium/Brave binary.',
+    'Exit codes: 0 ok, 1 error, 2 needs human handoff (run resumeCommand), 130/143 interrupted.',
   ].join('\n');
 }
 
 export function parseCliArgs(argv) {
   const queries = [];
+  const domains = [];
   const opts = {
     engine: 'both',
     language: 'auto',
     brand: '',
-    domain: '',
     cdpUrl: '',
     targetId: '',
     resume: false,
     profileDir: path.join(os.homedir(), '.opengeo-check', 'profile'),
     out: '',
-    minWaitMs: 8000,
-    quietMs: 6000,
-    maxWaitMs: 120000,
+    minWaitMs: DEFAULT_WAITS.minWaitMs,
+    quietMs: DEFAULT_WAITS.quietMs,
+    maxWaitMs: DEFAULT_WAITS.maxWaitMs,
     keepOpen: false,
     resolveRedirects: true,
+    interactive: false,
     help: false,
   };
 
@@ -201,6 +242,10 @@ export function parseCliArgs(argv) {
     }
     if (token === '--no-resolve-redirects') {
       opts.resolveRedirects = false;
+      continue;
+    }
+    if (token === '--interactive') {
+      opts.interactive = true;
       continue;
     }
     if (!token.startsWith('--')) {
@@ -228,9 +273,11 @@ export function parseCliArgs(argv) {
       case 'brand':
         opts.brand = val.trim();
         break;
-      case 'domain':
-        opts.domain = val.trim();
+      case 'domain': {
+        const trimmed = val.trim();
+        if (trimmed && !domains.includes(trimmed)) domains.push(trimmed);
         break;
+      }
       case 'cdp-url':
         opts.cdpUrl = val.trim().replace(/\/+$/, '');
         break;
@@ -263,7 +310,9 @@ export function parseCliArgs(argv) {
     }
   }
 
-  if (opts.help) return { ...opts, queries };
+  // `domain` keeps the first target for single-domain callers.
+  const finalize = () => ({ ...opts, queries, domains, domain: domains[0] || '' });
+  if (opts.help) return finalize();
 
   if (!['chatgpt', 'google', 'both'].includes(opts.engine)) {
     throw new Error('--engine must be chatgpt, google, or both');
@@ -287,7 +336,7 @@ export function parseCliArgs(argv) {
     }
     if (queries.length > MAX_PROMPTS) {
       throw new Error(
-        `Quick check is limited to ${MAX_PROMPTS} prompts per run (received ${queries.length}). For larger prompt sets, use the full OpenGEO workbench.`,
+        `Quick check is limited to ${MAX_PROMPTS} prompts per run (received ${queries.length}). For larger prompt sets, use the full OpenGEO workbench: https://github.com/cooleryu/opengeo`,
       );
     }
   }
@@ -305,7 +354,7 @@ export function parseCliArgs(argv) {
     throw new Error('--min-wait-ms cannot exceed --max-wait-ms');
   }
 
-  return { ...opts, queries };
+  return finalize();
 }
 
 function normalizeHost(host) {
@@ -367,6 +416,15 @@ export function isOfficialUrl(candidateUrl, officialTarget) {
   }
 
   return candHost === targetHost || candHost.endsWith(`.${targetHost}`);
+}
+
+export function normalizeOfficialTargets(domainOrDomains) {
+  const list = Array.isArray(domainOrDomains) ? domainOrDomains : [domainOrDomains];
+  return [...new Set(list.map((d) => String(d || '').trim()).filter(Boolean))];
+}
+
+export function isOfficialForAny(candidateUrl, targets) {
+  return normalizeOfficialTargets(targets).some((t) => isOfficialUrl(candidateUrl, t));
 }
 
 export function extractRegistrableDomain(urlString) {
@@ -439,7 +497,7 @@ export async function resolveCapturedLinks(links, { fetchImpl = fetch, maxResolv
           const res = await fetchImpl(gotoUrl, {
             method: 'GET',
             redirect: 'manual',
-            headers: { 'User-Agent': 'Mozilla/5.0' },
+            headers: { 'User-Agent': REDIRECT_LOOKUP_USER_AGENT },
             signal: AbortSignal.timeout(4000),
           });
           const loc = res.headers?.get?.('location');
@@ -468,7 +526,10 @@ export async function resolveCapturedLinks(links, { fetchImpl = fetch, maxResolv
 export function cleanCapturedText(raw) {
   return String(raw || '')
     .replace(/\u00a0/g, ' ')
-    .replace(/[\u200b\u200c\u200d\ufeff]/g, '')
+    // Zero-width, directional marks, and bidi embedding / override / isolate controls.
+    .replace(/[\u200b-\u200f\ufeff\u202a-\u202e\u2066-\u2069]/g, '')
+    // Unicode Tag characters can smuggle invisible instructions into agent context.
+    .replace(/[\u{E0000}-\u{E007F}]/gu, '')
     .replace(/\n?\[Highlight (?:start|end)\]\n?/gi, ' ')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
@@ -514,6 +575,20 @@ export function splitGoogleAiOverview(pageText) {
     };
   }
   return { hasAiOverview: true, aiOverviewText: afterHeader.trim(), organicText: '' };
+}
+
+/** Best-effort Google UI language: <html lang>, then ?hl=, then the --language option. */
+export function resolveGoogleUiLanguage({ pageLang = '', pageUrl = '', language = '' } = {}) {
+  const fromPage = String(pageLang || '').trim().toLowerCase();
+  if (fromPage) return fromPage;
+  try {
+    const hl = new URL(pageUrl).searchParams.get('hl');
+    if (hl && hl.trim()) return hl.trim().toLowerCase();
+  } catch {
+    // ignore
+  }
+  const fromOption = String(language || '').trim().toLowerCase();
+  return fromOption && fromOption !== 'auto' ? fromOption : '';
 }
 
 export function detectRobotCheck({ pageUrl = '', title = '', pageText = '', phase = 'pre' }) {
@@ -593,19 +668,53 @@ export function findBrowserBinary({
   return null;
 }
 
+function linksReferencedIn(text, links) {
+  const nums = new Set();
+  for (const m of String(text || '').matchAll(/\[L(\d+)\]/g)) {
+    nums.add(Number(m[1]));
+  }
+  return links.filter((l) => nums.has(l.n));
+}
+
+function isCitationCandidate(url) {
+  // Unresolved Google /goto links are still citations; we just could not read their target.
+  if (isOpaqueGoogleGoto(url)) return true;
+  const host = extractRegistrableDomain(url);
+  return Boolean(host) && !INTERNAL_IGNORE_HOSTS.has(host) && !isGenuineGoogleSearchHost(host);
+}
+
+function removeFirstOccurrence(text, needle) {
+  if (!needle) return text;
+  const idx = text.indexOf(needle);
+  return idx < 0 ? text : `${text.slice(0, idx)}${text.slice(idx + needle.length)}`;
+}
+
+/**
+ * answerScope:
+ * - 'assistant'   ChatGPT reply nodes after the latest user message (prompt bubble excluded)
+ * - 'page'        ChatGPT fallback: whole main region minus the first copy of the prompt
+ * - 'ai_overview' Google AI Overview block only (organic results excluded)
+ * - 'none'        Google SERP in EN/ZH with no AI Overview
+ * - 'unknown'     Google page where an AI Overview cannot be checked (other UI language, non-SERP)
+ */
 export function summarizeCapture({
   engine,
   query,
   language,
   brand = '',
   domain = '',
+  domains,
   snapshot,
+  answerComplete = null,
 }) {
   const allLinks = Array.isArray(snapshot?.links) ? snapshot.links : [];
   const pageText = String(snapshot?.pageText || '');
   const pageUrl = sanitizeUrl(snapshot?.pageUrl || '') || '';
+  const officialTargets = normalizeOfficialTargets([...(domains || []), domain]);
+  const queryText = String(query || '');
 
   let aiOverviewDetected = null;
+  let answerScope = 'page';
   let evalText = pageText;
   let evalLinks = allLinks;
 
@@ -620,28 +729,47 @@ export function summarizeCapture({
     const split = splitGoogleAiOverview(pageText);
     if (split.hasAiOverview) {
       aiOverviewDetected = true;
+      answerScope = 'ai_overview';
       evalText = split.aiOverviewText;
-      const aiLinkNums = new Set();
-      for (const m of evalText.matchAll(/\[L(\d+)\]/g)) {
-        aiLinkNums.add(Number(m[1]));
+      evalLinks = linksReferencedIn(evalText, allLinks);
+    } else {
+      const uiLang = resolveGoogleUiLanguage({ pageLang: snapshot?.pageLang, pageUrl, language })
+        .split(/[-_]/)[0];
+      if (isGoogleSerp && AI_OVERVIEW_HEADING_LANGS.has(uiLang)) {
+        aiOverviewDetected = false;
+        answerScope = 'none';
+      } else {
+        // We only recognize EN / ZH headings, so absence elsewhere is unknown, not zero.
+        aiOverviewDetected = null;
+        answerScope = 'unknown';
       }
-      evalLinks = allLinks.filter((l) => aiLinkNums.has(l.n));
-    } else if (isGoogleSerp) {
-      aiOverviewDetected = false;
       evalText = '';
       evalLinks = [];
     }
+  } else {
+    const assistantText = String(snapshot?.assistantText || '');
+    if (assistantText.trim()) {
+      answerScope = 'assistant';
+      evalText = assistantText;
+      evalLinks = linksReferencedIn(assistantText, allLinks);
+    } else {
+      answerScope = 'page';
+      evalText = removeFirstOccurrence(pageText, queryText);
+      evalLinks = allLinks;
+    }
   }
 
-  const officialLinks = domain
-    ? evalLinks.filter((l) => isOfficialUrl(l.url, domain))
+  const hasAnswer = answerScope !== 'none' && answerScope !== 'unknown';
+  const answerLinks = evalLinks.filter((l) => isCitationCandidate(l.url));
+  const officialLinks = officialTargets.length
+    ? evalLinks.filter((l) => isOfficialForAny(l.url, officialTargets))
     : [];
 
   const externalMap = new Map();
   for (const link of evalLinks) {
     const host = extractRegistrableDomain(link.url);
     if (!host || INTERNAL_IGNORE_HOSTS.has(host) || isGenuineGoogleSearchHost(host)) continue;
-    if (domain && isOfficialUrl(link.url, domain)) continue;
+    if (officialTargets.length && isOfficialForAny(link.url, officialTargets)) continue;
     if (!externalMap.has(host)) {
       externalMap.set(host, { domain: host, count: 0, sampleUrls: [] });
     }
@@ -656,10 +784,13 @@ export function summarizeCapture({
     .sort((a, b) => b.count - a.count)
     .slice(0, 15);
 
+  const brandLower = String(brand || '').toLowerCase();
   const brandHint =
-    brand && evalText
-      ? evalText.toLowerCase().includes(brand.toLowerCase())
-      : null;
+    brandLower && hasAnswer && evalText ? evalText.toLowerCase().includes(brandLower) : null;
+
+  let citationsPresent = null;
+  if (hasAnswer) citationsPresent = answerLinks.length > 0;
+  else if (answerScope === 'none') citationsPresent = false;
 
   return {
     engine,
@@ -669,14 +800,54 @@ export function summarizeCapture({
     pageUrl,
     title: snapshot?.title || '',
     aiOverviewDetected,
+    answerScope,
+    answerComplete: typeof answerComplete === 'boolean' ? answerComplete : null,
+    answerText: hasAnswer ? evalText : '',
+    answerLinks: answerLinks.map((l) => ({ n: l.n, text: l.text, url: l.url })),
     pageTextLength: pageText.length,
     totalVisibleLinks: allLinks.length,
-    officialDomainChecked: domain || null,
+    officialDomainChecked: officialTargets.length ? officialTargets.join(', ') : null,
     officialLinkMatches: officialLinks.map((l) => ({ n: l.n, text: l.text, url: l.url })),
     brandHintInPageText: brandHint,
+    queryContainsBrand: Boolean(brandLower) && queryText.toLowerCase().includes(brandLower),
+    citationsPresent,
     externalDomains,
     pageText,
     links: allLinks,
+  };
+}
+
+/** Concise per-capture view for stdout; the full text and links stay in the capture file. */
+export function compactCaptureResult(r) {
+  const answerText = String(r?.answerText || '');
+  const answerLinks = Array.isArray(r?.answerLinks) ? r.answerLinks : [];
+  const pageText = String(r?.pageText || '');
+  const links = Array.isArray(r?.links) ? r.links : [];
+  return {
+    engine: r.engine,
+    query: r.query,
+    capturedAt: r.capturedAt,
+    pageUrl: r.pageUrl,
+    title: r.title,
+    ...(r.engine === 'google' ? { aiOverviewDetected: r.aiOverviewDetected ?? null } : {}),
+    answerScope: r.answerScope ?? null,
+    answerComplete: r.answerComplete ?? null,
+    brandHintInPageText: r.brandHintInPageText ?? null,
+    queryContainsBrand: Boolean(r.queryContainsBrand),
+    citationsPresent: r.citationsPresent ?? null,
+    officialDomainChecked: r.officialDomainChecked ?? null,
+    officialLinkMatches: r.officialLinkMatches || [],
+    externalDomains: (r.externalDomains || []).slice(0, 10),
+    answerText: answerText.slice(0, ANSWER_PREVIEW_CHARS),
+    answerTextTruncated: answerText.length > ANSWER_PREVIEW_CHARS,
+    answerLinks: answerLinks.slice(0, ANSWER_LINKS_LIMIT),
+    answerLinksTruncated: answerLinks.length > ANSWER_LINKS_LIMIT,
+    pageTextLength: r.pageTextLength ?? pageText.length,
+    pageTextTruncated: pageText.length > PAGE_PREVIEW_CHARS,
+    pageTextPreview: pageText.slice(0, PAGE_PREVIEW_CHARS),
+    totalVisibleLinks: r.totalVisibleLinks ?? links.length,
+    links: links.slice(0, PAGE_LINKS_LIMIT),
+    linksTruncated: links.length > PAGE_LINKS_LIMIT,
   };
 }
 
@@ -715,8 +886,23 @@ const CAPTURE_PAGE_EXPR = `(() => {
     marks.push(mark);
   }
   let pageText = '';
+  let assistantText = '';
+  let assistantNodeCount = 0;
   try {
     pageText = root.innerText || root.textContent || '';
+    // ChatGPT: keep only reply nodes after the latest user message, so the prompt bubble
+    // never counts as a brand mention.
+    const roleNodes = [...document.querySelectorAll('[data-message-author-role]')]
+      .filter((el) => !(el.parentElement && el.parentElement.closest('[data-message-author-role]')));
+    let lastUser = -1;
+    roleNodes.forEach((el, i) => {
+      if (el.getAttribute('data-message-author-role') === 'user') lastUser = i;
+    });
+    const answerNodes = roleNodes
+      .slice(lastUser + 1)
+      .filter((el) => el.getAttribute('data-message-author-role') === 'assistant');
+    assistantNodeCount = answerNodes.length;
+    assistantText = answerNodes.map((el) => el.innerText || el.textContent || '').join('\\n\\n');
   } finally {
     for (const mark of marks) mark.remove();
   }
@@ -725,8 +911,11 @@ const CAPTURE_PAGE_EXPR = `(() => {
   );
   return {
     pageUrl: cleanUrl(document.location.href),
+    pageLang: (document.documentElement.getAttribute('lang') || '').slice(0, 20),
     title: (document.title || '').slice(0, 300),
     pageText: pageText.slice(0, 200000),
+    assistantText: assistantText.slice(0, 200000),
+    assistantNodeCount,
     links,
     signInVisible,
   };
@@ -935,7 +1124,7 @@ async function waitForCdpEndpoint(cdpUrl, timeoutMs = 15000, child = null) {
     }
     if (childExited) {
       throw new Error(
-        `Browser exited immediately (code ${exitCode ?? 'unknown'}) before exposing CDP. Another browser window may already be using this profile directory.`,
+        `Browser exited immediately (code ${exitCode ?? 'unknown'}) before exposing CDP. Common causes: another browser window already uses this profile directory; no graphical display (headless Linux, SSH, WSL, containers); or a snap-packaged Chromium that cannot write hidden home folders (set OPENGEO_CHROME_BIN to a non-snap browser or pass --profile-dir).`,
       );
     }
     await sleep(300);
@@ -989,6 +1178,16 @@ export async function getPageTarget(
 
   if (preferExisting) {
     const engineCfg = ENGINES[engine];
+    if (engine === 'chatgpt' && attached && !targetId) {
+      // Never read one of the user's own ChatGPT conversations: only temporary chats qualify.
+      const temporary = pages.find(
+        (p) => engineCfg.matchesUrl(p.url || '') && isTemporaryChatUrl(p.url || ''),
+      );
+      if (temporary) return temporary;
+      throw new Error(
+        `No open ChatGPT temporary-chat tab found at ${cdpUrl}. Pass --target-id from the handoff JSON so the script reads the paused tab, not one of your own conversations.`,
+      );
+    }
     const matched = engineCfg ? pages.find((p) => engineCfg.matchesUrl(p.url || '')) : null;
     if (matched) return matched;
     throw new Error(
@@ -1023,7 +1222,7 @@ export async function getPageTarget(
   return await created.json();
 }
 
-async function openBrowserSession(opts) {
+async function openBrowserSession(opts, { onSpawn } = {}) {
   if (opts.cdpUrl) {
     await waitForCdpEndpoint(opts.cdpUrl, 8000);
     return { cdpUrl: opts.cdpUrl, child: null, owned: false, attached: true, portFile: '' };
@@ -1059,6 +1258,7 @@ async function openBrowserSession(opts) {
     },
   );
   child.unref();
+  onSpawn?.(child);
   try {
     await waitForCdpEndpoint(cdpUrl, 15000, child);
   } catch (err) {
@@ -1092,6 +1292,11 @@ async function waitForQuietPage(client, { minWaitMs, quietMs, maxWaitMs }) {
 function waitForEnter(promptMsg) {
   return new Promise((resolve) => {
     const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    // readline swallows Ctrl+C by default; forward it so the SIGINT handler can save progress.
+    rl.on('SIGINT', () => {
+      rl.close();
+      process.emit('SIGINT', 'SIGINT');
+    });
     rl.question(`\n${promptMsg}\nPress Enter here when ready: `, () => {
       rl.close();
       resolve();
@@ -1099,10 +1304,10 @@ function waitForEnter(promptMsg) {
   });
 }
 
-async function runSingleCapture(client, item, opts) {
+async function runSingleCapture(client, item, opts, { resume = false } = {}) {
   const engineCfg = ENGINES[item.engine];
 
-  if (!opts.resume) {
+  if (!resume) {
     await client.navigate(engineCfg.startUrl(opts.language, item.query));
     await jitter(2200, 3200);
 
@@ -1142,8 +1347,8 @@ async function runSingleCapture(client, item, opts) {
     await client.pressEnter();
   }
 
-  await waitForQuietPage(client, {
-    minWaitMs: opts.resume ? 2000 : opts.minWaitMs,
+  const answerComplete = await waitForQuietPage(client, {
+    minWaitMs: resume ? Math.min(2000, opts.maxWaitMs) : opts.minWaitMs,
     quietMs: opts.quietMs,
     maxWaitMs: opts.maxWaitMs,
   });
@@ -1168,8 +1373,10 @@ async function runSingleCapture(client, item, opts) {
     : await resolveCapturedLinks(snapshot.links, { maxResolve: 0 });
   const cleanedSnapshot = {
     ...snapshot,
+    title: cleanCapturedText(snapshot.title),
     pageText: cleanCapturedText(snapshot.pageText),
-    links: resolvedLinks,
+    assistantText: cleanCapturedText(snapshot.assistantText),
+    links: resolvedLinks.map((l) => ({ ...l, text: cleanCapturedText(l.text) })),
   };
 
   return {
@@ -1179,12 +1386,25 @@ async function runSingleCapture(client, item, opts) {
       language: opts.language,
       brand: opts.brand,
       domain: opts.domain,
+      domains: opts.domains,
       snapshot: cleanedSnapshot,
+      answerComplete,
     }),
   };
 }
 
-export function buildResumeCommand({ scriptPath, item, cdpUrl, targetId, submitted, opts, outPath }) {
+export function buildResumeCommand({ scriptPath, item, cdpUrl, targetId, submitted, opts = {}, outPath }) {
+  const waitFlags = [];
+  for (const [flag, key] of [
+    ['--min-wait-ms', 'minWaitMs'],
+    ['--quiet-ms', 'quietMs'],
+    ['--max-wait-ms', 'maxWaitMs'],
+  ]) {
+    const value = opts[key];
+    if (Number.isFinite(value) && value !== DEFAULT_WAITS[key]) {
+      waitFlags.push(flag, shellQuote(String(value)));
+    }
+  }
   const parts = [
     'node',
     shellQuote(scriptPath),
@@ -1198,32 +1418,128 @@ export function buildResumeCommand({ scriptPath, item, cdpUrl, targetId, submitt
     ...(submitted ? ['--resume'] : []),
     ...(opts.language && opts.language !== 'auto' ? ['--language', shellQuote(opts.language)] : []),
     ...(opts.brand ? ['--brand', shellQuote(opts.brand)] : []),
-    ...(opts.domain ? ['--domain', shellQuote(opts.domain)] : []),
+    ...normalizeOfficialTargets([...(opts.domains || []), opts.domain]).flatMap((d) => [
+      '--domain',
+      shellQuote(d),
+    ]),
+    ...waitFlags,
+    ...(opts.resolveRedirects === false ? ['--no-resolve-redirects'] : []),
     ...(outPath ? ['--out', shellQuote(outPath)] : []),
   ];
   return parts.join(' ');
 }
 
-async function readExistingPartialResults(outPath) {
-  if (!outPath) return [];
-  try {
-    const raw = JSON.parse(await fs.readFile(outPath, 'utf8'));
-    if (raw?.status === 'partial' && Array.isArray(raw.results)) {
-      return raw.results;
-    }
-  } catch {
-    // ignore missing or non-partial file
-  }
-  return [];
+function isQueueItem(item) {
+  return (
+    Boolean(item) &&
+    typeof item === 'object' &&
+    Object.hasOwn(ENGINES, item.engine) &&
+    typeof item.query === 'string' &&
+    item.query.trim().length > 0
+  );
 }
 
-async function writeCaptureFile(outPath, results, status = 'ok') {
-  await fs.mkdir(path.dirname(outPath), { recursive: true });
-  await fs.writeFile(
-    outPath,
-    JSON.stringify({ status, capturedAt: new Date().toISOString(), results }, null, 2),
-    { mode: 0o600 },
-  );
+const toQueueItem = ({ engine, query }) => ({ engine, query });
+
+/** Google first: every Google prompt runs before any ChatGPT prompt (no login needed). */
+export function buildRunQueue(opts) {
+  if (opts.resume) {
+    return [{ engine: opts.engine, query: opts.queries?.[0] || '(resumed tab)', resume: true }];
+  }
+  const engines = opts.engine === 'both' ? ['google', 'chatgpt'] : [opts.engine];
+  const queue = [];
+  for (const engine of engines) {
+    for (const query of opts.queries) {
+      queue.push({ engine, query, resume: false });
+    }
+  }
+  return queue;
+}
+
+/**
+ * When the CLI re-runs exactly the item a handoff paused on, with the same --out file,
+ * append that file's pendingQueue so the resume finishes the whole original check.
+ */
+export function planRunQueue(opts, existing = null) {
+  const queue = buildRunQueue(opts);
+  const handoffItem = existing?.handoffItem;
+  const pending = Array.isArray(existing?.pendingQueue)
+    ? existing.pendingQueue.filter(isQueueItem).slice(0, MAX_PROMPTS * 2)
+    : [];
+  if (
+    existing?.status === 'partial' &&
+    isQueueItem(handoffItem) &&
+    pending.length > 0 &&
+    queue.length === 1 &&
+    queue[0].engine === handoffItem.engine &&
+    queue[0].query === handoffItem.query
+  ) {
+    return [...queue, ...pending.map((item) => ({ ...toQueueItem(item), resume: false }))];
+  }
+  return queue;
+}
+
+/** Reads a previous capture file (partial or ok). Returns null if missing or not a capture file. */
+export function readCaptureFile(filePath) {
+  if (!filePath) return null;
+  let raw;
+  try {
+    raw = JSON.parse(fsSync.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object' || !['partial', 'ok'].includes(raw.status) || !Array.isArray(raw.results)) {
+    return null;
+  }
+  return {
+    status: raw.status,
+    results: raw.results.filter(
+      (r) => r && typeof r === 'object' && typeof r.engine === 'string' && typeof r.query === 'string',
+    ),
+    pendingQueue: Array.isArray(raw.pendingQueue) ? raw.pendingQueue.filter(isQueueItem).map(toQueueItem) : [],
+    handoffItem: isQueueItem(raw.handoffItem) ? toQueueItem(raw.handoffItem) : null,
+  };
+}
+
+/** Newer captures replace older ones for the same engine + prompt; order is preserved. */
+export function mergeCaptureResults(existing, incoming) {
+  const merged = Array.isArray(existing) ? [...existing] : [];
+  for (const capture of Array.isArray(incoming) ? incoming : []) {
+    const idx = merged.findIndex((r) => r.engine === capture.engine && r.query === capture.query);
+    if (idx >= 0) merged[idx] = capture;
+    else merged.push(capture);
+  }
+  return merged;
+}
+
+/** Atomic, owner-only write so a killed process never leaves a half-written file. */
+export function writeCaptureFile(outPath, { status, results, pendingQueue = [], handoffItem = null }) {
+  fsSync.mkdirSync(path.dirname(outPath), { recursive: true });
+  const payload = {
+    status,
+    capturedAt: new Date().toISOString(),
+    results,
+    pendingQueue: pendingQueue.filter(isQueueItem).map(toQueueItem),
+    ...(isQueueItem(handoffItem) ? { handoffItem: toQueueItem(handoffItem) } : {}),
+  };
+  const tmpPath = `${outPath}.${process.pid}.tmp`;
+  fsSync.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { mode: 0o600 });
+  fsSync.renameSync(tmpPath, outPath);
+}
+
+function closeOwnedBrowser(state) {
+  if (state.ownedChild) {
+    killChildProcess(state.ownedChild);
+    state.ownedChild = null;
+  }
+  if (state.ownedPortFile) {
+    try {
+      fsSync.rmSync(state.ownedPortFile, { force: true });
+    } catch {
+      // ignore
+    }
+    state.ownedPortFile = '';
+  }
 }
 
 async function main() {
@@ -1232,146 +1548,189 @@ async function main() {
     console.log(usageText());
     return;
   }
+  // Fail before launching a browser window on unsupported runtimes.
+  const runtimeProblem = checkNodeRuntime();
+  if (runtimeProblem) throw new Error(runtimeProblem);
 
-  // Run Google first so first-time users get instant no-login AI Overview results
-  // before hitting ChatGPT's sign-in gate in an isolated profile.
-  const engines = opts.engine === 'both' ? ['google', 'chatgpt'] : [opts.engine];
-  const queue = [];
-  if (opts.resume) {
-    queue.push({ engine: opts.engine, query: opts.queries[0] || '(resumed tab)' });
-  } else {
-    // Alternate engines per query so each platform gets a natural cooldown window.
-    for (const query of opts.queries) {
-      for (const engine of engines) {
-        queue.push({ engine, query });
-      }
-    }
+  const existing = opts.out ? readCaptureFile(opts.out) : null;
+  if (opts.out && !existing && fsSync.existsSync(opts.out)) {
+    throw new Error(`--out ${opts.out} already exists and is not an OpenGEO capture file; choose another path.`);
   }
-
   const outPath =
-    opts.out || path.join(os.tmpdir(), `opengeo-quick-check-${Date.now()}.json`);
-  const priorResults = opts.out ? await readExistingPartialResults(opts.out) : [];
+    opts.out ||
+    path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'opengeo-quick-check-')), 'capture.json');
+  const queue = planRunQueue(opts, existing);
+  const state = {
+    queue,
+    idx: 0,
+    results: existing ? [...existing.results] : [],
+    newCaptures: 0,
+    keepBrowserOpen: opts.keepOpen,
+    ownedChild: null,
+    ownedPortFile: '',
+    done: false,
+  };
+  // Printed first so the path is known even if the host kills this command before it finishes.
+  process.stderr.write(`[opengeo] capture file: ${outPath}\n`);
 
-  const session = await openBrowserSession(opts);
+  const pendingFromCurrent = () => queue.slice(state.idx).map(toQueueItem);
+  const flushPartial = () => {
+    if (!state.newCaptures) return;
+    try {
+      writeCaptureFile(outPath, { status: 'partial', results: state.results, pendingQueue: queue.slice(state.idx) });
+    } catch {
+      // best effort
+    }
+  };
+  const onSignal = (signal) => {
+    if (state.done) return;
+    state.done = true;
+    flushPartial();
+    if (!state.keepBrowserOpen) closeOwnedBrowser(state);
+    console.log(
+      JSON.stringify(
+        {
+          status: 'interrupted',
+          signal,
+          captureFile: fsSync.existsSync(outPath) ? outPath : null,
+          completedCaptures: state.results.length,
+          pendingQueue: pendingFromCurrent(),
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  const onSigint = () => onSignal('SIGINT');
+  const onSigterm = () => onSignal('SIGTERM');
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigterm);
+
   let client = null;
-  const results = [...priorResults];
-  const lastRunByEngine = {};
-  let keepBrowserOpen = opts.keepOpen;
-
   try {
+    const session = await openBrowserSession(opts, {
+      onSpawn: (child) => {
+        state.ownedChild = child;
+      },
+    });
+    if (session.owned) state.ownedPortFile = session.portFile;
+
     const target = await getPageTarget(session.cdpUrl, {
-      preferExisting: opts.resume,
+      preferExisting: Boolean(queue[0]?.resume),
       targetId: opts.targetId,
       engine: queue[0]?.engine || '',
       attached: session.attached,
     });
     client = await CdpClient.connect(target.webSocketDebuggerUrl);
 
-    for (let idx = 0; idx < queue.length; idx++) {
-      const item = queue[idx];
+    const lastRunByEngine = {};
+    for (; state.idx < queue.length; state.idx++) {
+      const item = queue[state.idx];
       const last = lastRunByEngine[item.engine];
       const cooldown = ENGINES[item.engine].cooldownMs;
       if (last && Date.now() - last < cooldown) {
         await sleep(cooldown - (Date.now() - last));
       }
 
-      let outcome = await runSingleCapture(client, item, opts);
+      let outcome = await runSingleCapture(client, item, opts, { resume: item.resume });
 
       while (outcome.handoff) {
         const { reason, detail, submitted } = outcome.handoff;
-        if (process.stdin.isTTY) {
+        if (opts.interactive && process.stdin.isTTY) {
           await waitForEnter(
-            `[HUMAN ACTION REQUIRED] ${detail} Please complete it in the open Chrome window.`,
+            `[HUMAN ACTION REQUIRED] ${detail} Please complete it in the open browser window.`,
           );
-          outcome = await runSingleCapture(client, item, {
-            ...opts,
-            resume: Boolean(submitted) || opts.resume,
+          outcome = await runSingleCapture(client, item, opts, {
+            resume: Boolean(submitted) || item.resume,
           });
-        } else {
-          keepBrowserOpen = true;
-          const savedCaptureFile = results.length > 0 ? outPath : null;
-          if (savedCaptureFile) {
-            await writeCaptureFile(savedCaptureFile, results, 'partial');
-          }
-          const resumeOut = opts.out || savedCaptureFile || '';
-          const resumeCommand = buildResumeCommand({
-            scriptPath: fileURLToPath(import.meta.url),
-            item,
-            cdpUrl: session.cdpUrl,
-            targetId: target.id || '',
-            submitted: Boolean(submitted),
-            opts,
-            outPath: resumeOut,
-          });
-          console.log(
-            JSON.stringify(
-              {
-                status: 'needs_human_handoff',
-                reason,
-                submitted: Boolean(submitted),
-                engine: item.engine,
-                query: item.query,
-                detail,
-                cdpUrl: session.cdpUrl,
-                targetId: target.id || null,
-                resumeCommand,
-                completedCaptures: results.length,
-                captureFile: savedCaptureFile,
-                remainingAfterResume: queue.slice(idx + 1),
-              },
-              null,
-              2,
-            ),
-          );
-          process.exitCode = 2;
-          return;
+          continue;
         }
+
+        // Non-interactive (default): save progress plus the remaining queue, then hand off.
+        state.keepBrowserOpen = true;
+        state.done = true;
+        const pendingQueue = queue.slice(state.idx + 1);
+        writeCaptureFile(outPath, {
+          status: 'partial',
+          results: state.results,
+          pendingQueue,
+          handoffItem: item,
+        });
+        const resumeCommand = buildResumeCommand({
+          scriptPath: fileURLToPath(import.meta.url),
+          item,
+          cdpUrl: session.cdpUrl,
+          targetId: target.id || '',
+          submitted: Boolean(submitted),
+          opts,
+          outPath,
+        });
+        console.log(
+          JSON.stringify(
+            {
+              status: 'needs_human_handoff',
+              reason,
+              submitted: Boolean(submitted),
+              engine: item.engine,
+              query: item.query,
+              detail,
+              cdpUrl: session.cdpUrl,
+              targetId: target.id || null,
+              resumeCommand,
+              completedCaptures: state.results.length,
+              captureFile: outPath,
+              remainingAfterResume: pendingQueue.map(toQueueItem),
+            },
+            null,
+            2,
+          ),
+        );
+        process.exitCode = 2;
+        return;
       }
 
       lastRunByEngine[item.engine] = Date.now();
-      results.push(outcome.capture);
+      state.results = mergeCaptureResults(state.results, [outcome.capture]);
+      state.newCaptures += 1;
+      writeCaptureFile(outPath, {
+        status: 'partial',
+        results: state.results,
+        pendingQueue: queue.slice(state.idx + 1),
+      });
     }
 
-    await writeCaptureFile(outPath, results, 'ok');
+    state.done = true;
+    writeCaptureFile(outPath, { status: 'ok', results: state.results, pendingQueue: [] });
 
     // Concise stdout summary for agent consumption (full raw text & links live in captureFile).
-    const compact = results.map((r) => ({
-      engine: r.engine,
-      query: r.query,
-      pageUrl: r.pageUrl,
-      title: r.title,
-      ...(r.aiOverviewDetected !== null ? { aiOverviewDetected: r.aiOverviewDetected } : {}),
-      pageTextLength: r.pageTextLength,
-      totalVisibleLinks: r.totalVisibleLinks,
-      brandHintInPageText: r.brandHintInPageText,
-      officialDomainChecked: r.officialDomainChecked,
-      officialLinkMatches: r.officialLinkMatches,
-      externalDomains: r.externalDomains.slice(0, 10),
-      links: r.links.slice(0, 40),
-      linksTruncated: r.links.length > 40,
-      pageTextPreview: r.pageText.slice(0, 4000),
-    }));
-
     console.log(
       JSON.stringify(
         {
           status: 'ok',
           captureFile: outPath,
-          totalCaptures: results.length,
-          results: compact,
+          totalCaptures: state.results.length,
+          results: state.results.map(compactCaptureResult),
         },
         null,
         2,
       ),
     );
+  } catch (err) {
+    state.done = true;
+    flushPartial();
+    const error = err instanceof Error ? err : new Error(String(err));
+    error.runDetails = {
+      captureFile: fsSync.existsSync(outPath) ? outPath : null,
+      completedCaptures: state.results.length,
+      pendingQueue: pendingFromCurrent(),
+    };
+    throw error;
   } finally {
+    process.removeListener('SIGINT', onSigint);
+    process.removeListener('SIGTERM', onSigterm);
     client?.close();
-    if (session.owned && session.child && !keepBrowserOpen) {
-      killChildProcess(session.child);
-      if (session.portFile) {
-        await fs.rm(session.portFile, { force: true }).catch(() => {});
-      }
-    }
+    if (!state.keepBrowserOpen) closeOwnedBrowser(state);
   }
 }
 
@@ -1386,11 +1745,16 @@ export function sameRealPath(a, b) {
 const isEntrypoint = Boolean(process.argv[1]) && sameRealPath(process.argv[1], fileURLToPath(import.meta.url));
 if (isEntrypoint) {
   main().catch((err) => {
-    console.error(
-      JSON.stringify({
-        status: 'error',
-        error: err instanceof Error ? err.message : String(err),
-      }),
+    console.log(
+      JSON.stringify(
+        {
+          status: 'error',
+          error: err instanceof Error ? err.message : String(err),
+          ...(err?.runDetails || {}),
+        },
+        null,
+        2,
+      ),
     );
     process.exitCode = 1;
   });
