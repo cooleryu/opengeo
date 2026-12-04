@@ -764,19 +764,18 @@ function OpenGeoAppInner() {
         )}
         {robotsNotice &&
           dismissedRobotsOrigin !== robotsNotice.origin &&
-          ((robotsNotice.blockedSearchBots ?? robotsNotice.blockedBots).length > 0 ||
-            robotsNotice.robotsBlockedByWaf) && (
+          (robotsNotice.blockedSearchBots.length > 0 || robotsNotice.robotsBlockedByWaf) && (
             <div className="og-robots-notice" role="status">
               <div className="og-robots-notice-main">
                 <AlertTriangle size={15} aria-hidden="true" />
                 <span>
                   {robotsNotice.robotsBlockedByWaf
                     ? uiLanguage === 'en'
-                      ? `${robotsNotice.origin || 'Your site'} blocked robots.txt with a firewall response (403 / challenge). Check WAF rules for AI search crawlers.`
-                      : `访问 ${robotsNotice.origin || '官网'} 的 robots.txt 时被防火墙拦截（403 / 质询），请检查 WAF 是否挡住了 AI 搜索爬虫。`
+                      ? `OpenGEO got a 403 / firewall challenge reading robots.txt on ${robotsNotice.origin || 'your site'}. Make sure AI search crawlers like OAI-SearchBot are not blocked too.`
+                      : `OpenGEO 读取 ${robotsNotice.origin || '官网'} 的 robots.txt 时遇到 403 / 防火墙质询，请确认 OAI-SearchBot 等 AI 搜索爬虫没有被一并拦截。`
                     : uiLanguage === 'en'
-                      ? `${robotsNotice.origin || 'Your site'} robots.txt blocks AI search crawlers (${(robotsNotice.blockedSearchBots ?? robotsNotice.blockedBots).join(', ')}) at /.`
-                      : `${robotsNotice.origin || '官网'} 的 robots.txt 拦截了 AI 搜索爬虫（${(robotsNotice.blockedSearchBots ?? robotsNotice.blockedBots).join('、')}）访问根目录。`}
+                      ? `${robotsNotice.origin || 'Your site'} robots.txt blocks AI search crawlers (${robotsNotice.blockedSearchBots.join(', ')}) at /.`
+                      : `${robotsNotice.origin || '官网'} 的 robots.txt 拦截了 AI 搜索爬虫（${robotsNotice.blockedSearchBots.join('、')}）访问根目录。`}
                 </span>
                 {robotsNotice.robotsUrl && (
                   <a href={robotsNotice.robotsUrl} target="_blank" rel="noreferrer">

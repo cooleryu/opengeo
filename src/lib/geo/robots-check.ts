@@ -4,8 +4,6 @@ export interface RobotsCheckResult {
   checked: boolean;
   origin: string | null;
   robotsUrl: string | null;
-  /** Backward-compatible alias for Tier 1 AI search/retrieval crawlers blocked at `/`. */
-  blockedBots: string[];
   /** Tier 1 live AI search and user-triggered retrieval crawlers blocked at `/`. */
   blockedSearchBots: string[];
   /** Tier 2 training crawlers and control tokens blocked at `/` (policy choice; does not block search citations). */
@@ -211,7 +209,6 @@ function emptyRobotsResult(
     checked: partial.checked,
     origin: partial.origin,
     robotsUrl: partial.robotsUrl,
-    blockedBots: [],
     blockedSearchBots: [],
     blockedTrainingBots: [],
     robotsBlockedByWaf: partial.robotsBlockedByWaf ?? false,
@@ -291,7 +288,6 @@ export async function checkProjectRobotsTxt(projectId: string): Promise<RobotsCh
       checked: true,
       origin,
       robotsUrl,
-      blockedBots: blockedSearchBots,
       blockedSearchBots,
       blockedTrainingBots,
       robotsBlockedByWaf: false,
@@ -299,6 +295,8 @@ export async function checkProjectRobotsTxt(projectId: string): Promise<RobotsCh
     robotsCache.set(origin, { at: Date.now(), result });
     return result;
   } catch {
-    return emptyRobotsResult({ checked: false, origin, robotsUrl });
+    const failed = emptyRobotsResult({ checked: false, origin, robotsUrl });
+    robotsCache.set(origin, { at: Date.now(), result: failed });
+    return failed;
   }
 }
