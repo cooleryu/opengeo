@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 export const MAX_PROMPTS = 3;
 export const DEFAULT_WAITS = Object.freeze({ minWaitMs: 8000, quietMs: 6000, maxWaitMs: 75000 });
 export const REDIRECT_LOOKUP_USER_AGENT =
-  'OpenGEO-QuickCheck/0.2 (+https://github.com/cooleryu/opengeo)';
+  'OpenGEO-QuickCheck/0.3 (+https://github.com/cooleryu/opengeo)';
 
 const ANSWER_PREVIEW_CHARS = 4000;
 const ANSWER_LINKS_LIMIT = 30;
@@ -617,6 +617,7 @@ export function detectRobotCheck({ pageUrl = '', title = '', pageText = '', phas
     if (
       sample.includes("i'm not a robot") ||
       sample.includes('verify you are human') ||
+      sample.includes('verifying your request') ||
       sample.includes('complete the security check') ||
       (phase === 'pre' && sample.includes('recaptcha'))
     ) {

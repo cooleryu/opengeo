@@ -157,6 +157,14 @@ test('detectRobotCheck flags real gates without false-positiving on answers disc
       phase: 'pre',
     }),
   );
+  assert.ok(
+    detectRobotCheck({
+      pageUrl: 'https://www.google.com/search?q=best+open-source+AI+search+visibility+tools&hl=en',
+      title: 'best open-source AI search visibility tools - Google Search',
+      pageText: "Verifying your request\nYou'll be able to continue in a few seconds. Don't refresh this page.\nContinue",
+      phase: 'post',
+    }),
+  );
   assert.equal(
     detectRobotCheck({
       pageUrl: 'https://chatgpt.com/c/123',
