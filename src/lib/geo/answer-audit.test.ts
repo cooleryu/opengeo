@@ -686,6 +686,79 @@ test('identity enum synonyms normalize cleanly while omitted/null still fail clo
   const absentSynonym = await review({ ...negative(), identity: 'not_mentioned' }, withoutName);
   assert.equal(absentSynonym.analysisStatus, 'complete');
   assert.equal(absentSynonym.mention, 'no');
+
+  const camelAbsent = await review({ ...negative(), identity: 'notMentioned' }, withoutName);
+  assert.equal(camelAbsent.analysisStatus, 'complete');
+  assert.equal(camelAbsent.mention, 'no');
+
+  const nullAbsent = await review({ ...negative(), identity: null }, withoutName);
+  assert.equal(nullAbsent.analysisStatus, 'complete');
+  assert.equal(nullAbsent.mention, 'no');
+
+  const memoryQuote = 'Given your interest in building SampleProject, compare Peec and Profound first.';
+  const camelMemory = await review(
+    {
+      ...negative(),
+      identity: 'personalMemory',
+      mentionQuote: memoryQuote,
+      mentionEvidence: '回答仅基于聊天记忆提到用户正在构建的项目，不属于陌生用户自然曝光。',
+    },
+    answer({ text: memoryQuote, citations: [] }),
+  );
+  assert.equal(camelMemory.analysisStatus, 'complete');
+  assert.equal(camelMemory.mention, 'no');
+
+  const englishMemoryFalsePositive = await review(
+    {
+      ...positive(),
+      mentionQuote: memoryQuote,
+      citation: 'no',
+      officialUrls: [],
+      citationEvidence: '未引用官方链接。',
+    },
+    answer({ text: memoryQuote, citations: [] }),
+  );
+  assert.equal(englishMemoryFalsePositive.analysisStatus, 'failed');
+  assert.equal(englishMemoryFalsePositive.mention, 'unknown');
+});
+
+test('schema places identity and mentionQuote ahead of arrays and retry names failing fields', async () => {
+  const item = observation();
+  const seenMessages: number[] = [];
+  let schemaKeys: string[] = [];
+  let retryPrompt = '';
+  let calls = 0;
+  const model: GeoStructuredModel = {
+    generateObject: async (input) => {
+      calls += 1;
+      seenMessages.push(input.messages.length);
+      if (calls === 1) {
+        const jsonSchemaObj = z.toJSONSchema(input.schema) as { properties?: Record<string, unknown> };
+        schemaKeys = Object.keys(jsonSchemaObj.properties ?? {});
+        throw new z.ZodError([{ code: 'invalid_value', values: ['absent'], path: ['identity'], message: 'bad' }]);
+      }
+      retryPrompt = String(input.messages.at(-1)?.content ?? '');
+      return negative();
+    },
+  };
+  const record = await analyzeResearchObservation(
+    batch(item),
+    'q1',
+    item,
+    answer({ text: 'Other tools are listed here.', citations: [] }),
+    { model, persist: () => {} },
+  );
+  assert.equal(record.analysisStatus, 'complete');
+  assert.equal(calls, 2);
+  assert.deepEqual(seenMessages, [2, 3]);
+  assert.ok(retryPrompt.includes('identity'), 'retry reminder should name the failing schema field');
+  assert.ok(
+    schemaKeys.indexOf('identity') > -1 &&
+      schemaKeys.indexOf('mentionQuote') > -1 &&
+      schemaKeys.indexOf('identity') < schemaKeys.indexOf('recommendedCompetitors') &&
+      schemaKeys.indexOf('mentionQuote') < schemaKeys.indexOf('limitations'),
+    `expected identity and mentionQuote before long arrays, got: ${schemaKeys.join(', ')}`,
+  );
 });
 
 test('domain-named projects derive their brand stem alias without mislabeling shared hosts', () => {

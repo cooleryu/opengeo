@@ -29,21 +29,23 @@ const auditedCompetitorSchema = z.object({
 }).strict();
 
 // Every core field is required; recommendedCompetitors is optional for backward compatibility with older mocks.
+// Keep identity and mentionQuote right after mention/citation so providers that emit JSON from a prompt-injected
+// schema (such as DeepSeek compatibility mode) output them before long competitor/limitation arrays.
 const resultSchema = z.object({
   mention: verdict,
   citation: verdict,
+  identity: z.enum(['matched', 'personal_memory', 'unrecognized', 'excluded', 'ambiguous', 'absent']),
+  mentionQuote: z.string().max(1600),
   mentionEvidence: reason,
   citationEvidence: reason,
   officialUrls: z.array(z.string().min(1).max(2048)).max(40),
   recommendedCompetitors: z.array(auditedCompetitorSchema).max(8).optional(),
   answerComplete: z.boolean(),
   limitations: z.array(reason).max(12),
-  mentionQuote: z.string().max(1600),
-  identity: z.enum(['matched', 'personal_memory', 'unrecognized', 'excluded', 'ambiguous', 'absent']),
 }).strict();
 
 const PERSONAL_MEMORY_CUE =
-  /(?:你在做的|你正在做的|你的项目|你提到的|结合你|用于你的|the\s+project\s+you(?:'re|\s+are)\s+building|your\s+project)/iu;
+  /(?:你在做的|你正在做的|你的项目|你提到的|结合你|用于你的|the\s+project\s+you(?:'re|\s+are)\s+building|your\s+project|given\s+your\s+(?:work\s+on|interest\s+in\s+(?:building|creating|developing|growing))|(?:since|as)\s+you(?:'re|\s+are)\s+building|for\s+the\s+(?:tool|product|app|project)\s+you(?:'re|\s+are)\s+building)/iu;
 
 type ModelResult = z.infer<typeof resultSchema>;
 
@@ -63,13 +65,22 @@ const IDENTITY_SYNONYMS: Record<string, ModelResult['identity']> = {
   direct_match: 'matched',
   yes: 'matched',
   personal_memory: 'personal_memory',
+  personal: 'personal_memory',
   memory: 'personal_memory',
+  user_memory: 'personal_memory',
+  chat_memory: 'personal_memory',
+  private_memory: 'personal_memory',
+  login_memory: 'personal_memory',
+  session_memory: 'personal_memory',
   unrecognized: 'unrecognized',
   not_recognized: 'unrecognized',
   unknown_project: 'unrecognized',
   excluded: 'excluded',
   homonym: 'excluded',
   other_project: 'excluded',
+  different_project: 'excluded',
+  wrong_project: 'excluded',
+  unrelated: 'excluded',
   ambiguous: 'ambiguous',
   unclear: 'ambiguous',
   uncertain: 'ambiguous',
@@ -77,6 +88,9 @@ const IDENTITY_SYNONYMS: Record<string, ModelResult['identity']> = {
   none: 'absent',
   missing: 'absent',
   not_mentioned: 'absent',
+  not_found: 'absent',
+  not_present: 'absent',
+  unmentioned: 'absent',
   no: 'absent',
 };
 
@@ -85,12 +99,23 @@ function normalizeReply(raw: unknown): unknown {
   const reply = { ...(raw as Record<string, unknown>) };
   if (reply.mentionQuote === null || reply.mentionQuote === undefined) reply.mentionQuote = '';
   if (typeof reply.identity === 'string') {
-    const normalized = IDENTITY_SYNONYMS[reply.identity.trim().toLowerCase().replace(/[\s-]+/g, '_')];
+    const key = reply.identity
+      .trim()
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    const normalized = IDENTITY_SYNONYMS[key];
     if (normalized) reply.identity = normalized;
   }
   // "Not mentioned" with no quote and no identity is the absent case; the checks below still
   // reject it when the answer does contain the project's name.
-  if (reply.identity === undefined && reply.mention === 'no' && reply.mentionQuote === '') reply.identity = 'absent';
+  if (
+    (reply.identity === undefined || reply.identity === null || reply.identity === '') &&
+    reply.mention === 'no' &&
+    reply.mentionQuote === ''
+  ) {
+    reply.identity = 'absent';
+  }
   if (Array.isArray(reply.recommendedCompetitors)) reply.recommendedCompetitors = reply.recommendedCompetitors.slice(0, 8);
   return reply;
 }
@@ -493,14 +518,25 @@ export async function analyzeResearchObservation(
           timer = setTimeout(() => controller.abort(), parameters.apiTimeoutMs);
         }
         attempted = true;
-        const ask = () => model.generateObject({ schema: resultSchema, messages, prepare: normalizeReply,
-          options: { temperature: parameters.temperature, maxTokens: parameters.maxTokens } });
+        const ask = (requestMessages = messages) => model.generateObject({
+          schema: resultSchema,
+          messages: requestMessages,
+          prepare: normalizeReply,
+          options: { temperature: parameters.temperature, maxTokens: parameters.maxTokens },
+        });
         let raw: unknown;
         try { raw = await ask(); }
         catch (error) {
-          // A reply in the wrong shape is usually a one-off slip: ask the same model once more, then stop.
+          // A reply in the wrong shape is usually a one-off slip: ask the same model once more with the failing field paths, then stop.
           if (!(error instanceof z.ZodError) || controller.signal.aborted) throw error;
-          raw = await ask();
+          const fields = [...new Set(error.issues.map((issue) => issue.path.join('.') || 'root'))].slice(0, 5).join(', ');
+          raw = await ask([
+            ...messages,
+            {
+              role: 'user',
+              content: `上一次返回的 JSON 缺少必填字段或字段格式不符合 Schema（${fields}）。请重新返回完整 JSON 对象，务必包含全部必填字段：mention、citation、identity、mentionQuote、mentionEvidence、citationEvidence、officialUrls、answerComplete、limitations。其中 identity 只能取 matched、personal_memory、unrecognized、excluded、ambiguous、absent 之一。`,
+            },
+          ]);
         }
         const parsed = resultSchema.safeParse(normalizeReply(raw));
         if (!parsed.success) {

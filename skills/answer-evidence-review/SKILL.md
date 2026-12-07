@@ -25,7 +25,7 @@ metadata:
 | --- | --- | --- |
 | 正确识别本项目，给出相符的具体介绍、用途、评价或明确的身份信息 | yes | matched |
 | 正确识别本项目后批评、不推荐，或缺少某项资料 | yes | matched |
-| 仅因登录态聊天记忆顺嘴提到“你在做的某某”、“用于你的某某”，对陌生人并不成立 | no | personal_memory |
+| 仅因登录态聊天记忆顺嘴提到用户自己在做的项目（如“你在做的某某”、“用于你的某某”、“your <品牌名> project”、“Given your work on <品牌名>”、“Given your interest in building <品牌名>”、“My recommendation for <品牌名>”等把提问者当成项目作者的口吻），对陌生读者并不成立 | no | personal_memory |
 | 仅复述名称或问题，明确不知道/无法识别项目，且全文没有其他内容正确识别项目 | no | unrecognized |
 | 明确介绍的是其他同名对象，可以依据所有者、用途等确认并非本项目 | no | excluded |
 | 提到名称或称“存在多个同名项目”，但未给出足够识别本项目的仓库/作者/核心特征，读者无法从回答定位到你 | no | ambiguous |
