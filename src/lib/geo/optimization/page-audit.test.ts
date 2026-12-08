@@ -1161,6 +1161,108 @@ test('mixed-EOL preservation, trimmed-match indentation, line offsets, and secti
     isPatchAlreadyAppliedInSection('## Pricing\nStart free trial\nLine five', tightening),
     true,
   );
+
+  // Substring-expanding replace MUST be detected as already applied on re-push/re-apply (never duplicates prose)
+  const expanding = {
+    insertionMode: 'replace' as const,
+    beforeExcerpt: 'Starts at $19/mo',
+    afterExcerpt: 'Starts at $19/mo for teams with SSO and SOC2.',
+  };
+  assert.equal(isPatchAlreadyAppliedInSection('## Pricing\nStarts at $19/mo\n', expanding), false);
+  assert.equal(
+    isPatchAlreadyAppliedInSection('## Pricing\nStarts at $19/mo for teams with SSO and SOC2.\n', expanding),
+    true,
+  );
+});
+
+test('handleGuardedPlaywrightRoute blocks SSRF redirects and non-standard ports even after host caching while allowing public redirects', async () => {
+  const { handleGuardedPlaywrightRoute } = await import('./page-audit-egress');
+  const hostCache = new Map<string, boolean>();
+  const lookup = async (hostname: string) => {
+    if (hostname === 'public.example' || hostname === 'cdn.public.example') {
+      return [{ address: '93.184.216.34', family: 4 }];
+    }
+    return [{ address: '127.0.0.1', family: 4 }];
+  };
+
+  // 1. Public URL redirecting to loopback 127.0.0.1:4327 -> MUST abort without fetching loopback
+  const fetchedUrls1: string[] = [];
+  let aborted1 = '';
+  let fulfilled1 = false;
+  await handleGuardedPlaywrightRoute(
+    {
+      request: () => ({ url: () => 'https://public.example/start', method: () => 'GET' }),
+      continue: async () => { throw new Error('must not call route.continue on HTTP egress'); },
+      abort: async (code) => { aborted1 = code ?? 'aborted'; },
+      fetch: async (opts) => {
+        fetchedUrls1.push(opts?.url ?? '');
+        assert.equal(opts?.maxRedirects, 0);
+        return { status: () => 302, headers: () => ({ location: 'http://127.0.0.1:4327/api/geo/settings' }) };
+      },
+      fulfill: async () => { fulfilled1 = true; },
+    },
+    hostCache,
+    { lookup },
+  );
+  assert.equal(aborted1, 'blockedbyclient');
+  assert.equal(fulfilled1, false);
+  assert.deepEqual(fetchedUrls1, ['https://public.example/start']);
+
+  // 2. Cached public host requested on non-standard port :8080 -> MUST abort BEFORE using hostCache
+  let aborted2 = '';
+  let fetched2 = false;
+  await handleGuardedPlaywrightRoute(
+    {
+      request: () => ({ url: () => 'https://public.example:8080/internal', method: () => 'GET' }),
+      continue: async () => { throw new Error('must not continue'); },
+      abort: async (code) => { aborted2 = code ?? 'aborted'; },
+      fetch: async () => { fetched2 = true; return { status: () => 200, headers: () => ({}) }; },
+      fulfill: async () => {},
+    },
+    hostCache,
+    { lookup },
+  );
+  assert.equal(aborted2, 'blockedbyclient');
+  assert.equal(fetched2, false);
+
+  // 3. Public URL redirecting to cloud metadata 169.254.169.254 -> MUST abort
+  let aborted3 = '';
+  await handleGuardedPlaywrightRoute(
+    {
+      request: () => ({ url: () => 'https://public.example/meta', method: () => 'GET' }),
+      continue: async () => { throw new Error('must not continue'); },
+      abort: async (code) => { aborted3 = code ?? 'aborted'; },
+      fetch: async () => ({ status: () => 307, headers: () => ({ location: 'http://169.254.169.254/latest/meta-data/' }) }),
+      fulfill: async () => { throw new Error('must not fulfill'); },
+    },
+    hostCache,
+    { lookup },
+  );
+  assert.equal(aborted3, 'blockedbyclient');
+
+  // 4. Legitimate public redirect (public.example -> cdn.public.example) -> MUST follow and fulfill
+  const fetchedUrls4: string[] = [];
+  let fulfilled4 = false;
+  await handleGuardedPlaywrightRoute(
+    {
+      request: () => ({ url: () => 'https://public.example/go', method: () => 'GET' }),
+      continue: async () => { throw new Error('must not continue'); },
+      abort: async (code) => { throw new Error(`unexpected abort: ${code}`); },
+      fetch: async (opts) => {
+        const u = opts?.url ?? '';
+        fetchedUrls4.push(u);
+        if (u === 'https://public.example/go') {
+          return { status: () => 301, headers: () => ({ location: 'https://cdn.public.example/final' }) };
+        }
+        return { status: () => 200, headers: () => ({ 'content-type': 'text/html' }) };
+      },
+      fulfill: async () => { fulfilled4 = true; },
+    },
+    hostCache,
+    { lookup },
+  );
+  assert.equal(fulfilled4, true);
+  assert.deepEqual(fetchedUrls4, ['https://public.example/go', 'https://cdn.public.example/final']);
 });
 
 test('resolveFindingSection rejects ambiguous duplicate headings and multi-section quotes without guessing', () => {

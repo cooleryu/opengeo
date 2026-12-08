@@ -99,6 +99,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  let requestBody: Record<string, unknown> | null = null;
   try {
     const origin = request.headers.get('origin');
     const requestUrl = new URL(request.url);
@@ -111,6 +112,7 @@ export async function POST(request: NextRequest) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return NextResponse.json({ error: '请求格式无效。' }, { status: 400 });
     }
+    requestBody = body;
 
     const projectId = resolveGeoProject(body.projectId);
     const action = body.action;
@@ -495,6 +497,9 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ error: '不支持的优化操作。' }, { status: 400 });
   } catch (error) {
+    if (error instanceof OptimizationStateError && error.code) {
+      return serverErrorResponse(error, resolveRequestUiLanguage(request, requestBody));
+    }
     return errorResponse(error);
   }
 }

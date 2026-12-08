@@ -62,7 +62,14 @@ function toSdkMessages(messages: ChatMessage[]): ModelMessage[] {
 
 export function createModelTransport(config: ModelTransportConfig): LLMTransport {
   const models = [...new Set(config.models.filter(Boolean))];
-  if (!config.apiKey || !config.baseURL || !models.length) throw new GeoSettingsError('模型连接缺少 API 地址、模型名称或密钥。');
+  if (!config.apiKey || !config.baseURL || !models.length) {
+    throw new GeoSettingsError(
+      'model_not_configured',
+      400,
+      undefined,
+      'Model connection is missing base URL, model name, or API key.',
+    );
+  }
   const timeoutMs = config.timeoutMs ?? 120_000;
 
   return {
@@ -215,7 +222,12 @@ export function resolveAgentTransport(role: 'default' | 'fast' = 'default', pref
 
   if (preferredProvider === 'gemini') {
     if (!geminiKey) {
-      throw new GeoSettingsError('尚未配置可用的 Gemini 模型连接或 GEMINI_API_KEY。');
+      throw new GeoSettingsError(
+        'model_not_configured',
+        400,
+        undefined,
+        'Gemini model connection or GEMINI_API_KEY is not configured.',
+      );
     }
     const savedGemini = saved.configured && saved.provider === 'gemini' ? saved.model : '';
     const models = role === 'fast'
@@ -225,7 +237,12 @@ export function resolveAgentTransport(role: 'default' | 'fast' = 'default', pref
   }
   if (preferredProvider === 'deepseek') {
     if (!deepseekKey) {
-      throw new GeoSettingsError('尚未配置可用的 DeepSeek 模型连接或 DEEPSEEK_API_KEY。');
+      throw new GeoSettingsError(
+        'model_not_configured',
+        400,
+        undefined,
+        'DeepSeek model connection or DEEPSEEK_API_KEY is not configured.',
+      );
     }
     const savedDeepseek = saved.configured && saved.provider === 'deepseek' ? saved.model : '';
     const models = role === 'fast'
@@ -240,5 +257,10 @@ export function resolveAgentTransport(role: 'default' | 'fast' = 'default', pref
   }
   if (deepseekKey) return resolveAgentTransport(role, 'deepseek');
   if (geminiKey) return resolveAgentTransport(role, 'gemini');
-  throw new GeoSettingsError('尚未配置可用的分析模型（支持 Gemini、DeepSeek 或 OpenAI 兼容接口）。');
+  throw new GeoSettingsError(
+    'model_not_configured',
+    400,
+    undefined,
+    'No AI model connection configured (Gemini, DeepSeek, or OpenAI-compatible API).',
+  );
 }

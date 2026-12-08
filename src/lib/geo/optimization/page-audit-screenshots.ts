@@ -115,16 +115,17 @@ export async function captureLiveWebSectionScreenshots(
       if (signal?.aborted) return;
       try {
         launched = await pw.chromium.launch(launchOpts);
+        browser = launched;
         break;
       } catch {
         // Try next available system Chromium channel
       }
     }
     if (!launched || signal?.aborted) return;
-    browser = launched;
     const context = await launched.newContext({
       viewport: { width: 1280, height: 900 },
       deviceScaleFactor: 2,
+      serviceWorkers: 'block',
     });
     const page = await context.newPage();
     await installPublicEgressRoute(page);

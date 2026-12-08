@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { isIP } from 'node:net';
 import path from 'node:path';
 import { JSDOM } from 'jsdom';
 import { loadProjectSeed } from '../project-data';
-import { normalizeProjectEntryUrl } from '../project-onboarding-store';
-import { isPublicProjectAddress, lookupPublicProjectHost } from '../project-public-network';
-import { readPublicSource } from '../project-public-source';
+import { PublicSourceError, readPublicSource } from '../project-public-source';
 import { evidenceLocation, projectDataDirectory, withGeoProject } from '../projects';
 import type { GeoAsset } from '../types';
+import {
+  assertPublicPlaywrightUrl,
+  installPublicEgressRoute,
+  isPublicRenderableUrl,
+} from './page-audit-egress';
+
+export { assertPublicPlaywrightUrl, installPublicEgressRoute, isPublicRenderableUrl };
 
 /** One same-site page the auditor may use as evidence that a fact already exists. */
 export interface SiteFactsPage {
@@ -18,74 +22,10 @@ export interface SiteFactsPage {
   facts: string[];
 }
 
-export type SiteFactsReader = (url: string) => Promise<{ url: string; text: string }>;
+export type SiteFactsReader = (url: string, signal?: AbortSignal) => Promise<{ url: string; text: string }>;
 
 export function auditShotsDirectory(projectId: string): string {
   return withGeoProject(projectId, () => path.join(projectDataDirectory(), 'audit-shots'));
-}
-
-export function isPublicRenderableUrl(url?: string | null): boolean {
-  if (!url) return false;
-  try {
-    const normalized = new URL(normalizeProjectEntryUrl(url));
-    if (!['http:', 'https:'].includes(normalized.protocol)) return false;
-    const host = normalized.hostname.toLowerCase().replace(/^www\./, '');
-    return host !== 'raw.githubusercontent.com';
-  } catch {
-    return false;
-  }
-}
-
-/** Validates that a URL targets a public, globally routable HTTP(S) host via DNS/IP checks. */
-export async function assertPublicPlaywrightUrl(rawUrl: string): Promise<string | null> {
-  if (!isPublicRenderableUrl(rawUrl)) return null;
-  try {
-    const normalized = normalizeProjectEntryUrl(rawUrl);
-    const parsed = new URL(normalized);
-    const host = parsed.hostname.replace(/^\[|\]$/g, '');
-    const addrs = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookupPublicProjectHost(host);
-    if (!addrs.length || addrs.some((a) => !isPublicProjectAddress(a.address))) return null;
-    return rawUrl.trim();
-  } catch {
-    return null;
-  }
-}
-
-/** Blocks private/loopback/metadata hosts and non-web schemes for all Playwright requests and redirects. */
-export async function installPublicEgressRoute(page: import('playwright').Page): Promise<void> {
-  const hostCache = new Map<string, boolean>();
-  const isHostPublic = async (raw: string): Promise<boolean> => {
-    try {
-      const parsed = new URL(raw);
-      if (parsed.protocol === 'data:' || parsed.protocol === 'blob:') return true;
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-      if (parsed.username || parsed.password) return false;
-      const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-      if (!host) return false;
-      const cached = hostCache.get(host);
-      if (cached !== undefined) return cached;
-      if (isIP(host)) {
-        const ok = isPublicProjectAddress(host);
-        hostCache.set(host, ok);
-        return ok;
-      }
-      normalizeProjectEntryUrl(raw);
-      const addrs = await lookupPublicProjectHost(host);
-      const ok = addrs.length > 0 && addrs.every((a) => isPublicProjectAddress(a.address));
-      hostCache.set(host, ok);
-      return ok;
-    } catch {
-      return false;
-    }
-  };
-  await page.route('**/*', async (route) => {
-    const reqUrl = route.request().url();
-    if (await isHostPublic(reqUrl)) {
-      await route.continue();
-    } else {
-      await route.abort('blockedbyclient');
-    }
-  });
 }
 
 export function isLiveWebUrl(url?: string | null): boolean {
@@ -355,6 +295,13 @@ export async function fetchLiveWebPageMarkdown(
     extracted = extractStructuredMarkdownFromHtml(source.text, source.url || url);
   } catch (err) {
     if (options?.signal?.aborted) throw err;
+    // Never fall through to Playwright when readPublicSource blocked an SSRF or bad redirect.
+    if (
+      err instanceof PublicSourceError &&
+      (err.params?.reason === 'private_address' || err.params?.reason === 'bad_redirect')
+    ) {
+      return '';
+    }
     // Fall through to guarded Playwright fallback for JS-rendered SPAs or strict endpoints
   }
 
@@ -381,14 +328,18 @@ export async function fetchLiveWebPageMarkdown(
         if (options?.signal?.aborted) break;
         try {
           launched = await pw.chromium.launch(launchOpts);
+          browser = launched;
           break;
         } catch {
           // Try next channel
         }
       }
       if (launched && !options?.signal?.aborted) {
-        browser = launched;
-        const page = await launched.newPage({ viewport: { width: 1280, height: 900 } });
+        const context = await launched.newContext({
+          viewport: { width: 1280, height: 900 },
+          serviceWorkers: 'block',
+        });
+        const page = await context.newPage();
         await installPublicEgressRoute(page);
         await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 18_000 });
         if (options?.signal?.aborted) throw new Error('Aborted');
@@ -519,8 +470,8 @@ function readStoredAssetText(projectId: string, asset: GeoAsset): string {
   return asset.markdown ?? '';
 }
 
-const defaultSiteFactsReader: SiteFactsReader = (url) =>
-  readPublicSource(url, { maxBytes: 1_500_000, timeoutMs: 8_000, maxRedirects: 3, accept: 'text/html, text/plain;q=0.8' });
+const defaultSiteFactsReader: SiteFactsReader = (url, signal) =>
+  readPublicSource(url, { maxBytes: 1_500_000, timeoutMs: 8_000, maxRedirects: 3, accept: 'text/html, text/plain;q=0.8', signal });
 
 /**
  * Facts from other pages of the same site, so the auditor never reports as missing something the
@@ -549,13 +500,15 @@ export async function buildSiteFacts(
   if (maxLinked > 0 && !options.signal?.aborted) {
     const reader = options.reader ?? defaultSiteFactsReader;
     try {
-      const home = await reader(options.targetUrl);
+      const home = await reader(options.targetUrl, options.signal);
+      if (options.signal?.aborted) return [];
       const links = extractKeySiteLinks(home.text, home.url || options.targetUrl, 10)
         .filter((link) => !covered.has(normalizeUrlStem(link)))
         .slice(0, maxLinked);
       const settled = await Promise.allSettled(
         links.map(async (link) => {
-          const page = await reader(link);
+          if (options.signal?.aborted) return null;
+          const page = await reader(link, options.signal);
           if (siteHost(page.url || link) !== host) return null;
           const markdown = /<(?:html|body|main|div|p)\b/i.test(page.text)
             ? extractStructuredMarkdownFromHtml(page.text, page.url || link)

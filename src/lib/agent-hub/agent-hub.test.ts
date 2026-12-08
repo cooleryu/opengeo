@@ -647,15 +647,25 @@ test('resolveAgentTransport never leaks OPENGEO_LLM_API_KEY to DeepSeek and reje
     process.env.OPENGEO_LLM_BASE_URL = 'https://proxy.example.com/v1';
     delete process.env.OPENGEO_LLM_MODEL;
 
-    // Explicit deepseek request must fail locally rather than sending OPENGEO_LLM_API_KEY to api.deepseek.com
+    // Explicit deepseek request must fail locally with model_not_configured rather than leaking OPENGEO_LLM_API_KEY
     assert.throws(
       () => resolveAgentTransport('default', 'deepseek'),
-      (err: unknown) => /DeepSeek/.test(String((err as { code?: string })?.code ?? (err as Error)?.message ?? '')),
+      (err: unknown) => {
+        const coded = err as { code?: string; detail?: string; message?: string };
+        return (
+          coded?.code === 'model_not_configured' &&
+          /DeepSeek/.test(coded?.detail ?? '') &&
+          !/服务器内部错误/.test(coded?.message ?? '')
+        );
+      },
     );
     // Unconfigured OPENGEO_LLM_MODEL must NOT fall through to DeepSeek either
     assert.throws(
       () => resolveAgentTransport('default'),
-      (err: unknown) => /尚未配置/.test(String((err as { code?: string })?.code ?? (err as Error)?.message ?? '')),
+      (err: unknown) => {
+        const coded = err as { code?: string; message?: string };
+        return coded?.code === 'model_not_configured' && !/服务器内部错误/.test(coded?.message ?? '');
+      },
     );
   } finally {
     for (const [k, v] of Object.entries(prev)) {

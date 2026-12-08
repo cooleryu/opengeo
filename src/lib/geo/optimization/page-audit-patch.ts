@@ -189,9 +189,21 @@ export function isPatchAlreadyAppliedInSection(
   if (!before.trim() || !rawAfter.trim()) return false;
 
   if (patch.insertionMode === 'replace') {
+    const afterMatch = findUniqueExcerptMatch(hay, rawAfter);
+    const hasAfter = afterMatch.status !== 'not_found' || hay.includes(rawAfter);
+    if (!hasAfter) return false;
     const beforeMatch = findUniqueExcerptMatch(hay, before);
-    if (beforeMatch.status !== 'not_found') return false;
-    return hay.includes(rawAfter) || findUniqueExcerptMatch(hay, rawAfter).status !== 'not_found';
+    if (beforeMatch.status === 'not_found') return true;
+    // Both before and after appear in the section:
+    // - Substring-expanding replace (rawAfter contains before): already applied iff before sits inside after.
+    // - Substring-tightening replace (before contains rawAfter): not yet applied (before is wider than after).
+    if (beforeMatch.status === 'unique' && afterMatch.status === 'unique') {
+      return (
+        beforeMatch.idx >= afterMatch.idx &&
+        beforeMatch.idx + beforeMatch.matchLen <= afterMatch.idx + afterMatch.matchLen
+      );
+    }
+    return false;
   }
 
   const effective = stripRepeatedInsertAnchor(before, rawAfter);
