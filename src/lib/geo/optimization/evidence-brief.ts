@@ -124,7 +124,9 @@ export function buildCodingAgentEvidenceBrief(
 
   lines.push('## Guardrails & Verification Checklist');
   lines.push(
-    '- Ground every product capability, command, flag, and limitation in real files in this workspace (do not invent unverified metrics or testimonials).',
+    repositoryUrl?.trim()
+      ? '- Ground every product capability, command, flag, and limitation in real files in this workspace or repository (do not invent unverified metrics or testimonials).'
+      : '- Ground every product capability, plan detail, integration, and limitation in verified public pages and project facts (do not invent unverified metrics, pricing, or testimonials).',
   );
   lines.push(
     '- Answer buyer questions directly in scannable sections and crisp comparison tables; avoid promotional fluff.',

@@ -27,6 +27,15 @@ import type { GeoAsset } from '../types';
 import { parseGitHubRepoSlug, pushEditsToProjectRepo, resolveRepoRelativeDocPath, type PublishGitHubOptions } from './git-publisher';
 import { buildCompactCitationSummary } from './citation-landscape';
 import {
+  applySurgicalPatchToContent,
+  computeCompactUnifiedDiff,
+  detectOverlappingPatchPreviews,
+  findUniqueExcerptMatch,
+  insertSeparator,
+  stripOuterBlankLines,
+  stripRepeatedInsertAnchor,
+} from './page-audit-patch';
+import {
   buildScreenshotNeedles,
   captureLiveWebSectionScreenshots,
   cleanScreenshotQuote,
@@ -525,117 +534,11 @@ export function verifyCompetitorQuotes(
   return verified;
 }
 
-/** Computes a compact, human-inspectable unified diff for the collapsed technical drawer. */
-export function computeCompactUnifiedDiff(
-  beforeText: string,
-  afterText: string,
-  startLineHint = 1,
-): string {
-  const beforeLines = beforeText.replace(/\r\n/g, '\n').split('\n');
-  const afterLines = afterText.replace(/\r\n/g, '\n').split('\n');
-
-  let prefix = 0;
-  while (
-    prefix < beforeLines.length &&
-    prefix < afterLines.length &&
-    beforeLines[prefix] === afterLines[prefix]
-  ) {
-    prefix += 1;
-  }
-
-  let suffix = 0;
-  while (
-    suffix < beforeLines.length - prefix &&
-    suffix < afterLines.length - prefix &&
-    beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
-
-  const ctxBefore = beforeLines.slice(Math.max(0, prefix - 2), prefix);
-  const removed = beforeLines.slice(prefix, beforeLines.length - suffix);
-  const added = afterLines.slice(prefix, afterLines.length - suffix);
-  const ctxAfter = beforeLines.slice(
-    beforeLines.length - suffix,
-    Math.min(beforeLines.length, beforeLines.length - suffix + 2),
-  );
-
-  const lineStart = Math.max(1, startLineHint + Math.max(0, prefix - 2));
-  const out: string[] = [
-    `@@ -${lineStart},${ctxBefore.length + removed.length + ctxAfter.length} +${lineStart},${ctxBefore.length + added.length + ctxAfter.length} @@`,
-  ];
-  for (const line of ctxBefore) out.push(`  ${line}`);
-  for (const line of removed) out.push(`- ${line}`);
-  for (const line of added) out.push(`+ ${line}`);
-  for (const line of ctxAfter) out.push(`  ${line}`);
-  return out.join('\n');
-}
-
-// Rows added after a table row, or items after a list item, continue that block: a blank
-// line between them would split the table or list. Anything else starts a new block.
-const TABLE_ROW = /^\s*\|/;
-const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/;
-function insertSeparator(matched: string, inserted: string, tail: string): string {
-  const last = matched.split('\n').pop() ?? '';
-  const first = inserted.split('\n')[0] ?? '';
-  const atLineEnd = tail === '' || tail.startsWith('\n');
-  const sameBlock = (TABLE_ROW.test(last) && TABLE_ROW.test(first)) || (LIST_ITEM.test(last) && LIST_ITEM.test(first));
-  return atLineEnd && sameBlock ? '\n' : '\n\n';
-}
-
-/** Deterministically applies a surgical section patch without disturbing any other line. */
-export function applySurgicalPatchToContent(
-  fullContent: string,
-  patch: Pick<SurgicalPatchOutput, 'insertionMode' | 'beforeExcerpt' | 'afterExcerpt'>,
-): { patchedContent: string; matchedIndex: number } {
-  const normalizedFull = fullContent.replace(/\r\n/g, '\n');
-  const normalizedBefore = patch.beforeExcerpt.replace(/\r\n/g, '\n').trim();
-  const normalizedAfter = patch.afterExcerpt.replace(/\r\n/g, '\n').trim();
-
-  if (!normalizedBefore) {
-    throw new Error('缺少可定位的原文锚点片段，无法安全应用局部修改。');
-  }
-
-  let idx = normalizedFull.indexOf(normalizedBefore);
-  let matchLen = normalizedBefore.length;
-
-  if (idx < 0) {
-    // Tolerant line-trimmed fallback so minor trailing spaces do not block safe patching
-    const needleLines = normalizedBefore.split('\n').map((l) => l.trim());
-    const hayLines = normalizedFull.split('\n');
-    for (let i = 0; i <= hayLines.length - needleLines.length; i += 1) {
-      let ok = true;
-      for (let j = 0; j < needleLines.length; j += 1) {
-        if (hayLines[i + j].trim() !== needleLines[j]) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) {
-        const prefixText = hayLines.slice(0, i).join('\n');
-        const matchedText = hayLines.slice(i, i + needleLines.length).join('\n');
-        idx = i === 0 ? 0 : prefixText.length + 1;
-        matchLen = matchedText.length;
-        break;
-      }
-    }
-  }
-
-  if (idx < 0) {
-    throw new Error('目标文件该区块内容已发生变化，未找到原定位片段；请重新生成预览后再应用。');
-  }
-
-  const head = normalizedFull.slice(0, idx);
-  const matched = normalizedFull.slice(idx, idx + matchLen);
-  const tail = normalizedFull.slice(idx + matchLen);
-
-  const patchedContent =
-    patch.insertionMode === 'insert_after'
-      ? `${head}${matched}${insertSeparator(matched, normalizedAfter, tail)}${normalizedAfter}${tail}`
-      : `${head}${normalizedAfter}${tail}`;
-
-  return { patchedContent, matchedIndex: idx };
-}
+export {
+  applySurgicalPatchToContent,
+  computeCompactUnifiedDiff,
+  detectOverlappingPatchPreviews,
+};
 
 /**
  * Excerpt around the finding's anchor. A tolerant match (quotes, dashes, spacing) returns the
@@ -905,21 +808,21 @@ export const sectionSurgicalPatcherAgent: AgentSpec<SectionPatcherInput, Surgica
   },
   validate(output, input) {
     const hay = input.section.content.replace(/\r\n/g, '\n');
-    const needle = output.beforeExcerpt.replace(/\r\n/g, '\n').trim();
-    if (!needle) return 'beforeExcerpt 不能为空。';
-    if (!hay.includes(needle)) {
-      const needleLines = needle.split('\n').map((l) => l.trim());
-      const hayLines = hay.split('\n').map((l) => l.trim());
-      let found = false;
-      for (let i = 0; i <= hayLines.length - needleLines.length; i += 1) {
-        if (needleLines.every((nl, j) => hayLines[i + j] === nl)) {
-          found = true;
-          break;
-        }
+    const needle = stripOuterBlankLines(output.beforeExcerpt);
+    if (!needle.trim()) return 'beforeExcerpt 不能为空。';
+    const match = findUniqueExcerptMatch(hay, needle);
+    if (match.status === 'not_found') {
+      return 'beforeExcerpt 必须逐字取自输入 section.content，以便安全精确替换。';
+    }
+    if (match.status === 'ambiguous') {
+      return 'beforeExcerpt 在当前区块中出现多次，请扩大为包含上下文的唯一原文片段。';
+    }
+    const rawAfter = stripOuterBlankLines(output.afterExcerpt);
+    if (output.insertionMode === 'insert_after') {
+      if (stripRepeatedInsertAnchor(needle, rawAfter) !== rawAfter) {
+        return 'insert_after 模式下 afterExcerpt 只能包含要新增的段落，不要重复抄写 beforeExcerpt。';
       }
-      if (!found) {
-        return 'beforeExcerpt 必须逐字取自输入 section.content，以便安全精确替换。';
-      }
+      if (!rawAfter.trim()) return 'afterExcerpt 不能为空。';
     }
     return null;
   },
@@ -1510,13 +1413,15 @@ export async function previewPageFindingPatch(
     },
   );
 
+  const previewBefore = stripOuterBlankLines(patchRes.output.beforeExcerpt);
+  const previewAfter = stripOuterBlankLines(patchRes.output.afterExcerpt);
   const previewAfterBlock =
     patchRes.output.insertionMode === 'insert_after'
-      ? `${patchRes.output.beforeExcerpt.trim()}\n\n${patchRes.output.afterExcerpt.trim()}`
-      : patchRes.output.afterExcerpt.trim();
+      ? `${previewBefore}${insertSeparator(previewBefore, previewAfter, '')}${previewAfter}`
+      : previewAfter;
 
   const unifiedDiff = computeCompactUnifiedDiff(
-    patchRes.output.beforeExcerpt.trim(),
+    previewBefore,
     previewAfterBlock,
     section.startLine,
   );
@@ -1606,29 +1511,53 @@ export async function previewPageFindingBatch(
     preferredProvider: options.preferredProvider,
     signal: options.signal,
     uiLanguage: existing.uiLanguage,
+    allowPartial: { minSuccess: 1 },
   });
 
   const nowIso = new Date().toISOString();
   const previewById = new Map<string, PageAuditFinding['patchPreview']>();
-  for (let i = 0; i < inputs.length; i += 1) {
-    const finding = inputs[i].finding;
-    const section = inputs[i].section;
+  const previewEntries: Array<{ findingId: string; sectionId: string; beforeExcerpt: string; sectionContent: string }> = [];
+  for (let i = 0; i < batchResults.results.length; i += 1) {
+    const inputIdx = batchResults.indices[i];
+    const finding = inputs[inputIdx].finding;
+    const section = inputs[inputIdx].section;
     const res = batchResults.results[i];
+    const previewBefore = stripOuterBlankLines(res.output.beforeExcerpt);
+    const previewAfter = stripOuterBlankLines(res.output.afterExcerpt);
     const previewAfterBlock =
       res.output.insertionMode === 'insert_after'
-        ? `${res.output.beforeExcerpt.trim()}\n\n${res.output.afterExcerpt.trim()}`
-        : res.output.afterExcerpt.trim();
+        ? `${previewBefore}${insertSeparator(previewBefore, previewAfter, '')}${previewAfter}`
+        : previewAfter;
     const unifiedDiff = computeCompactUnifiedDiff(
-      res.output.beforeExcerpt.trim(),
+      previewBefore,
       previewAfterBlock,
       section.startLine,
     );
+    previewEntries.push({
+      findingId: finding.id,
+      sectionId: section.id,
+      beforeExcerpt: res.output.beforeExcerpt,
+      sectionContent: section.content,
+    });
     previewById.set(finding.id, {
       ...res.output,
       unifiedDiff,
       generatedAt: nowIso,
       model: res.model,
     });
+  }
+
+  const overlappingIds = new Set(detectOverlappingPatchPreviews(previewEntries).flat());
+  if (overlappingIds.size > 0) {
+    const overlapNote = existing.uiLanguage === 'en'
+      ? ' (Note: overlaps another edit in this section; apply one at a time.)'
+      : '（提示：与同区块另一处改稿锚点重叠，建议逐条应用。）';
+    for (const id of overlappingIds) {
+      const preview = previewById.get(id);
+      if (preview && !preview.plainSummary.includes(overlapNote.trim())) {
+        previewById.set(id, { ...preview, plainSummary: `${preview.plainSummary}${overlapNote}` });
+      }
+    }
   }
 
   const updated: PageAuditRecord = {
@@ -1693,7 +1622,7 @@ export function applyPageFindingBatch(
     );
   }
 
-  let currentContent = resolved.markdown ?? fs.readFileSync(writableLocal, 'utf8');
+  let currentContent = fs.readFileSync(writableLocal, 'utf8');
   let mutated = false;
   const appliedIds: string[] = [];
   const errors: string[] = [];
@@ -1709,7 +1638,15 @@ export function applyPageFindingBatch(
       continue;
     }
     try {
-      const { patchedContent } = applySurgicalPatchToContent(currentContent, finding.patchPreview);
+      const liveSection = resolveFindingSection(parsePageSections(currentContent), finding);
+      if (!liveSection) {
+        errors.push(`「${finding.title}」：目标文件该区块已变化，未找到对应区块；请重新运行页面体检。`);
+        continue;
+      }
+      const { patchedContent } = applySurgicalPatchToContent(currentContent, finding.patchPreview, {
+        sectionRange: { startLine: liveSection.startLine, endLine: liveSection.endLine },
+        uiLanguage: existing.uiLanguage,
+      });
       currentContent = patchedContent;
       mutated = true;
       appliedIds.push(id);
@@ -1720,7 +1657,7 @@ export function applyPageFindingBatch(
 
   let writtenPath: string | null = null;
   if (mutated && appliedIds.length > 0) {
-    fs.writeFileSync(writableLocal, `${currentContent.trimEnd()}\n`, 'utf8');
+    fs.writeFileSync(writableLocal, currentContent, 'utf8');
     writtenPath = path.relative(process.cwd(), writableLocal).split(path.sep).join('/');
   }
 
@@ -1835,20 +1772,25 @@ export function publishPageFindingsToGitHub(
   const pushed = pushEditsToProjectRepo(projectId, `docs: improve ${repoPath} via OpenGEO`, (cloneDir) => {
     const filePath = path.join(cloneDir, repoPath);
     if (!fs.existsSync(filePath)) throw remoteChanged(findings[0].title);
-    let content = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+    let content = fs.readFileSync(filePath, 'utf8');
     let edited = false;
     for (const finding of findings) {
       const patch = finding.patchPreview!;
       // Already on GitHub (published earlier or by hand): adding it again would duplicate it.
-      if (content.includes(patch.afterExcerpt.replace(/\r\n/g, '\n').trim())) continue;
+      if (content.replace(/\r\n/g, '\n').includes(stripOuterBlankLines(patch.afterExcerpt))) continue;
+      const liveSection = resolveFindingSection(parsePageSections(content), finding);
+      if (!liveSection) throw remoteChanged(finding.title);
       try {
-        content = applySurgicalPatchToContent(content, patch).patchedContent;
+        content = applySurgicalPatchToContent(content, patch, {
+          sectionRange: { startLine: liveSection.startLine, endLine: liveSection.endLine },
+          uiLanguage: existing.uiLanguage,
+        }).patchedContent;
         edited = true;
       } catch {
         throw remoteChanged(finding.title);
       }
     }
-    if (edited) fs.writeFileSync(filePath, `${content.trimEnd()}\n`, 'utf8');
+    if (edited) fs.writeFileSync(filePath, content, 'utf8');
     return [repoPath];
   }, options);
 

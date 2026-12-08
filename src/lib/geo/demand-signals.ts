@@ -71,31 +71,30 @@ async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, fn: 
   return results;
 }
 
-async function safeFetchJson(fetcher: typeof fetch, url: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown | null> {
+async function safeFetchJson(fetcher: typeof fetch, url: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{ ok: boolean; data: unknown | null }> {
   try {
     const res = await fetcher(url, {
       ...init,
       headers: { 'User-Agent': USER_AGENT, ...(init.headers ?? {}) },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
-    return await res.json();
+    if (!res.ok) return { ok: false, data: null };
+    return { ok: true, data: await res.json() };
   } catch {
-    return null;
+    return { ok: false, data: null };
   }
 }
 
-async function safeFetchText(fetcher: typeof fetch, url: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<string | null> {
+async function safeFetchText(fetcher: typeof fetch, url: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{ ok: boolean; text: string | null }> {
   try {
     const res = await fetcher(url, {
       headers: { 'User-Agent': USER_AGENT, Accept: 'text/plain, application/xml, text/xml;q=0.9, */*;q=0.1' },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
-    const text = await res.text();
-    return text.slice(0, 600_000);
+    if (!res.ok) return { ok: false, text: null };
+    return { ok: true, text: (await res.text()).slice(0, 600_000) };
   } catch {
-    return null;
+    return { ok: false, text: null };
   }
 }
 
@@ -138,7 +137,8 @@ export function buildAutocompletePrefixes(input: {
       const lower = seed.toLowerCase();
       push(lower.startsWith('best ') ? `${seed} ` : `best ${seed} `);
       if (!/\b(tool|tools|software|platform|app)\b/i.test(seed)) push(`${seed} tools`);
-      push(`free ${seed} `);
+      push(`${seed} pricing`);
+      push(`${seed} for teams`);
     }
     for (const pain of pains) {
       const lower = pain.toLowerCase();
@@ -153,16 +153,20 @@ export function buildAutocompletePrefixes(input: {
   return prefixes.slice(0, 18);
 }
 
-async function fetchGoogleAutocomplete(fetcher: typeof fetch, prefix: string, lang: 'en' | 'zh'): Promise<string[]> {
+async function fetchGoogleAutocomplete(fetcher: typeof fetch, prefix: string, lang: 'en' | 'zh'): Promise<{ ok: boolean; items: string[] }> {
   const hl = lang === 'zh' ? 'zh-CN' : 'en';
   const gl = lang === 'zh' ? 'cn' : 'us';
   const url = `https://suggestqueries.google.com/complete/search?client=firefox&hl=${hl}&gl=${gl}&q=${encodeURIComponent(prefix)}`;
-  const data = await safeFetchJson(fetcher, url);
-  if (!Array.isArray(data) || !Array.isArray(data[1])) return [];
-  return data[1]
-    .filter((item): item is string => typeof item === 'string')
-    .map(cleanKeyword)
-    .filter(item => item.length >= 3);
+  const res = await safeFetchJson(fetcher, url);
+  if (!res.ok) return { ok: false, items: [] };
+  if (!Array.isArray(res.data) || !Array.isArray(res.data[1])) return { ok: true, items: [] };
+  return {
+    ok: true,
+    items: res.data[1]
+      .filter((item): item is string => typeof item === 'string')
+      .map(cleanKeyword)
+      .filter(item => item.length >= 3),
+  };
 }
 
 function extractCompetitorCandidatesFromSuggestions(suggestions: string[], knownNames: Set<string>): string[] {
@@ -204,11 +208,12 @@ export function slugToTopic(rawUrl: string): string | null {
   }
 }
 
-async function fetchCompetitorSitemapTopics(fetcher: typeof fetch, domain: string): Promise<{ topic: string; url: string }[]> {
+async function fetchCompetitorSitemapTopics(fetcher: typeof fetch, domain: string): Promise<{ ok: boolean; topics: { topic: string; url: string }[] }> {
   const sitemapCandidates: string[] = [];
-  const robots = await safeFetchText(fetcher, `https://${domain}/robots.txt`, 5000);
-  if (robots) {
-    for (const match of robots.matchAll(/^\s*sitemap:\s*(https?:\/\/\S+)/gim)) {
+  const robotsRes = await safeFetchText(fetcher, `https://${domain}/robots.txt`, 5000);
+  let anyFetchOk = robotsRes.ok;
+  if (robotsRes.text) {
+    for (const match of robotsRes.text.matchAll(/^\s*sitemap:\s*(https?:\/\/\S+)/gim)) {
       const candidate = match[1].trim();
       if (!sitemapCandidates.includes(candidate)) sitemapCandidates.push(candidate);
     }
@@ -219,20 +224,23 @@ async function fetchCompetitorSitemapTopics(fetcher: typeof fetch, domain: strin
 
   let pageUrls: string[] = [];
   for (const smUrl of sitemapCandidates.slice(0, 4)) {
-    const xml = await safeFetchText(fetcher, smUrl, 6000);
+    const xmlRes = await safeFetchText(fetcher, smUrl, 6000);
+    if (xmlRes.ok) anyFetchOk = true;
+    const xml = xmlRes.text;
     if (!xml || !xml.includes('<loc>')) continue;
     const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map(m => m[1].trim());
     if (!locs.length) continue;
     const subSitemaps = locs.filter(l => /\.xml(?:\?.*)?$/i.test(l));
     if (subSitemaps.length > 0 && subSitemaps.length >= locs.length * 0.6) {
       const prioritized = [
-        ...subSitemaps.filter(s => /post|blog|compare|vs|alt|tool|guide|page/i.test(s)),
-        ...subSitemaps.filter(s => !/post|blog|compare|vs|alt|tool|guide|page/i.test(s)),
+        ...subSitemaps.filter(s => /compare|vs|alt|pricing|product|post|blog|tool|guide|page/i.test(s)),
+        ...subSitemaps.filter(s => !/compare|vs|alt|pricing|product|post|blog|tool|guide|page/i.test(s)),
       ].slice(0, 3);
       for (const sub of prioritized) {
-        const subXml = await safeFetchText(fetcher, sub, 5000);
-        if (!subXml) continue;
-        for (const m of subXml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) pageUrls.push(m[1].trim());
+        const subRes = await safeFetchText(fetcher, sub, 5000);
+        if (subRes.ok) anyFetchOk = true;
+        if (!subRes.text) continue;
+        for (const m of subRes.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) pageUrls.push(m[1].trim());
       }
     } else {
       pageUrls = locs;
@@ -240,9 +248,9 @@ async function fetchCompetitorSitemapTopics(fetcher: typeof fetch, domain: strin
     if (pageUrls.length) break;
   }
 
-  // Prioritize comparison/alternative/tool/guide/blog pages, dedupe by slug topic
+  // Prioritize comparison/alternative/pricing pages clearly above generic blog posts, dedupe by slug topic
   const highIntent = pageUrls.filter(u =>
-    /\/(vs|compare|comparison|alternative|alternatives|tools|guides?|blog|use-cases?|solutions?)\//i.test(u)
+    /\/(vs|compare|comparison|alternative|alternatives|pricing|plans|integrations|tools|guides?|blog|use-cases?|solutions?)(?:\/|$)/i.test(u)
   );
   const pool = highIntent.length >= 5 ? highIntent : pageUrls;
   const seen = new Set<string>();
@@ -252,8 +260,10 @@ async function fetchCompetitorSitemapTopics(fetcher: typeof fetch, domain: strin
       const topic = slugToTopic(url);
       if (!topic) return null;
       let rank = 1;
-      if (/\/(vs|compare|comparison|alternative|alternatives)\//i.test(url) || /\b(vs|alternative|alternatives|best|pricing|how to)\b/i.test(topic)) rank += 4;
-      if (/\/(tools|guides?)\//i.test(url)) rank += 2;
+      if (/\/(vs|compare|comparison|alternative|alternatives|pricing)(?:\/|$)/i.test(url)) rank += 6;
+      else if (/\b(vs|alternative|alternatives|best|pricing|how to)\b/i.test(topic)) rank += 4;
+      if (/\/(tools|guides?|integrations|use-cases?|solutions?)(?:\/|$)/i.test(url)) rank += 2;
+      if (/\/blog\//i.test(url)) rank -= 2;
       if (/\.(md|xml|json)$/i.test(url)) rank -= 2;
       return { topic, url, rank };
     })
@@ -267,21 +277,22 @@ async function fetchCompetitorSitemapTopics(fetcher: typeof fetch, domain: strin
     out.push({ topic: item.topic, url: item.url });
     if (out.length >= 15) break;
   }
-  return out;
+  return { ok: anyFetchOk, topics: out };
 }
 
-async function fetchHnTopics(fetcher: typeof fetch, query: string): Promise<{ title: string; url: string; points: number }[]> {
+async function fetchHnTopics(fetcher: typeof fetch, query: string): Promise<{ ok: boolean; stories: { title: string; url: string; points: number }[] }> {
   const url = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(query)}&tags=story&hitsPerPage=6`;
-  const data = await safeFetchJson(fetcher, url) as { hits?: Array<{ title?: string; points?: number; num_comments?: number; objectID?: string }> } | null;
-  if (!data?.hits) return [];
-  return data.hits
-    .filter(h => typeof h.title === 'string' && h.title.trim().length >= 8 && ((h.points ?? 0) >= 2 || (h.num_comments ?? 0) >= 2))
-    .map(h => ({
-      title: cleanKeyword(h.title!),
-      url: `https://news.ycombinator.com/item?id=${h.objectID ?? ''}`,
-      points: h.points ?? 0,
-    }))
-    .slice(0, 5);
+  const res = await safeFetchJson(fetcher, url);
+  if (!res.ok) return { ok: false, stories: [] };
+  const data = res.data as { hits?: Array<{ title?: string; points?: number; num_comments?: number; objectID?: string }> } | null;
+  if (!data?.hits) return { ok: true, stories: [] };
+  return {
+    ok: true,
+    stories: data.hits
+      .filter(h => typeof h.title === 'string' && h.title.trim().length >= 8 && ((h.points ?? 0) >= 2 || (h.num_comments ?? 0) >= 2))
+      .map(h => ({ title: cleanKeyword(h.title!), url: `https://news.ycombinator.com/item?id=${h.objectID ?? ''}`, points: h.points ?? 0 }))
+      .slice(0, 5),
+  };
 }
 
 type DfsResponse = {
@@ -355,7 +366,7 @@ function computeSignalScore(sig: {
   const lower = sig.keyword.toLowerCase();
 
   // High-intent commercial & problem patterns
-  if (/\b(best|top|alternative|alternatives|vs|pricing|tool|tools|software|tracker|platform)\b|推荐|替代|对比|工具/.test(lower)) {
+  if (/\b(best|top|alternative|alternatives|vs|pricing|tool|tools|software|platform)\b|推荐|替代|对比|工具/.test(lower)) {
     score += 18;
   }
   if (/\b(how to|why does|guide)\b|怎么|如何/.test(lower)) {
@@ -452,24 +463,20 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
   const knownCompetitorKeys = new Set(competitors.map(c => normalizeKey(c.name)).filter(Boolean));
 
   // Track A1: Google Autocomplete
-  const prefixes = buildAutocompletePrefixes({
-    seeds: input.seeds,
-    painVerbs: input.painVerbs,
-    competitors,
-    targetLanguage: lang,
-  });
+  const prefixes = buildAutocompletePrefixes({ seeds: input.seeds, painVerbs: input.painVerbs, competitors, targetLanguage: lang });
   const acBatches = await mapWithConcurrency(prefixes, 4, prefix => fetchGoogleAutocomplete(fetcher, prefix, lang));
-  const allAutocomplete = acBatches.flat();
-  for (const suggestion of allAutocomplete) {
-    upsert({ source: 'google_autocomplete', keyword: suggestion });
+  const acFailed = acBatches.filter(b => !b.ok).length;
+  if (prefixes.length > 0 && acFailed > 0) {
+    warnings.push(acFailed === prefixes.length ? 'Google Autocomplete fetch failed for all queries.' : `Google Autocomplete fetch failed for ${acFailed}/${prefixes.length} queries.`);
   }
+  const allAutocomplete = acBatches.flatMap(b => b.items);
+  for (const suggestion of allAutocomplete) upsert({ source: 'google_autocomplete', keyword: suggestion });
   const discoveredCompetitors = extractCompetitorCandidatesFromSuggestions(allAutocomplete, knownCompetitorKeys);
 
   // Track A2: Competitor robots.txt / Sitemap topics
-  const sitemapResults = await mapWithConcurrency(validDomains, 3, async domain => ({
-    domain,
-    topics: await fetchCompetitorSitemapTopics(fetcher, domain),
-  }));
+  const sitemapResults = await mapWithConcurrency(validDomains, 3, async domain => ({ domain, ...(await fetchCompetitorSitemapTopics(fetcher, domain)) }));
+  const failedDomains = sitemapResults.filter(r => !r.ok).map(r => r.domain);
+  if (failedDomains.length > 0) warnings.push(`Competitor sitemap fetch failed for: ${failedDomains.join(', ')}.`);
   let competitorSignalsFound = 0;
   for (const { domain, topics } of sitemapResults) {
     for (const item of topics) {
@@ -482,9 +489,9 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
   if (input.includeHn !== false && lang === 'en') {
     const hnSeeds = input.seeds.map(cleanKeyword).filter(Boolean).slice(0, 3);
     const hnBatches = await mapWithConcurrency(hnSeeds, 3, seed => fetchHnTopics(fetcher, seed));
-    for (const story of hnBatches.flat()) {
-      upsert({ source: 'hn_discussion', keyword: story.title, url: story.url });
-    }
+    const hnFailed = hnBatches.filter(b => !b.ok).length;
+    if (hnSeeds.length > 0 && hnFailed > 0) warnings.push(`HN Algolia fetch failed for ${hnFailed}/${hnSeeds.length} queries.`);
+    for (const story of hnBatches.flatMap(b => b.stories)) upsert({ source: 'hn_discussion', keyword: story.title, url: story.url });
   }
 
   // L2 -> L1 Self-Correction Fuse (max 1 bounded pass):
@@ -495,9 +502,7 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
       lang === 'zh' ? [`${name} 替代`, `${name} 对比`] : [`${name} alternatives`, `${name} pricing`, `${name} vs `]
     );
     const fallbackBatches = await mapWithConcurrency(fallbackPrefixes, 4, prefix => fetchGoogleAutocomplete(fetcher, prefix, lang));
-    for (const suggestion of fallbackBatches.flat()) {
-      upsert({ source: 'google_autocomplete', keyword: suggestion });
-    }
+    for (const suggestion of fallbackBatches.flatMap(b => b.items)) upsert({ source: 'google_autocomplete', keyword: suggestion });
   }
 
   // Track B: Optional DataForSEO Pro Enhancement (strictly budget-capped)
@@ -594,7 +599,7 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
       }
     }
 
-    if (rankedSuccessCount === 0 && validDomains.length > 0 && warnings.length === 0) {
+    if (rankedSuccessCount === 0 && validDomains.length > 0 && !warnings.some(w => w.startsWith('DataForSEO'))) {
       warnings.push('No DataForSEO ranked keywords returned for the provided competitor domains.');
     }
   }

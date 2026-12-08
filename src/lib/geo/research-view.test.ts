@@ -44,7 +44,10 @@ function makeQuestion(
   };
 }
 
-function makeBatch(questions: ResearchQuestion[]): ResearchBatch {
+function makeBatch(
+  questions: ResearchQuestion[],
+  answerAudits: ResearchBatch['answerAudits'] = [],
+): ResearchBatch {
   return {
     id: 'batch-test',
     date: '2026-11-14',
@@ -57,6 +60,7 @@ function makeBatch(questions: ResearchQuestion[]): ResearchBatch {
     reviewPath: '',
     questions,
     deferredQuestions: [],
+    answerAudits,
     nextStep: '',
   };
 }
@@ -306,7 +310,38 @@ test('extractOverviewGapSources prioritizes awesome lists and community threads,
   ]);
 
   const gapSources = extractOverviewGapSources(
-    makeBatch([q1]),
+    makeBatch([q1], [
+      {
+        projectId: 'proj-1',
+        batchId: 'batch-test',
+        questionId: 'Q1',
+        engine: 'chatgpt',
+        language: 'en',
+        recordedAt: '2026-11-14T10:00:00.000Z',
+        mention: 'no',
+        citation: 'no',
+        mentionEvidence: '',
+        citationEvidence: '',
+        officialUrls: [],
+        evidencePath: '',
+        answerComplete: true,
+      },
+      {
+        projectId: 'proj-1',
+        batchId: 'batch-test',
+        questionId: 'Q1',
+        engine: 'google',
+        language: 'en',
+        recordedAt: '2026-11-14T10:00:00.000Z',
+        mention: 'no',
+        citation: 'no',
+        mentionEvidence: '',
+        citationEvidence: '',
+        officialUrls: [],
+        evidencePath: '',
+        answerComplete: true,
+      },
+    ]),
     { repositoryUrl: 'https://github.com/cooleryu/opengeo' },
     { language: 'en', limit: 5 },
   );
@@ -324,4 +359,47 @@ test('extractOverviewGapSources prioritizes awesome lists and community threads,
   assert.equal(gapSources[2].kind, 'competitor');
   assert.equal(gapSources[2].title, 'peec.ai');
   assert.equal(gapSources[2].actionHint, 'inspect');
+});
+
+test('extractOverviewGapSources keeps only audited mention=no observations and skips yes, unknown, and unaudited answers', () => {
+  const qNo = makeQuestion('Q-no', 'Missed prompt', [
+    { engine: 'chatgpt', sources: [{ title: 'Missed Competitor', url: 'https://missed-comp.io/guide', kind: 'other' }] },
+  ]);
+  const qYes = makeQuestion('Q-yes', 'Covered prompt', [
+    { engine: 'chatgpt', sources: [{ title: 'Covered Competitor', url: 'https://covered-comp.io/guide', kind: 'other' }] },
+  ]);
+  const qUnknown = makeQuestion('Q-unk', 'Unknown prompt', [
+    { engine: 'chatgpt', sources: [{ title: 'Unknown Competitor', url: 'https://unknown-comp.io/guide', kind: 'other' }] },
+  ]);
+  const qUnaudited = makeQuestion('Q-raw', 'Unaudited prompt', [
+    { engine: 'chatgpt', sources: [{ title: 'Unaudited Competitor', url: 'https://unaudited-comp.io/guide', kind: 'other' }] },
+  ]);
+
+  const auditFor = (questionId: string, mention: 'yes' | 'no' | 'unknown') => ({
+    projectId: 'proj-1',
+    batchId: 'batch-test',
+    questionId,
+    engine: 'chatgpt' as const,
+    language: 'en' as const,
+    recordedAt: '2026-11-14T10:00:00.000Z',
+    mention,
+    citation: 'no' as const,
+    mentionEvidence: '',
+    citationEvidence: '',
+    officialUrls: [],
+    evidencePath: '',
+    answerComplete: true,
+  });
+
+  const gaps = extractOverviewGapSources(
+    makeBatch([qNo, qYes, qUnknown, qUnaudited], [
+      auditFor('Q-no', 'no'),
+      auditFor('Q-yes', 'yes'),
+      auditFor('Q-unk', 'unknown'),
+    ]),
+    { siteUrl: 'https://acme.dev' },
+    { language: 'en', limit: 10 },
+  );
+
+  assert.deepEqual(gaps.map((g) => g.subtitle), ['missed-comp.io']);
 });

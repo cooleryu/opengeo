@@ -20,6 +20,7 @@ export interface ExternalExportOptions {
   markdown: string;
   destination: string;
   repositoryUrl?: string;
+  siteUrl?: string;
   branch?: string;
   stripLeadingH1?: boolean;
   convertMermaidToSteps?: boolean;
@@ -243,11 +244,40 @@ function extractHtmlImgTagAttrs(rawTag: string): { src: string; alt: string } | 
   return { src, alt: altMatch?.[1]?.trim() || '' };
 }
 
+function normalizeSiteOrigin(siteUrl?: string): URL | null {
+  const cleaned = (siteUrl || '').trim();
+  if (!cleaned) return null;
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveAgainstSiteUrl(rawTarget: string, destination: string, siteOrigin: URL): string | null {
+  if (rawTarget.startsWith('/')) {
+    try {
+      return new URL(rawTarget, siteOrigin.origin).toString();
+    } catch {
+      return null;
+    }
+  }
+  const rel = resolveRelativeRepoTarget(rawTarget, destination);
+  if (!rel) return null;
+  try {
+    return new URL(`/${rel.repoPath}${rel.hash}`, siteOrigin.origin).toString();
+  } catch {
+    return null;
+  }
+}
+
 export function buildExternalMarkdown(options: ExternalExportOptions): string {
   const branch = (options.branch || 'main').trim() || 'main';
   const stripLeadingH1 = options.stripLeadingH1 ?? true;
   const convertMermaidToSteps = options.convertMermaidToSteps ?? false;
   const repoSlug = extractGitHubRepoSlug(options.repositoryUrl);
+  const siteBase = normalizeSiteOrigin(options.siteUrl);
 
   let text = (options.markdown || '').replace(/\r\n/g, '\n');
   if (stripLeadingH1) {
@@ -262,6 +292,9 @@ export function buildExternalMarkdown(options: ExternalExportOptions): string {
       if (rel) {
         return `https://raw.githubusercontent.com/${repoSlug}/${branch}/${rel.repoPath}`;
       }
+    } else if (siteBase) {
+      const resolved = resolveAgainstSiteUrl(trimmed, options.destination, siteBase);
+      if (resolved) return resolved;
     }
     return trimmed;
   };
@@ -274,6 +307,9 @@ export function buildExternalMarkdown(options: ExternalExportOptions): string {
       if (rel) {
         return `https://github.com/${repoSlug}/blob/${branch}/${rel.repoPath}${rel.hash}`;
       }
+    } else if (siteBase) {
+      const resolved = resolveAgainstSiteUrl(trimmed, options.destination, siteBase);
+      if (resolved) return resolved;
     }
     return trimmed;
   };

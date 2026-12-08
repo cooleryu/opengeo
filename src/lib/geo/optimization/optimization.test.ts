@@ -19,6 +19,7 @@ import {
   resolveProjectScenario,
   resolveWriterArchetypeFile,
 } from './agents';
+import { buildCodingAgentEvidenceBrief } from './evidence-brief';
 import {
   buildExternalMarkdown,
   buildExternalRichHtml,
@@ -1282,6 +1283,45 @@ test('exports external articles with public GitHub raw image URLs, step cards fo
   );
   assert.ok(richHtml.includes('<blockquote><p><strong>Workflow Overview</strong></p>\n<ol>'));
   assert.ok(richHtml.includes('<table><thead><tr><th>Tool</th><th>Best for</th></tr></thead><tbody><tr><td><strong>OpenGEO</strong></td><td>Local captures</td></tr></tbody></table>'));
+
+  // Non-repo website fallback: relative image and link resolve against siteUrl when repositoryUrl is absent
+  const siteExport = buildExternalMarkdown({
+    markdown: '# Pricing Guide\n\n![Dashboard](/images/dashboard.png)\n\nSee [Plans](../pricing) for details.',
+    destination: 'blog/pricing-guide.md',
+    siteUrl: 'https://www.acme.com/product',
+  });
+  assert.ok(siteExport.includes('![Dashboard](https://www.acme.com/images/dashboard.png)'));
+  assert.ok(siteExport.includes('[Plans](https://www.acme.com/pricing)'));
+
+  const saasBrief = buildCodingAgentEvidenceBrief({
+    projectName: 'Acme Cloud',
+    siteUrl: 'https://www.acme.com',
+    deliverable: {
+      id: 'del-saas',
+      projectId: 'proj-saas',
+      runId: 'run-saas',
+      priority: 1,
+      kind: 'update_asset',
+      format: 'rich_markdown',
+      status: 'ready',
+      title: 'Update Pricing Page',
+      targetAssetId: null,
+      destination: 'https://www.acme.com/pricing',
+      audienceAndGoal: 'Answer buyer pricing questions',
+      writingBrief: 'Answer buyer pricing questions',
+      questionIds: [],
+      beforeContent: '',
+      afterContent: '',
+      mediaManifest: [],
+      companionFiles: [],
+      review: null,
+      appliedRecord: null,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+  });
+  assert.match(saasBrief, /verified public pages and project facts/);
+  assert.doesNotMatch(saasBrief, /real files in this workspace/);
 });
 
 test('finalizeOptimizationBrowserRetest transitions awaiting_retest -> remeasuring -> completed and matches en baseline', async () => {

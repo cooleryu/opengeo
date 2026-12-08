@@ -49,6 +49,10 @@ export function polishThreadTitle(title: string): string {
   return DANGLING_WORD_RE.test(clean) ? `${clean}…` : clean;
 }
 
+function isOpenSourceProject(project: WorkerContext['project']): boolean {
+  return Boolean(project.repositoryUrl?.trim());
+}
+
 const replyAgent: AgentSpec<ReplyInput, z.infer<typeof communityReplyModelSchema>> = {
   id: 'action-card-community-reply',
   title: 'Community Reply Worker',
@@ -58,13 +62,18 @@ const replyAgent: AgentSpec<ReplyInput, z.infer<typeof communityReplyModelSchema
   maxTokens: 16384,
   outputSchema: communityReplyModelSchema,
   buildPrompt(input) {
+    const isOpenSource = isOpenSourceProject(input.ctx.project);
     return {
       system: [
-        'You draft one helpful reply per thread, written by the project maintainer.',
+        isOpenSource
+          ? 'You draft one helpful reply per thread, written by the project maintainer.'
+          : `You draft one helpful reply per thread, written by someone on the ${input.ctx.project.name} team.`,
         'When `source.status` is "fetched": answer what the poster actually asked in `source.op.body`; do not repeat points already made in `source.replies`; add one concrete thing they missed.',
         'When `source.status` is "title_only": the thread text could not be read. Answer only what the title asks, keep it general, and never refer to details of the post or its replies.',
         'Name the project once, near the end, with a single link (repositoryUrl or siteUrl). No marketing tone, no headings, 60-160 words.',
-        '`disclosure` is one honest sentence saying the author maintains the project. `angle` is a short {en, zh} label naming the reply\'s main point.',
+        isOpenSource
+          ? '`disclosure` is one honest sentence saying the author maintains the project. `angle` is a short {en, zh} label naming the reply\'s main point.'
+          : '`disclosure` is one honest sentence saying the author works on the product team. `angle` is a short {en, zh} label naming the reply\'s main point.',
         'Return one item per input thread with the same `url`.',
         `${WHY_RULE} Here the action is replying in these cited community threads — explain why adding a useful answer on those specific platforms puts the project into AI answers.`,
         languageRules(input.targetLanguage),
@@ -206,11 +215,16 @@ const outreachEmailAgent: AgentSpec<OutreachInput, z.infer<typeof outreachEmailM
   maxTokens: 16384,
   outputSchema: outreachEmailModelSchema,
   buildPrompt(input) {
+    const isOpenSource = isOpenSourceProject(input.ctx.project);
     return {
       system: [
-        'You write one concise, polite English pitch email per unique publication in `sites`, from the maintainer of `ctx.project.name`.',
+        isOpenSource
+          ? 'You write one concise, polite English pitch email per unique publication in `sites`, from the maintainer of `ctx.project.name`.'
+          : 'You write one concise, polite English pitch email per unique publication in `sites`, from a team member at `ctx.project.name`.',
         'If a publication has multiple cited articles in `articles`, mention them together in ONE email — never ask to email the same site twice.',
-        'Sound like a real indie maintainer, never a mass outreach bot: greet cleanly ("Hi editorial team," or "Hi <Brand> team," — never raw domain names like "Hi example.com team,"), keep subjects short without quoting raw site suffixes, reference what their guide covers from `headings`/`excerpt` when available, and explain clearly why adding this project makes their roundup more complete.',
+        isOpenSource
+          ? 'Sound like a real indie maintainer, never a mass outreach bot: greet cleanly ("Hi editorial team," or "Hi <Brand> team," — never raw domain names like "Hi example.com team,"), keep subjects short without quoting raw site suffixes, reference what their guide covers from `headings`/`excerpt` when available, and explain clearly why adding this project makes their roundup more complete.'
+          : 'Sound like a real product founder or team member, never a mass outreach bot: greet cleanly ("Hi editorial team," or "Hi <Brand> team," — never raw domain names like "Hi example.com team,"), keep subjects short without quoting raw site suffixes, reference what their guide covers from `headings`/`excerpt` when available, and explain clearly why adding this product makes their roundup more complete.',
         '`blurb` is 1-2 complete English sentences (<= 220 chars, complete grammar, never truncated) summarizing the project for an editor to paste.',
         'Return one item per input site with the exact matching `siteName`.',
         `${WHY_RULE} Here the action is pitching these cited roundup publications — explain that AI models rely on these roundup articles when recommending tools, so getting added puts the project into AI answers.`,
@@ -226,8 +240,9 @@ const outreachEmailAgent: AgentSpec<OutreachInput, z.infer<typeof outreachEmailM
   },
 };
 
-function buildFallbackEmail(site: OutreachSiteBrief, ctx: WorkerContext): OutreachEmailPayload['targets'][number] {
+export function buildFallbackEmail(site: OutreachSiteBrief, ctx: WorkerContext): OutreachEmailPayload['targets'][number] {
   const project = ctx.project;
+  const isOpenSource = isOpenSourceProject(project);
   const productUrl = project.siteUrl || project.repositoryUrl;
   const blurb = cleanCompleteSentence(project.englishSummary || project.description, 220);
   const primary = site.articles[0];
@@ -237,16 +252,22 @@ function buildFallbackEmail(site: OutreachSiteBrief, ctx: WorkerContext): Outrea
     : `your guide "${primary.title}" (${primary.url})`;
   const brandLabel = site.siteName.split('.')[0];
   const greetingName = brandLabel.charAt(0).toUpperCase() + brandLabel.slice(1);
+  const introLine = isOpenSource
+    ? `I came across ${articleList}. Most tools in similar roundups are paid cloud platforms — if you refresh the list, an open-source, self-hosted option could round out the comparison for technical readers.`
+    : `I came across ${articleList}. If you refresh the comparison, ${project.name} may be a useful addition for readers evaluating options in this space.`;
+  const disclosureLine = isOpenSource
+    ? `Disclosure: I maintain ${project.name}. Happy to share any technical details if helpful — no pressure either way.`
+    : `Disclosure: I'm with the ${project.name} team. Happy to share product details or access if helpful — no pressure either way.`;
   const body = [
     `Hi ${greetingName} editorial team,`,
     '',
-    `I came across ${articleList}. Most tools in similar roundups are paid cloud platforms — if you refresh the list, an open-source, self-hosted option could round out the comparison for technical readers.`,
+    introLine,
     '',
     `Short summary you are welcome to adapt:`,
     `- ${project.name}${productUrl ? ` (${productUrl})` : ''}: ${blurb}`,
     ...(project.screenshotUrl ? [`- Product screenshot: ${project.screenshotUrl}`] : []),
     '',
-    `Disclosure: I maintain ${project.name}. Happy to share any technical details if helpful — no pressure either way.`,
+    disclosureLine,
   ].join('\n');
   return {
     siteName: site.siteName,
@@ -254,7 +275,9 @@ function buildFallbackEmail(site: OutreachSiteBrief, ctx: WorkerContext): Outrea
     articleUrl: primary.url,
     articles: site.articles.map((a) => ({ title: a.title, url: a.url })),
     ...(site.contactHint ? { contactHint: site.contactHint } : {}),
-    subject: `Open-source option for "${primary.title}"`,
+    subject: isOpenSource
+      ? `Open-source option for "${primary.title}"`
+      : `Suggestion for "${primary.title}"`,
     body,
     blurb,
   };

@@ -612,15 +612,26 @@ export function extractOverviewGapSources(
 
   const limit = Math.max(1, options?.limit ?? 5);
   const targetEngine = options?.engine ?? 'all';
-  const engines =
-    targetEngine === 'all' ? getBatchResearchEngines(batch) : [targetEngine];
+  const engines = targetEngine === 'all' ? getBatchResearchEngines(batch) : [targetEngine];
   const language = options?.language;
-  const ownedProject = project
-    ? {
-        repositoryUrl: project.repositoryUrl ?? '',
-        siteUrl: project.siteUrl ?? '',
-      }
-    : null;
+  const ownedProject = project ? { repositoryUrl: project.repositoryUrl ?? '', siteUrl: project.siteUrl ?? '' } : null;
+  const audits = batch.answerAudits ?? [];
+  if (!audits.length) return [];
+
+  const isMissedObservation = (questionId: string, obs: ResearchObservation): boolean => {
+    const evPath = obs.answerPath ?? obs.evidencePath;
+    const matched = audits.filter(
+      (a) =>
+        a.projectId === batch.projectId &&
+        a.batchId === batch.id &&
+        a.questionId === questionId &&
+        a.engine === obs.engine &&
+        a.language === obs.language &&
+        a.recordedAt === obs.recordedAt &&
+        a.evidencePath === evPath,
+    );
+    return matched.length === 1 && matched[0].mention === 'no';
+  };
 
   const map = new Map<
     string,
@@ -639,21 +650,16 @@ export function extractOverviewGapSources(
   for (const question of batch.questions) {
     for (const engine of engines) {
       const matching = question.observations.filter(
-        (obs) =>
-          obs.engine === engine &&
-          obs.entryType === 'web_answer' &&
-          (!language || obs.language === language),
+        (obs) => obs.engine === engine && obs.entryType === 'web_answer' && (!language || obs.language === language),
       );
-      const pool =
-        matching.length > 0
-          ? matching
-          : question.observations.filter(
-              (obs) => obs.engine === engine && obs.entryType === 'web_answer',
-            );
-      if (!pool.length) continue;
+      const pool = matching.length > 0
+        ? matching
+        : question.observations.filter((obs) => obs.engine === engine && obs.entryType === 'web_answer');
+      const missedPool = pool.filter((obs) => isMissedObservation(question.id, obs));
+      if (!missedPool.length) continue;
 
       const seenInQuestion = new Set<string>();
-      for (const obs of pool) {
+      for (const obs of missedPool) {
         for (const ref of obs.sources ?? []) {
         const rawTitle = (ref?.title ?? '').replace(/\s+/g, ' ').trim();
         if (!rawTitle || !isUsefulOutreachTitle(rawTitle)) continue;
@@ -661,21 +667,9 @@ export function extractOverviewGapSources(
         if (!normalized) continue;
         if (ownedProject && isProjectOwnedUrl(normalized.url, ownedProject)) continue;
 
-        const gh =
-          normalized.host === 'github.com'
-            ? parseGitHubRepoUrl(normalized.url, { allowSubpaths: true })
-            : null;
-
-        const displayHost = inferDisplayHost(
-          normalized.host,
-          rawTitle,
-          normalized.url,
-        );
-        const kind = classifyOverviewGapKind(
-          rawTitle,
-          normalized.url,
-          normalized.host,
-        );
+        const gh = normalized.host === 'github.com' ? parseGitHubRepoUrl(normalized.url, { allowSubpaths: true }) : null;
+        const displayHost = inferDisplayHost(normalized.host, rawTitle, normalized.url);
+        const kind = classifyOverviewGapKind(rawTitle, normalized.url, normalized.host);
         const title = cleanGapTitle(rawTitle, normalized.url, normalized.host);
 
         let dedupKey: string;
@@ -689,9 +683,7 @@ export function extractOverviewGapSources(
         if (seenInQuestion.has(dedupKey)) continue;
         seenInQuestion.add(dedupKey);
 
-        const subtitle = gh
-          ? 'github.com'
-          : displayHost;
+        const subtitle = gh ? 'github.com' : displayHost;
 
         const existing = map.get(dedupKey);
         if (!existing) {

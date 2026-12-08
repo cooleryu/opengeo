@@ -22,16 +22,19 @@ import {
   cleanScreenshotQuote,
   computeCompactUnifiedDiff,
   computeCompetitorPosition,
+  detectOverlappingPatchPreviews,
   extractKeySiteLinks,
   extractStructuredMarkdownFromHtml,
   markPageAuditFindingsLive,
   normalizeScreenshotText,
   parsePageSections,
+  previewPageFindingBatch,
   publishPageFindingsToGitHub,
   readAuditContentSnapshot,
   readLatestPageAudit,
   resolveFindingSection,
   salvageAuditFindings,
+  sectionSurgicalPatcherAgent,
   summarizePageFacts,
   verifyCompetitorQuotes,
   type AnswerShardItem,
@@ -798,5 +801,227 @@ test('screenshot pure helpers fold typographic punctuation and build ordered quo
   assert.equal(needles[2].kind, 'quote');
   assert.equal(needles[3].kind, 'heading');
   assert.equal(needles[3].text, 'hero');
+});
+
+test('applySurgicalPatchToContent enforces section scope and unique matches while preserving CRLF, indentation, and insert_after deduplication', () => {
+  const repeatedDoc = [
+    '# Product',
+    '',
+    'Get started free',
+    '',
+    '## Pricing',
+    '  - Starter plan: $10/mo',
+    '  - Get started free',
+    '',
+    '## Footer',
+    'Get started free',
+  ].join('\r\n');
+
+  // Unscoped patch with repeated anchor must throw ambiguity error instead of patching hero blindly
+  assert.throws(
+    () =>
+      applySurgicalPatchToContent(repeatedDoc, {
+        insertionMode: 'replace',
+        beforeExcerpt: 'Get started free',
+        afterExcerpt: 'Start 14-day trial',
+      }),
+    /出现多次/,
+  );
+
+  // Scoped to Footer section (lines 9-10) patches ONLY Footer and preserves CRLF
+  const footerPatched = applySurgicalPatchToContent(
+    repeatedDoc,
+    {
+      insertionMode: 'replace',
+      beforeExcerpt: 'Get started free',
+      afterExcerpt: 'Start 14-day trial',
+    },
+    { sectionRange: { startLine: 9, endLine: 10 } },
+  );
+  assert.ok(footerPatched.patchedContent.includes('\r\n'));
+  assert.ok(footerPatched.patchedContent.startsWith('# Product\r\n\r\nGet started free\r\n'));
+  assert.ok(footerPatched.patchedContent.endsWith('## Footer\r\nStart 14-day trial'));
+
+  // Leading indentation is preserved when inserting after an indented bullet, and accidental repeated anchor in insert_after is stripped
+  const indented = applySurgicalPatchToContent(
+    repeatedDoc,
+    {
+      insertionMode: 'insert_after',
+      beforeExcerpt: '  - Starter plan: $10/mo',
+      afterExcerpt: '  - Starter plan: $10/mo\n  - Team plan: $25/mo',
+    },
+    { sectionRange: { startLine: 5, endLine: 8 } },
+  );
+  assert.ok(indented.patchedContent.includes('  - Starter plan: $10/mo\r\n  - Team plan: $25/mo\r\n  - Get started free'));
+
+  // sectionSurgicalPatcherAgent.validate rejects ambiguous anchors and duplicated insert_after prefixes
+  const dupSection = { id: 'S1', heading: 'Pricing', startLine: 1, endLine: 4, content: '## Pricing\nTry free\nCompare plans\nTry free' };
+  const fakeCtx = { projectId: 'sample-project', allowWriteTools: false };
+  const fakeInput = { targetLabel: 'README.md', targetLanguage: 'en' as const, uiLanguage: 'en' as const, finding: {} as never, section: dupSection };
+  assert.match(
+    sectionSurgicalPatcherAgent.validate!(
+      { insertionMode: 'replace', beforeExcerpt: 'Try free', afterExcerpt: 'Start free', plainSummary: 'Update CTA.' },
+      fakeInput,
+      fakeCtx,
+    ) ?? '',
+    /出现多次/,
+  );
+  assert.match(
+    sectionSurgicalPatcherAgent.validate!(
+      { insertionMode: 'insert_after', beforeExcerpt: 'Compare plans', afterExcerpt: 'Compare plans\nNew tier details.', plainSummary: 'Add tier.' },
+      fakeInput,
+      fakeCtx,
+    ) ?? '',
+    /不要重复抄写/,
+  );
+
+  // detectOverlappingPatchPreviews catches containment + partial span overlap within the same section only
+  const sectionText = 'Alpha beta gamma delta epsilon.';
+  const overlaps = detectOverlappingPatchPreviews([
+    { findingId: 'f1', sectionId: 'S0', beforeExcerpt: 'Alpha beta gamma', sectionContent: sectionText },
+    { findingId: 'f2', sectionId: 'S0', beforeExcerpt: 'gamma delta', sectionContent: sectionText },
+    { findingId: 'f3', sectionId: 'S1', beforeExcerpt: 'Alpha beta gamma', sectionContent: sectionText },
+  ]);
+  assert.deepEqual(overlaps, [['f1', 'f2']]);
+});
+
+test('previewPageFindingBatch preserves surviving previews when one finding fails and annotates overlapping edits', async () => {
+  const projectId = 'sample-project';
+  const snapshotDir = withGeoProject(projectId, () => path.join(projectDataDirectory(), 'live-page-snapshots'));
+  fs.mkdirSync(snapshotDir, { recursive: true });
+  const snapFile = 'live-page-snapshots/audit-batch3-partial.md';
+  const snapContent = '# Acme\n\nAcme builds fast team wikis with Slack sync.\n\n## Pricing\n\nStarter is $10/mo.\n';
+  fs.writeFileSync(withGeoProject(projectId, () => path.join(projectDataDirectory(), snapFile)), snapContent, 'utf8');
+
+  const nowIso = new Date().toISOString();
+  const audit: PageAuditRecord = {
+    id: 'pa-partial-test',
+    projectId,
+    targetAssetId: '__live_site_home__',
+    targetLabel: 'acme.com',
+    targetUrl: 'https://acme.com',
+    targetKind: 'live_web',
+    targetLanguage: 'en',
+    uiLanguage: 'en',
+    contentSource: 'live',
+    contentSnapshotFile: snapFile,
+    shardStats: { totalAnswers: 2, chatgptAnswers: 1, googleAnswers: 1, shardCount: 1 },
+    signalSheet: {
+      dominantCategory: 'Team Wiki',
+      platformDifferences: { chatgpt: 'c', google: 'g' },
+      topCompetitorAngles: [],
+      mustAnswerCriteria: [],
+      summary: 'Summary',
+    },
+    findings: [
+      {
+        id: 'f-ok-1',
+        category: 'missing_definition',
+        impact: 'high',
+        sectionId: 'S0',
+        sectionHeading: 'Acme',
+        startLine: 1,
+        endLine: 4,
+        sectionExcerpt: 'Acme builds fast team wikis with Slack sync.',
+        anchorQuote: 'Acme builds fast team wikis',
+        title: 'Clarify category',
+        whyAiMissed: 'No category',
+        citedEngines: ['chatgpt'],
+        codebaseFact: 'Team wiki',
+        suggestedDirection: 'Clarify',
+        status: 'open',
+      },
+      {
+        id: 'f-ok-2',
+        category: 'competitor_angle_gap',
+        impact: 'medium',
+        sectionId: 'S0',
+        sectionHeading: 'Acme',
+        startLine: 1,
+        endLine: 4,
+        sectionExcerpt: 'Acme builds fast team wikis with Slack sync.',
+        anchorQuote: 'team wikis with Slack sync.',
+        title: 'Clarify integrations',
+        whyAiMissed: 'No integrations',
+        citedEngines: ['google'],
+        codebaseFact: 'Slack sync',
+        suggestedDirection: 'Clarify integrations',
+        status: 'open',
+      },
+      {
+        id: 'f-fail-3',
+        category: 'answer_coverage_gap',
+        impact: 'medium',
+        sectionId: 'S1',
+        sectionHeading: 'Pricing',
+        startLine: 5,
+        endLine: 7,
+        sectionExcerpt: 'Starter is $10/mo.',
+        anchorQuote: 'Starter is $10/mo.',
+        title: 'Expand pricing',
+        whyAiMissed: 'Thin pricing',
+        citedEngines: ['chatgpt'],
+        codebaseFact: '$10/mo',
+        suggestedDirection: 'Add team tier',
+        status: 'open',
+      },
+    ],
+    progress: [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  const auditFile = withGeoProject(projectId, () => path.join(projectDataDirectory(), 'page-audit.json'));
+  fs.writeFileSync(auditFile, JSON.stringify({ version: 1, latest: audit }), 'utf8');
+
+  const transport = {
+    provider: 'test',
+    async complete(req: { messages: Array<{ role: string; content: string | null }> }) {
+      const userMsg = req.messages.find((m) => m.role === 'user')?.content ?? '';
+      if (userMsg.includes('Expand pricing')) {
+        throw new Error('simulated single-finding timeout');
+      }
+      if (userMsg.includes('Clarify integrations')) {
+        return {
+          model: 'test-model',
+          latencyMs: 1,
+          message: {
+            role: 'assistant' as const,
+            content: JSON.stringify({
+              insertionMode: 'replace',
+              beforeExcerpt: 'team wikis with Slack sync.',
+              afterExcerpt: 'team wikis with native Slack and Jira sync.',
+              plainSummary: 'Names Slack and Jira sync.',
+            }),
+          },
+        };
+      }
+      return {
+        model: 'test-model',
+        latencyMs: 1,
+        message: {
+          role: 'assistant' as const,
+          content: JSON.stringify({
+            insertionMode: 'replace',
+            beforeExcerpt: 'Acme builds fast team wikis',
+            afterExcerpt: 'Acme is an AI knowledge base and team wiki',
+            plainSummary: 'Clarifies positioning.',
+          }),
+        },
+      };
+    },
+  };
+
+  const updated = await previewPageFindingBatch(projectId, ['f-ok-1', 'f-ok-2', 'f-fail-3'], {
+    transport,
+    concurrency: 2,
+  });
+  const f1 = updated.findings.find((f) => f.id === 'f-ok-1');
+  const f2 = updated.findings.find((f) => f.id === 'f-ok-2');
+  const f3 = updated.findings.find((f) => f.id === 'f-fail-3');
+  assert.ok(f1?.patchPreview);
+  assert.ok(f2?.patchPreview);
+  assert.equal(f3?.patchPreview, undefined);
+  assert.match(f1.patchPreview.plainSummary, /overlaps another edit/i);
+  assert.match(f2.patchPreview.plainSummary, /overlaps another edit/i);
 });
 

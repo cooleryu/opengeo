@@ -47,6 +47,8 @@ test('buildAutocompletePrefixes builds high-intent templates for English and Chi
     targetLanguage: 'en',
   });
   assert.ok(en.some(p => p.includes('best ai visibility')));
+  assert.ok(en.some(p => p.includes('ai visibility pricing')));
+  assert.ok(!en.some(p => p.startsWith('free ')));
   assert.ok(en.some(p => p.includes('how to get cited by chatgpt')));
   assert.ok(en.some(p => p.includes('Otterly AI alternatives')));
 
@@ -290,4 +292,49 @@ test('sparse kd=0 generic two-word phrase without CPC ranks below genuine commer
 
   assert.equal(result.signals[0]?.keyword, 'best ai visibility tools');
   assert.ok(result.signals[0].score > (result.signals.find(s => s.keyword === 'different answers')?.score ?? 0));
+});
+
+test('collectDemandSignals records warnings on free-track fetch failures and ranks /compare and /pricing above /blog/', async () => {
+  const failingFetcher: typeof fetch = async () => new Response('upstream error', { status: 503 });
+  const failed = await collectDemandSignals({
+    seeds: ['team wiki'],
+    competitors: [{ name: 'Coda', domain: 'coda.io' }],
+    targetLanguage: 'en',
+    fetcher: failingFetcher,
+  });
+  assert.equal(failed.signals.length, 0);
+  assert.ok(failed.warnings.some((w) => /Autocomplete/i.test(w)));
+  assert.ok(failed.warnings.some((w) => /sitemap/i.test(w) && w.includes('coda.io')));
+  assert.ok(failed.warnings.some((w) => /HN Algolia/i.test(w)));
+
+  const sitemapUrls = [
+    ...Array.from({ length: 16 }, (_, i) => `https://coda.io/blog/team-story-number-${i + 1}`),
+    'https://coda.io/compare/coda-vs-notion',
+    'https://coda.io/pricing',
+    'https://coda.io/alternatives/confluence-alternatives',
+  ];
+  const xml = `<urlset>${sitemapUrls.map((u) => `<url><loc>${u}</loc></url>`).join('')}</urlset>`;
+  const sitemapFetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith('https://suggestqueries.google.com/')) return jsonResponse(['q', []]);
+    if (url === 'https://coda.io/robots.txt') return textResponse('User-agent: *\nSitemap: https://coda.io/sitemap.xml\n');
+    if (url === 'https://coda.io/sitemap.xml') return textResponse(xml);
+    return textResponse('', 404);
+  };
+  const ranked = await collectDemandSignals({
+    seeds: ['team wiki'],
+    competitors: [{ name: 'Coda', domain: 'coda.io' }],
+    targetLanguage: 'en',
+    includeHn: false,
+    fetcher: sitemapFetcher,
+  });
+  const keywords = ranked.signals.map((s) => s.keyword);
+  assert.ok(keywords.includes('coda vs notion'));
+  assert.ok(keywords.includes('pricing'));
+  assert.ok(keywords.includes('confluence alternatives'));
+  const blogIdx = keywords.findIndex((k) => k.startsWith('team story number'));
+  const compareIdx = keywords.indexOf('coda vs notion');
+  const pricingIdx = keywords.indexOf('pricing');
+  assert.ok(compareIdx >= 0 && (blogIdx < 0 || compareIdx < blogIdx));
+  assert.ok(pricingIdx >= 0 && (blogIdx < 0 || pricingIdx < blogIdx));
 });

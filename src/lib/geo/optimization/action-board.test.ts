@@ -10,10 +10,10 @@ import {
   WHY_MAX,
   type ActionBoardRecord,
 } from './action-board-catalog';
-import { cleanCompleteSentence, groupRoundupsBySite, polishThreadTitle } from './action-board-message-workers';
+import { buildFallbackEmail, cleanCompleteSentence, groupRoundupsBySite, polishThreadTitle } from './action-board-message-workers';
 import { ACTION_BOARD_MESSAGES_EN, ACTION_BOARD_MESSAGES_ZH } from './action-board-messages';
 import { planActionBoard, type PlannerInput } from './action-board-planner';
-import { fetchThreadSource, parseMetaDescription, parseRedditThread } from './action-board-threads';
+import { fetchThreadSource, parseHnThread, parseMetaDescription, parseRedditThread } from './action-board-threads';
 import { assembleDocMarkdown, normalizeStoryboardTiming } from './action-board-workers';
 import type { ChannelCitationEntry, OptimizationStrategicBrief } from './citation-landscape';
 import type { PageAuditFinding, PageAuditRecord } from './page-audit';
@@ -187,6 +187,93 @@ test('thread fetch degrades to title-only with a reason instead of guessing', as
   assert.equal(source.reason, 'blocked');
   assert.equal(source.op, undefined);
   assert.equal(parseMetaDescription('<meta property="og:description" content="Best &amp; cheapest">'), 'Best & cheapest');
+});
+
+test('fetchThreadSource reads Hacker News threads via Algolia API and strips HTML cleanly', async () => {
+  const requested: string[] = [];
+  const runtime = {
+    lookup: async () => [{ address: '54.230.1.10', family: 4 }],
+    request: async (url: URL) => {
+      requested.push(url.toString());
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: 42001234,
+          title: 'Ask HN: Best team knowledge base?',
+          author: 'founder1',
+          points: 88,
+          text: 'We need search across docs &amp; Slack.<p>Any tips?',
+          children: [
+            { author: 'alice', points: 5, text: 'Try <i>Notion</i> &#x2F; Coda.' },
+            { author: 'deleted_user', points: null, text: '' },
+            { author: 'bob', points: 14, text: 'Confluence works if you already use Jira.' },
+            { author: 'carol', points: 9, text: 'Linear + Slab is lightweight.' },
+            { author: 'dave', points: 1, text: 'Plain markdown in Git.' },
+          ],
+        }),
+      };
+    },
+  };
+  const source = await fetchThreadSource('https://news.ycombinator.com/item?id=42001234', runtime);
+  assert.deepEqual(requested, ['https://hn.algolia.com/api/v1/items/42001234']);
+  assert.equal(source.status, 'fetched');
+  assert.equal(source.op?.author, 'founder1');
+  assert.match(source.op?.body ?? '', /docs & Slack\.\nAny tips\?/);
+  assert.deepEqual(source.replies?.map((r) => r.author), ['bob', 'carol', 'alice']);
+  assert.equal(source.replies?.[2]?.body, 'Try Notion / Coda.');
+  assert.equal(source.commentCount, 4);
+  assert.equal(parseHnThread({ text: '', title: '', children: [] }, '2026-11-22T00:00:00Z').status, 'title_only');
+});
+
+test('buildFallbackEmail adapts wording for commercial SaaS sites vs open-source repos', () => {
+  const site = {
+    siteName: 'techguide.example',
+    articles: [{ title: 'Best AI Workspaces', url: 'https://techguide.example/best-ai-workspaces', headings: [], excerpt: '' }],
+  };
+  const saasMail = buildFallbackEmail(site, {
+    project: {
+      name: 'Notion',
+      owner: 'Notion Labs',
+      repositoryUrl: '',
+      siteUrl: 'https://www.notion.com',
+      description: 'Connected workspace for docs, projects, and AI.',
+      englishSummary: 'Connected workspace for docs, projects, and AI.',
+      screenshotUrl: '',
+      factsExcerpt: '',
+      ownsWorkspaceRepo: false,
+    },
+    prompts: [],
+    pages: [],
+    competitors: [],
+    existingRepoDocs: [],
+    homonymClues: [],
+  });
+  assert.equal(saasMail.subject, 'Suggestion for "Best AI Workspaces"');
+  assert.doesNotMatch(saasMail.body, /open-source|self-hosted|I maintain/i);
+  assert.match(saasMail.body, /with the Notion team/);
+
+  const ossMail = buildFallbackEmail(site, {
+    project: {
+      name: 'OpenGEO',
+      owner: 'cooleryu',
+      repositoryUrl: 'https://github.com/cooleryu/opengeo',
+      siteUrl: '',
+      description: 'Open-source AI search visibility workbench.',
+      englishSummary: 'Open-source AI search visibility workbench.',
+      screenshotUrl: '',
+      factsExcerpt: '',
+      ownsWorkspaceRepo: false,
+    },
+    prompts: [],
+    pages: [],
+    competitors: [],
+    existingRepoDocs: [],
+    homonymClues: [],
+  });
+  assert.equal(ossMail.subject, 'Open-source option for "Best AI Workspaces"');
+  assert.match(ossMail.body, /open-source, self-hosted option/);
+  assert.match(ossMail.body, /I maintain OpenGEO/);
 });
 
 test('board messages are complete en/zh pairs with matching placeholders and plural forms', () => {

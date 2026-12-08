@@ -415,18 +415,13 @@ export const deliverableWriterAgent: AgentSpec<WriterInput, WriterOutput> = {
         return `成稿引用了不存在的图片路径「${imgPath}」，请只使用 availableMedia 中与当前目标文件位置匹配的真实 embedPath。`;
       }
     }
-    const availableMedia = listAvailableProjectMedia(ctx.projectId, { targetLanguage });
-    const availableScreenshots = availableMedia.filter((m) => !/logo/i.test(m.embedPath));
-    if (
-      availableScreenshots.length > 0 &&
-      input.deliverable.kind === 'update_asset' &&
-      referencedImages.length === 0
-    ) {
+    const isRepo = resolveProjectScenario(ctx.projectId) === 'open-source-repo';
+    const hasLocalShots = isRepo && listAvailableProjectMedia(ctx.projectId, { targetLanguage }).some((m) => !/logo/i.test(m.embedPath));
+    if (hasLocalShots && input.deliverable.kind === 'update_asset' && referencedImages.length === 0) {
       return '项目已有真实产品界面截图，请在讲实操步骤时自然嵌入 2~3 张真实配图，避免纯文字墙。';
     }
-    const hasMarkdownTable = /\|.+\|\r?\n\|[\s:|-]+\|/.test(output.afterContent);
-    const hasHtmlTable = /<table[\s>]/i.test(output.afterContent);
-    if (!hasMarkdownTable && !hasHtmlTable) {
+    const hasTable = /\|.+\|\r?\n\|[\s:|-]+\|/.test(output.afterContent) || /<table[\s>]/i.test(output.afterContent);
+    if ((isRepo || input.deliverable.kind === 'new_content') && !hasTable) {
       return '成稿缺少读者可直接对照使用的结构化表格，请补充至少 1 张实用对照表。';
     }
     if (input.deliverable.kind === 'update_asset' && output.afterContent.trim() === input.beforeContent.trim()) {

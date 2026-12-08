@@ -12,6 +12,7 @@ const TIMEOUT_MS = 6_000;
 const MAX_BODY = 900;
 
 const REDDIT_RE = /^https?:\/\/(?:www\.|old\.|new\.)?reddit\.com\/r\/([^/]+)\/comments\/([a-z0-9]+)/i;
+const HN_ITEM_RE = /^https?:\/\/news\.ycombinator\.com\/item\?(?:[^#]*&)?id=(\d+)/i;
 
 export function communityLabel(url: string): { platform: string; community: string } {
   const reddit = url.match(REDDIT_RE);
@@ -42,8 +43,18 @@ function decodeEntities(text: string): string {
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&#x27;/g, "'")
+    .replace(/&#x2F;|&#47;/gi, '/')
     .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ');
+}
+
+function stripHtmlText(html: string): string {
+  return decodeEntities(
+    html
+      .replace(/<(?:p|br\s*\/?)>/gi, '\n')
+      .replace(/<[^>]+>/g, ''),
+  );
 }
 
 function reasonOf(error: unknown): ThreadFetchReason {
@@ -87,6 +98,54 @@ export function parseRedditThread(json: unknown, fetchedAt: string): ThreadSourc
   };
 }
 
+interface HnAlgoliaItem {
+  title?: string | null;
+  author?: string | null;
+  text?: string | null;
+  points?: number | null;
+  children?: HnAlgoliaItem[];
+}
+
+export function parseHnThread(json: unknown, fetchedAt: string): ThreadSource {
+  const item = (json && typeof json === 'object' ? json : {}) as HnAlgoliaItem;
+  const rawOp = stripHtmlText(String(item.text || item.title || ''));
+  const opBody = clip(rawOp);
+  const children = Array.isArray(item.children) ? item.children : [];
+  const replies = children
+    .filter((c) => typeof c?.text === 'string' && stripHtmlText(c.text).trim().length > 0)
+    .map((c, idx) => ({
+      author: String(c.author ?? ''),
+      body: clip(stripHtmlText(String(c.text ?? '')), 500),
+      score: typeof c.points === 'number' ? c.points : undefined,
+      idx,
+    }))
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || a.idx - b.idx)
+    .slice(0, 3)
+    .map(({ author, body, score }) => ({
+      author,
+      body,
+      ...(score !== undefined ? { score } : {}),
+    }));
+  if (!opBody && replies.length === 0) {
+    return { status: 'title_only', reason: 'not_found', fetchedAt };
+  }
+  return {
+    status: 'fetched',
+    fetchedAt,
+    ...(opBody
+      ? {
+          op: {
+            author: String(item.author ?? ''),
+            body: opBody,
+            ...(typeof item.points === 'number' ? { score: item.points } : {}),
+          },
+        }
+      : {}),
+    replies,
+    commentCount: children.filter((c) => typeof c?.text === 'string' && c.text.trim().length > 0).length,
+  };
+}
+
 export function parseMetaDescription(html: string): string {
   const match =
     html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) ??
@@ -97,6 +156,7 @@ export function parseMetaDescription(html: string): string {
 export async function fetchThreadSource(url: string, runtime?: PublicSourceRuntime): Promise<ThreadSource> {
   const fetchedAt = new Date().toISOString();
   const reddit = url.match(REDDIT_RE);
+  const hn = url.match(HN_ITEM_RE);
   try {
     if (reddit) {
       const jsonUrl = `https://www.reddit.com/r/${reddit[1]}/comments/${reddit[2]}.json?limit=8&depth=1&sort=top&raw_json=1`;
@@ -106,6 +166,15 @@ export async function fetchThreadSource(url: string, runtime?: PublicSourceRunti
         runtime,
       );
       return parseRedditThread(JSON.parse(source.text), fetchedAt);
+    }
+    if (hn) {
+      const apiUrl = `https://hn.algolia.com/api/v1/items/${hn[1]}`;
+      const source = await readPublicSource(
+        apiUrl,
+        { maxBytes: 900_000, timeoutMs: TIMEOUT_MS, maxRedirects: 2, accept: 'application/json' },
+        runtime,
+      );
+      return parseHnThread(JSON.parse(source.text), fetchedAt);
     }
     const source = await readPublicSource(
       url,

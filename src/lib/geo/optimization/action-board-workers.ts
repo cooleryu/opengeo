@@ -111,13 +111,14 @@ const docDraftAgent: AgentSpec<DocDraftInput, z.infer<typeof docDraftModelSchema
   maxTokens: 20480,
   outputSchema: docDraftModelSchema,
   buildPrompt(input) {
+    const isOpenSource = Boolean(input.ctx.project.repositoryUrl?.trim());
     return {
       system: [
         'You draft a sharp, buyer-facing comparison page that both humans love reading and AI answers can quote directly.',
-        '`tldr` is 1-2 crisp, specific sentences summarizing the core architectural and cost difference, under 280 characters. Never write "not stated in the sources reviewed here" in the TL;DR.',
-        '`verdict` is a required 2-column executive summary: `ownHeadline` + 3 crisp `ownPoints` (when to pick this project), and `saasHeadline` + 3 crisp `saasPoints` (when a hosted SaaS competitor fits better — be genuinely fair!).',
-        '`bestFor` is a required array with ONE decision card per product in `table.products` (in the same order): short `badge` (e.g. "Local-first · MIT · $0" or "Enterprise AI marketing"), concrete `idealFor` (1 sentence), and honest `tradeOff` (1 sentence).',
-        '`workflow` is a required side-by-side 3-4 step loop contrasting `traditionalTitle` / `traditionalSteps` (e.g. typical hosted SaaS workflow — be fair and stay strictly consistent with the comparison table, never caricature competitors as "guessing and hoping") against `ownTitle` / `ownSteps` (this project\'s local browser capture -> citation audit -> diff draft -> re-run loop). Keep each step concise (<= 55 chars).',
+        '`tldr` is 1-2 crisp, specific sentences summarizing the core product and positioning difference, under 280 characters. Never write "not stated in the sources reviewed here" in the TL;DR.',
+        `\`verdict\` is a required 2-column executive summary: \`ownHeadline\` + 3 crisp \`ownPoints\` (when to pick ${input.ctx.project.name}), and \`saasHeadline\` + 3 crisp \`saasPoints\` (when one of the listed competitors fits better — be genuinely fair!).`,
+        `\`bestFor\` is a required array with ONE decision card per product in \`table.products\` (in the same order): short \`badge\` (${isOpenSource ? 'e.g. "Open-source · Self-hosted" or "Managed SaaS"' : 'e.g. "All-in-one workspace" or "Enterprise specialist"'}), concrete \`idealFor\` (1 sentence), and honest \`tradeOff\` (1 sentence).`,
+        `\`workflow\` is a required side-by-side 3-4 step workflow contrasting \`traditionalTitle\` / \`traditionalSteps\` (how the listed competitors handle the job — be fair and stay strictly consistent with the comparison table, never caricature competitors) against \`ownTitle\` / \`ownSteps\` (how ${input.ctx.project.name} handles the same job, grounded strictly in \`ctx.project\`). Keep each step concise (<= 55 chars).`,
         '`table.products` lists the project first, then the competitors from `ctx.competitors`. Every row has one cell per product, in the same order.',
         'Use the live fetched `competitorPages` (vendor homepages and pricing pages) to fill real, verifiable facts about each competitor (positioning, deployment/hosting, pricing model or starting tier if shown, AI engines/features highlighted, target team).',
         'Pick 5-6 comparison dimensions that have concrete answers across the columns from `competitorPages` and `ctx.project`. Never pad the table with rows where every competitor cell says "Not stated". Only write "Custom / contact sales" or "Not publicly listed" when a specific vendor actually omits it on their page.',

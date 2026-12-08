@@ -284,7 +284,7 @@ export interface BrowserThreadExtract {
   replies?: Array<{ author?: string; body: string; score?: number }>;
   commentCount?: number;
   locked?: boolean;
-  reason?: 'blocked' | 'timeout' | 'not_found' | 'error';
+  reason?: 'blocked' | 'timeout' | 'not_found' | 'unsupported' | 'error';
 }
 
 const REDDIT_COMMENT_RE = /^https?:\/\/(?:www\.|old\.|new\.)?reddit\.com\/r\/([^/]+)\/comments\/([a-z0-9]+)/i;
@@ -459,7 +459,7 @@ export async function readThreadsWithBrowser(
                 commentCount: extracted.commentCount,
                 locked: extracted.locked,
               }
-            : { ok: false, reason: 'blocked' },
+            : { ok: false, reason: 'unsupported' },
         );
       } catch (error) {
         const msg = error instanceof Error ? error.message : '';
