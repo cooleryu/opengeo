@@ -195,13 +195,25 @@ export function isPatchAlreadyAppliedInSection(
     const beforeMatch = findUniqueExcerptMatch(hay, before);
     if (beforeMatch.status === 'not_found') return true;
     // Both before and after appear in the section:
-    // - Substring-expanding replace (rawAfter contains before): already applied iff before sits inside after.
-    // - Substring-tightening replace (before contains rawAfter): not yet applied (before is wider than after).
-    if (beforeMatch.status === 'unique' && afterMatch.status === 'unique') {
-      return (
-        beforeMatch.idx >= afterMatch.idx &&
-        beforeMatch.idx + beforeMatch.matchLen <= afterMatch.idx + afterMatch.matchLen
-      );
+    // - Tightening edit (before strictly wider than after): not yet applied -> false.
+    // - Expanding edit (before appears only inside the unique after span, once or multiple times):
+    //   already applied -> true.
+    if (afterMatch.status === 'unique') {
+      const beforeHead = hay.slice(0, afterMatch.idx);
+      const beforeTail = hay.slice(afterMatch.idx + afterMatch.matchLen);
+      const outsideBefore =
+        findUniqueExcerptMatch(beforeHead, before).status !== 'not_found' ||
+        findUniqueExcerptMatch(beforeTail, before).status !== 'not_found';
+      if (outsideBefore) return false;
+      if (
+        beforeMatch.status === 'unique' &&
+        beforeMatch.idx <= afterMatch.idx &&
+        beforeMatch.idx + beforeMatch.matchLen >= afterMatch.idx + afterMatch.matchLen &&
+        beforeMatch.matchLen > afterMatch.matchLen
+      ) {
+        return false;
+      }
+      return true;
     }
     return false;
   }

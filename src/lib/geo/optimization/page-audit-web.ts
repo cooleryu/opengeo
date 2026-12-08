@@ -10,9 +10,15 @@ import {
   assertPublicPlaywrightUrl,
   installPublicEgressRoute,
   isPublicRenderableUrl,
+  resolvePublicPlaywrightStartUrl,
 } from './page-audit-egress';
 
-export { assertPublicPlaywrightUrl, installPublicEgressRoute, isPublicRenderableUrl };
+export {
+  assertPublicPlaywrightUrl,
+  installPublicEgressRoute,
+  isPublicRenderableUrl,
+  resolvePublicPlaywrightStartUrl,
+};
 
 /** One same-site page the auditor may use as evidence that a fact already exists. */
 export interface SiteFactsPage {
@@ -284,6 +290,7 @@ export async function fetchLiveWebPageMarkdown(
   }
 
   let extracted = '';
+  let resolvedUrl = url;
   try {
     const source = await readPublicSource(url, {
       maxBytes: 2_500_000,
@@ -292,7 +299,8 @@ export async function fetchLiveWebPageMarkdown(
       accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
       signal: options?.signal,
     });
-    extracted = extractStructuredMarkdownFromHtml(source.text, source.url || url);
+    resolvedUrl = source.url || url;
+    extracted = extractStructuredMarkdownFromHtml(source.text, resolvedUrl);
   } catch (err) {
     if (options?.signal?.aborted) throw err;
     // Never fall through to Playwright when readPublicSource blocked an SSRF or bad redirect.
@@ -311,7 +319,10 @@ export async function fetchLiveWebPageMarkdown(
 
   // Thin or heading-less HTML usually means a JS-rendered page: render it once in a guarded browser.
   if (extracted.length < 1_500 || !/^##\s+\S/m.test(extracted)) {
-    const safeUrl = await assertPublicPlaywrightUrl(url);
+    const safeUrl =
+      resolvedUrl !== url
+        ? await assertPublicPlaywrightUrl(resolvedUrl)
+        : await resolvePublicPlaywrightStartUrl(url, options?.signal);
     if (!safeUrl || options?.signal?.aborted) {
       if (options?.signal?.aborted) throw new Error('Aborted');
       return extracted.trim();
@@ -339,8 +350,8 @@ export async function fetchLiveWebPageMarkdown(
           viewport: { width: 1280, height: 900 },
           serviceWorkers: 'block',
         });
+        await installPublicEgressRoute(context);
         const page = await context.newPage();
-        await installPublicEgressRoute(page);
         await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 18_000 });
         if (options?.signal?.aborted) throw new Error('Aborted');
         await page.waitForTimeout(1000);

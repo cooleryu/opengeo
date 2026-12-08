@@ -1173,6 +1173,17 @@ test('mixed-EOL preservation, trimmed-match indentation, line offsets, and secti
     isPatchAlreadyAppliedInSection('## Pricing\nStarts at $19/mo for teams with SSO and SOC2.\n', expanding),
     true,
   );
+
+  // Repeated occurrence of beforeExcerpt inside afterExcerpt MUST also be recognized as already applied
+  const multiExpand = {
+    insertionMode: 'replace' as const,
+    beforeExcerpt: '$19/mo',
+    afterExcerpt: 'Starter is $19/mo; Pro is $19/mo per seat.',
+  };
+  assert.equal(
+    isPatchAlreadyAppliedInSection('## Pricing\nStarter is $19/mo; Pro is $19/mo per seat.\n', multiExpand),
+    true,
+  );
 });
 
 test('handleGuardedPlaywrightRoute blocks SSRF redirects and non-standard ports even after host caching while allowing public redirects', async () => {
@@ -1263,6 +1274,48 @@ test('handleGuardedPlaywrightRoute blocks SSRF redirects and non-standard ports 
   );
   assert.equal(fulfilled4, true);
   assert.deepEqual(fetchedUrls4, ['https://public.example/go', 'https://cdn.public.example/final']);
+
+  // 5. Cross-origin POST -> 302 redirect strips sensitive headers, strips POST content headers, and uses requestFetch with GET
+  let redirectCall: { url: string; method: string; headers?: Record<string, string>; maxRedirects: number } | null = null;
+  let fulfilled5 = false;
+  await handleGuardedPlaywrightRoute(
+    {
+      request: () => ({
+        url: () => 'https://public.example/submit',
+        method: () => 'POST',
+        headers: () => ({
+          authorization: 'Bearer secret',
+          cookie: 'sid=123',
+          origin: 'https://public.example',
+          'content-type': 'application/json',
+          'content-length': '42',
+          accept: 'text/html',
+        }),
+      }),
+      continue: async () => { throw new Error('must not continue'); },
+      abort: async (code) => { throw new Error(`unexpected abort: ${code}`); },
+      fetch: async () => ({ status: () => 302, headers: () => ({ location: 'https://cdn.public.example/done' }) }),
+      fulfill: async () => { fulfilled5 = true; },
+    },
+    hostCache,
+    {
+      lookup,
+      requestFetch: async (url, opts) => {
+        redirectCall = { url, ...opts };
+        return { status: () => 200, headers: () => ({ 'content-type': 'text/html' }) };
+      },
+    },
+  );
+  assert.equal(fulfilled5, true);
+  assert.ok(redirectCall);
+  assert.equal((redirectCall as { method: string }).method, 'GET');
+  const sentHeaders = (redirectCall as { headers?: Record<string, string> }).headers ?? {};
+  assert.equal(sentHeaders.authorization, undefined);
+  assert.equal(sentHeaders.cookie, undefined);
+  assert.equal(sentHeaders.origin, undefined);
+  assert.equal(sentHeaders['content-type'], undefined);
+  assert.equal(sentHeaders['content-length'], undefined);
+  assert.equal(sentHeaders.accept, 'text/html');
 });
 
 test('resolveFindingSection rejects ambiguous duplicate headings and multi-section quotes without guessing', () => {

@@ -4,10 +4,10 @@ import type { HumanProgressStep } from '../../agent-hub';
 import { resolveProjectUiLanguage } from '../i18n';
 import { loadProjectSeed } from '../project-data';
 import {
-  assertPublicPlaywrightUrl,
   auditShotsDirectory,
   installPublicEgressRoute,
   isPublicRenderableUrl,
+  resolvePublicPlaywrightStartUrl,
 } from './page-audit-web';
 
 export interface ScreenshotTargetFinding {
@@ -86,7 +86,7 @@ export async function captureLiveWebSectionScreenshots(
   const renderUrl = isGitHub
     ? targetUrl.replace(/\/blob\/[^/]+\/README\.md$/i, '')
     : targetUrl;
-  const safeUrl = await assertPublicPlaywrightUrl(renderUrl);
+  const safeUrl = await resolvePublicPlaywrightStartUrl(renderUrl, signal);
   if (!safeUrl || signal?.aborted) return;
 
   let browser: { close: () => Promise<void> } | null = null;
@@ -127,8 +127,8 @@ export async function captureLiveWebSectionScreenshots(
       deviceScaleFactor: 2,
       serviceWorkers: 'block',
     });
+    await installPublicEgressRoute(context);
     const page = await context.newPage();
-    await installPublicEgressRoute(page);
 
     await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 18_000 });
     if (signal?.aborted) return;

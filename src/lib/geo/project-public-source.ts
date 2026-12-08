@@ -3,7 +3,7 @@ import https from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
 import zlib from 'node:zlib';
 import { translateServerCode, type ServerErrorParams } from './i18n-server';
-import { isPublicProjectAddress, normalizeProjectEntryUrl } from './project-onboarding-store';
+import { isPublicProjectAddress, normalizeProjectEntryUrl, ProjectOnboardingError } from './project-onboarding-store';
 import { lookupPublicProjectHost, PublicProjectNetworkError } from './project-public-network';
 
 export class PublicSourceError extends Error {
@@ -197,6 +197,10 @@ export async function readPublicSource(value: string,
     })(), interrupted]);
   } catch (error) {
     if (error instanceof PublicSourceError) throw error;
+    if (error instanceof ProjectOnboardingError) {
+      const reason = error.params?.reason === 'private_host' ? 'private_address' : 'bad_redirect';
+      throw new PublicSourceError('page_unreadable', { reason }, 400, error.message);
+    }
     if (error instanceof PublicProjectNetworkError) throw new PublicSourceError('page_unreadable', { reason: 'private_address' }, 400, error.message);
     if (options.signal?.aborted) throw new PublicSourceError('page_unreadable', { reason: 'aborted' });
     if (controller.signal.aborted) throw new PublicSourceError('page_unreadable', { reason: 'timeout' });

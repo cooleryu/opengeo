@@ -1,4 +1,6 @@
-import { isIP } from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
+import { isIP, type LookupFunction } from 'node:net';
 import { isPublicProjectAddress, normalizeProjectEntryUrl } from '../project-onboarding-store';
 import { lookupPublicProjectHost, type PublicProjectAddress } from '../project-public-network';
 
@@ -75,30 +77,164 @@ export async function isPublicEgressRequestUrl(
   }
 }
 
-export interface GuardedPlaywrightRoute {
-  request(): { url(): string; method(): string };
-  continue(): Promise<void>;
-  abort(errorCode?: string): Promise<void>;
-  fetch(options?: { url?: string; method?: string; maxRedirects?: number }): Promise<{
-    status(): number;
-    headers(): Record<string, string>;
-    dispose?(): Promise<void>;
-  }>;
-  fulfill(options: { response: unknown }): Promise<void>;
-}
-
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_EGRESS_REDIRECTS = 3;
 
+function headStatusAndLocation(
+  url: URL,
+  address: PublicProjectAddress,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ status: number; location?: string }> {
+  return new Promise((resolve, reject) => {
+    const transport = url.protocol === 'https:' ? https : http;
+    const fixedLookup: LookupFunction = (_hostname, options, cb) => {
+      if (typeof options === 'object' && options.all) cb(null, [address]);
+      else cb(null, address.address, address.family);
+    };
+    const req = transport.request(
+      url,
+      {
+        method: 'HEAD',
+        agent: false,
+        lookup: fixedLookup,
+        signal,
+        headers: { 'user-agent': 'OpenGEO/1.0 (+https://getopengeo.com)' },
+      },
+      (res) => {
+        res.resume();
+        const loc = typeof res.headers.location === 'string' ? res.headers.location : undefined;
+        resolve({ status: res.statusCode ?? 0, location: loc });
+      },
+    );
+    const timer = setTimeout(() => req.destroy(new Error('timeout')), timeoutMs);
+    req.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    req.on('close', () => clearTimeout(timer));
+    req.end();
+  });
+}
+
 /**
- * Handles a single Playwright route using `route.fetch({ maxRedirects: 0 })` in a bounded loop,
- * re-validating every 3xx `Location` hop against `isPublicEgressRequestUrl` before fulfilling.
- * Prevents Chromium from following server redirects to loopback/RFC1918/metadata endpoints.
+ * Resolves bounded public navigation redirects via pinned-DNS HEAD probes before calling
+ * `page.goto`, so Chromium starts on the true final public origin/path (accurate `document.baseURI`
+ * and `page.url()`) and aborts immediately if any redirect hop targets a non-public address.
+ */
+export async function resolvePublicPlaywrightStartUrl(
+  rawUrl: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const safeInitial = await assertPublicPlaywrightUrl(rawUrl);
+  if (!safeInitial || signal?.aborted) return null;
+  const hostCache = new Map<string, boolean>();
+  let currentUrl = safeInitial;
+
+  for (let hop = 0; hop < MAX_EGRESS_REDIRECTS; hop += 1) {
+    if (signal?.aborted) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      return null;
+    }
+    const host = parsed.hostname.replace(/^\[|\]$/g, '');
+    let addrs: PublicProjectAddress[];
+    try {
+      addrs = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookupPublicProjectHost(host);
+    } catch {
+      return null;
+    }
+    if (!addrs.length || addrs.some((a) => !isPublicProjectAddress(a.address))) return null;
+    hostCache.set(host.toLowerCase(), true);
+
+    let probe: { status: number; location?: string };
+    try {
+      probe = await headStatusAndLocation(parsed, addrs[0], 3_500, signal);
+    } catch {
+      // Server rejected or timed out on HEAD: keep the validated public URL for Playwright navigation.
+      return currentUrl;
+    }
+    if (!REDIRECT_STATUSES.has(probe.status) || !probe.location) {
+      return currentUrl;
+    }
+    let nextUrl: string;
+    try {
+      nextUrl = new URL(probe.location, currentUrl).toString();
+    } catch {
+      return null;
+    }
+    if (!(await isPublicEgressRequestUrl(nextUrl, hostCache))) {
+      return null;
+    }
+    currentUrl = nextUrl;
+  }
+  return currentUrl;
+}
+
+export interface GuardedFetchResponse {
+  status(): number;
+  headers(): Record<string, string>;
+  dispose?(): Promise<void>;
+}
+
+export interface GuardedPlaywrightRoute {
+  request(): { url(): string; method(): string; headers?(): Record<string, string> };
+  continue(): Promise<void>;
+  abort(errorCode?: string): Promise<void>;
+  fetch(options?: {
+    url?: string;
+    method?: string;
+    headers?: Record<string, string>;
+    maxRedirects?: number;
+  }): Promise<GuardedFetchResponse>;
+  fulfill(options: { response: unknown }): Promise<void>;
+}
+
+export type GuardedRedirectFetcher = (
+  url: string,
+  options: { method: string; headers?: Record<string, string>; maxRedirects: number },
+) => Promise<GuardedFetchResponse>;
+
+const CROSS_ORIGIN_SENSITIVE_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'origin',
+]);
+const BODY_HEADERS = new Set([
+  'content-encoding',
+  'content-language',
+  'content-length',
+  'content-location',
+  'content-type',
+]);
+
+function sanitizeRedirectHeaders(
+  rawHeaders: Record<string, string>,
+  options: { crossOrigin: boolean; dropBodyHeaders: boolean },
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    const lower = k.toLowerCase();
+    if (lower === 'host' || lower.startsWith(':')) continue;
+    if (options.crossOrigin && CROSS_ORIGIN_SENSITIVE_HEADERS.has(lower)) continue;
+    if (options.dropBodyHeaders && BODY_HEADERS.has(lower)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Handles a Playwright route using `maxRedirects: 0` in a bounded loop, re-validating every 3xx
+ * `Location` hop against `isPublicEgressRequestUrl`, stripping cross-origin sensitive headers and
+ * POST bodies on redirect hops, and fulfilling only the validated final response.
  */
 export async function handleGuardedPlaywrightRoute(
   route: GuardedPlaywrightRoute,
   hostCache: Map<string, boolean>,
-  options?: { lookup?: PublicHostLookup; maxRedirects?: number },
+  options?: { lookup?: PublicHostLookup; maxRedirects?: number; requestFetch?: GuardedRedirectFetcher },
 ): Promise<void> {
   const req = route.request();
   let currentUrl = req.url();
@@ -109,6 +245,8 @@ export async function handleGuardedPlaywrightRoute(
   const lookup = options?.lookup ?? lookupPublicProjectHost;
   const maxRedirects = options?.maxRedirects ?? MAX_EGRESS_REDIRECTS;
   let method = req.method();
+  let prevOrigin = '';
+  let droppedBody = false;
 
   try {
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
@@ -116,11 +254,20 @@ export async function handleGuardedPlaywrightRoute(
         await route.abort('blockedbyclient');
         return;
       }
-      const response = await route.fetch({
-        url: currentUrl,
-        ...(hop > 0 ? { method } : {}),
-        maxRedirects: 0,
-      });
+      const currentOrigin = new URL(currentUrl).origin;
+      let response: GuardedFetchResponse;
+      if (hop === 0) {
+        response = await route.fetch({ url: currentUrl, maxRedirects: 0 });
+      } else {
+        const headers = sanitizeRedirectHeaders(req.headers?.() ?? {}, {
+          crossOrigin: Boolean(prevOrigin && currentOrigin !== prevOrigin),
+          dropBodyHeaders: droppedBody || method === 'GET' || method === 'HEAD',
+        });
+        response = options?.requestFetch
+          ? await options.requestFetch(currentUrl, { method, headers, maxRedirects: 0 })
+          : await route.fetch({ url: currentUrl, method, headers, maxRedirects: 0 });
+      }
+
       const status = response.status();
       const location = response.headers()['location'];
       if (REDIRECT_STATUSES.has(status) && location) {
@@ -130,6 +277,7 @@ export async function handleGuardedPlaywrightRoute(
           return;
         }
         try {
+          prevOrigin = currentOrigin;
           currentUrl = new URL(location, currentUrl).toString();
         } catch {
           await route.abort('blockedbyclient');
@@ -137,6 +285,7 @@ export async function handleGuardedPlaywrightRoute(
         }
         if ([301, 302, 303].includes(status) && method !== 'GET' && method !== 'HEAD') {
           method = 'GET';
+          droppedBody = true;
         }
         continue;
       }
@@ -149,10 +298,24 @@ export async function handleGuardedPlaywrightRoute(
   }
 }
 
-/** Installs the redirect-aware public-egress route guard on a Playwright Page. */
-export async function installPublicEgressRoute(page: import('playwright').Page): Promise<void> {
+/**
+ * Installs context-wide HTTP(S) redirect-guarded egress routing AND blocks WebSocket upgrades
+ * across all pages/popups inside a headless Playwright `BrowserContext`.
+ */
+export async function installPublicEgressRoute(context: import('playwright').BrowserContext): Promise<void> {
   const hostCache = new Map<string, boolean>();
-  await page.route('**/*', async (route) => {
-    await handleGuardedPlaywrightRoute(route as unknown as GuardedPlaywrightRoute, hostCache);
+  const requestFetch: GuardedRedirectFetcher = (url, opts) =>
+    context.request.fetch(url, {
+      method: opts.method,
+      headers: opts.headers,
+      maxRedirects: opts.maxRedirects,
+    });
+  await context.route('**/*', async (route) => {
+    await handleGuardedPlaywrightRoute(route as unknown as GuardedPlaywrightRoute, hostCache, {
+      requestFetch,
+    });
+  });
+  await context.routeWebSocket('**/*', (ws) => {
+    void ws.close();
   });
 }

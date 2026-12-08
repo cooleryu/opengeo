@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { GeoSettingsError } from '@/lib/geo/connection-settings';
 import { resolveRequestUiLanguage, serverErrorResponse } from '@/lib/geo/i18n-server';
 import { getGeoModelSettings } from '@/lib/geo/planner';
 import {
@@ -497,7 +498,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ error: '不支持的优化操作。' }, { status: 400 });
   } catch (error) {
-    if (error instanceof OptimizationStateError && error.code) {
+    if ((error instanceof OptimizationStateError || error instanceof GeoSettingsError) && error.code) {
       return serverErrorResponse(error, resolveRequestUiLanguage(request, requestBody));
     }
     return errorResponse(error);

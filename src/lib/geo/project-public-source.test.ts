@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import zlib from 'node:zlib';
 import {
   decodeCompressedBody,
+  PublicSourceError,
   readPublicSource,
   type PublicSourceRuntime,
 } from './project-public-source';
@@ -103,8 +104,22 @@ test('preserves trailing slashes on directory redirects instead of looping while
   assert.equal(mcp.url, 'https://www.example.com/mcp/');
   assert.deepEqual(seenPaths, ['/', '/mcp/']);
 
-  await assert.rejects(() => readPublicSource('https://www.example.com/about', options, {
-    lookup: async () => [publicAddress],
-    request: async () => ({ status: 302, headers: { location: 'http://127.0.0.1/about/' }, body: '' }),
-  }), /无法安全读取/);
+  await assert.rejects(
+    () => readPublicSource('https://www.example.com/about', options, {
+      lookup: async () => [publicAddress],
+      request: async () => ({ status: 302, headers: { location: 'http://127.0.0.1/about/' }, body: '' }),
+    }),
+    (err: unknown) =>
+      err instanceof PublicSourceError &&
+      err.params?.reason === 'private_address' &&
+      /无法安全读取/.test(err.message),
+  );
+
+  await assert.rejects(
+    () => readPublicSource('https://www.example.com/about', options, {
+      lookup: async () => [publicAddress],
+      request: async () => ({ status: 302, headers: { location: 'https://www.example.com:8080/admin' }, body: '' }),
+    }),
+    (err: unknown) => err instanceof PublicSourceError && err.params?.reason === 'bad_redirect',
+  );
 });
