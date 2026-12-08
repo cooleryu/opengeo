@@ -108,7 +108,7 @@ interface HnAlgoliaItem {
 
 export function parseHnThread(json: unknown, fetchedAt: string): ThreadSource {
   const item = (json && typeof json === 'object' ? json : {}) as HnAlgoliaItem;
-  const rawOp = stripHtmlText(String(item.text || item.title || ''));
+  const rawOp = typeof item.text === 'string' ? stripHtmlText(item.text) : '';
   const opBody = clip(rawOp);
   const children = Array.isArray(item.children) ? item.children : [];
   const replies = children
@@ -127,7 +127,7 @@ export function parseHnThread(json: unknown, fetchedAt: string): ThreadSource {
       ...(score !== undefined ? { score } : {}),
     }));
   if (!opBody && replies.length === 0) {
-    return { status: 'title_only', reason: 'not_found', fetchedAt };
+    return { status: 'title_only', reason: item.title ? 'unsupported' : 'not_found', fetchedAt };
   }
   return {
     status: 'fetched',

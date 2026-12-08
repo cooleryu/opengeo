@@ -49,8 +49,22 @@ export function polishThreadTitle(title: string): string {
   return DANGLING_WORD_RE.test(clean) ? `${clean}…` : clean;
 }
 
+const OPEN_SOURCE_CUE_RE =
+  /\b(?:open[- ]?source|mit\s+license|apache[- ]?2(?:\.0)?|gpl(?:v[23])?|agpl|bsd\s+license|mpl[- ]?2)\b|开源/i;
+const SELF_HOSTED_CUE_RE =
+  /\b(?:self[- ]?host(?:ed|ing)?|local[- ]?first|runs?\s+locally|on[- ]?prem(?:ise)?)\b|本地运行|自托管/i;
+
+function projectFactsText(project: WorkerContext['project']): string {
+  return `${project.description || ''}\n${project.englishSummary || ''}\n${project.factsExcerpt || ''}`;
+}
+
+/** True only when a repo URL is backed by an explicit open-source/license cue (never SaaS SDK repos). */
 function isOpenSourceProject(project: WorkerContext['project']): boolean {
-  return Boolean(project.repositoryUrl?.trim());
+  return Boolean(project.repositoryUrl?.trim()) && OPEN_SOURCE_CUE_RE.test(projectFactsText(project));
+}
+
+function isSelfHostedOpenSourceProject(project: WorkerContext['project']): boolean {
+  return isOpenSourceProject(project) && SELF_HOSTED_CUE_RE.test(projectFactsText(project));
 }
 
 const replyAgent: AgentSpec<ReplyInput, z.infer<typeof communityReplyModelSchema>> = {
@@ -243,6 +257,7 @@ const outreachEmailAgent: AgentSpec<OutreachInput, z.infer<typeof outreachEmailM
 export function buildFallbackEmail(site: OutreachSiteBrief, ctx: WorkerContext): OutreachEmailPayload['targets'][number] {
   const project = ctx.project;
   const isOpenSource = isOpenSourceProject(project);
+  const isSelfHosted = isSelfHostedOpenSourceProject(project);
   const productUrl = project.siteUrl || project.repositoryUrl;
   const blurb = cleanCompleteSentence(project.englishSummary || project.description, 220);
   const primary = site.articles[0];
@@ -252,9 +267,11 @@ export function buildFallbackEmail(site: OutreachSiteBrief, ctx: WorkerContext):
     : `your guide "${primary.title}" (${primary.url})`;
   const brandLabel = site.siteName.split('.')[0];
   const greetingName = brandLabel.charAt(0).toUpperCase() + brandLabel.slice(1);
-  const introLine = isOpenSource
+  const introLine = isSelfHosted
     ? `I came across ${articleList}. Most tools in similar roundups are paid cloud platforms — if you refresh the list, an open-source, self-hosted option could round out the comparison for technical readers.`
-    : `I came across ${articleList}. If you refresh the comparison, ${project.name} may be a useful addition for readers evaluating options in this space.`;
+    : isOpenSource
+      ? `I came across ${articleList}. If you refresh the list, an open-source option like ${project.name} could round out the comparison for technical readers.`
+      : `I came across ${articleList}. If you refresh the comparison, ${project.name} may be a useful addition for readers evaluating options in this space.`;
   const disclosureLine = isOpenSource
     ? `Disclosure: I maintain ${project.name}. Happy to share any technical details if helpful — no pressure either way.`
     : `Disclosure: I'm with the ${project.name} team. Happy to share product details or access if helpful — no pressure either way.`;

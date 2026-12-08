@@ -383,6 +383,9 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const expectedAuditId =
+      typeof body.auditId === 'string' && body.auditId.trim() ? body.auditId.trim() : undefined;
+
     if (action === 'preview_finding_patch') {
       const findingId = typeof body.findingId === 'string' ? body.findingId.trim() : '';
       const preferredProvider =
@@ -391,6 +394,7 @@ export async function POST(request: NextRequest) {
           : undefined;
       return await withGeoProject(projectId, async () => {
         const pageAudit = await previewPageFindingPatch(projectId, findingId, {
+          expectedAuditId,
           preferredProvider,
           signal: request.signal,
         });
@@ -409,6 +413,7 @@ export async function POST(request: NextRequest) {
           : undefined;
       return await withGeoProject(projectId, async () => {
         const pageAudit = await previewPageFindingBatch(projectId, findingIds, {
+          expectedAuditId,
           forceRegenerate,
           preferredProvider,
           signal: request.signal,
@@ -422,7 +427,7 @@ export async function POST(request: NextRequest) {
         ? body.findingIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
         : [];
       return withGeoProject(projectId, () => {
-        const result = applyPageFindingBatch(projectId, findingIds);
+        const result = applyPageFindingBatch(projectId, findingIds, { expectedAuditId });
         return NextResponse.json({
           projectId,
           pageAudit: result.audit,
@@ -440,7 +445,7 @@ export async function POST(request: NextRequest) {
       const liveUrl = typeof body.liveUrl === 'string' ? body.liveUrl : '';
       const note = typeof body.note === 'string' ? body.note : undefined;
       return withGeoProject(projectId, () => {
-        const result = markPageAuditFindingsLive(projectId, findingIds, { liveUrl, note });
+        const result = markPageAuditFindingsLive(projectId, findingIds, { liveUrl, note, expectedAuditId });
         return NextResponse.json({
           projectId,
           pageAudit: result.audit,
@@ -456,7 +461,7 @@ export async function POST(request: NextRequest) {
         : [];
       try {
         return withGeoProject(projectId, () => {
-          const result = publishPageFindingsToGitHub(projectId, findingIds);
+          const result = publishPageFindingsToGitHub(projectId, findingIds, { expectedAuditId });
           return NextResponse.json({
             projectId,
             pageAudit: result.audit,
@@ -474,7 +479,7 @@ export async function POST(request: NextRequest) {
     if (action === 'apply_finding_patch') {
       const findingId = typeof body.findingId === 'string' ? body.findingId.trim() : '';
       return withGeoProject(projectId, () => {
-        const { audit: pageAudit, writtenPath } = applyPageFindingPatch(projectId, findingId);
+        const { audit: pageAudit, writtenPath } = applyPageFindingPatch(projectId, findingId, { expectedAuditId });
         return NextResponse.json({ projectId, pageAudit, writtenPath });
       });
     }
@@ -483,7 +488,7 @@ export async function POST(request: NextRequest) {
       const findingId = typeof body.findingId === 'string' ? body.findingId.trim() : '';
       const status = body.status === 'open' ? 'open' : 'dismissed';
       return withGeoProject(projectId, () => {
-        const pageAudit = updatePageFindingStatus(projectId, findingId, status);
+        const pageAudit = updatePageFindingStatus(projectId, findingId, status, { expectedAuditId });
         return NextResponse.json({ projectId, pageAudit });
       });
     }

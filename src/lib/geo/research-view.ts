@@ -649,12 +649,9 @@ export function extractOverviewGapSources(
 
   for (const question of batch.questions) {
     for (const engine of engines) {
-      const matching = question.observations.filter(
+      const pool = question.observations.filter(
         (obs) => obs.engine === engine && obs.entryType === 'web_answer' && (!language || obs.language === language),
       );
-      const pool = matching.length > 0
-        ? matching
-        : question.observations.filter((obs) => obs.engine === engine && obs.entryType === 'web_answer');
       const latest = getLatestResearchObservation(pool);
       if (!latest || !isMissedObservation(question.id, latest)) continue;
 

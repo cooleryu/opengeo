@@ -15,7 +15,9 @@ import {
   applySurgicalPatchToContent,
   buildEngineAnswerShards,
   buildLiveWebChangeBrief,
+  buildResolvedAfterBlock,
   buildScreenshotNeedles,
+  buildSectionExcerpt,
   buildSiteFacts,
   checkAuditFindings,
   chooseAuditContent,
@@ -25,21 +27,30 @@ import {
   detectOverlappingPatchPreviews,
   extractKeySiteLinks,
   extractStructuredMarkdownFromHtml,
+  findExcerptLineOffset,
+  isPatchAlreadyAppliedInSection,
+  listAuditableTargets,
   markPageAuditFindingsLive,
   normalizeScreenshotText,
   parsePageSections,
   previewPageFindingBatch,
+  previewPageFindingPatch,
   publishPageFindingsToGitHub,
   readAuditContentSnapshot,
   readLatestPageAudit,
   resolveFindingSection,
+  runPageContentAudit,
   salvageAuditFindings,
   sectionSurgicalPatcherAgent,
+  selectRelevantVerifiedQuotes,
   summarizePageFacts,
+  updatePageFindingStatus,
   verifyCompetitorQuotes,
   type AnswerShardItem,
   type PageAuditRecord,
 } from './page-audit';
+import { sliceContextKeepingLiveAddendum } from './action-board-context';
+import { OptimizationStateError } from './repository';
 
 test('parsePageSections splits Markdown cleanly by H2 while ignoring headings inside fenced code blocks', () => {
   const md = [
@@ -1108,5 +1119,432 @@ test('isPublicRenderableUrl blocks private hosts, extractStructuredMarkdownFromH
   assert.ok(pricingPage);
   assert.ok(pricingPage.facts.some((f) => f.includes('$19/mo')));
   assert.equal(pricingPage.facts.some((f) => f.includes('$5/mo')), false);
+});
+
+test('mixed-EOL preservation, trimmed-match indentation, line offsets, and section-scoped idempotency hold', () => {
+  // Mixed EOLs: untouched CRLF lines remain CRLF while LF section stays LF
+  const mixed = '# Title\n\n## Intro\n  - Old item\n  - Second item\n\n## Footer\r\nKeep CRLF here\r\n';
+  const res = applySurgicalPatchToContent(
+    mixed,
+    {
+      insertionMode: 'replace',
+      beforeExcerpt: '- Old item\n- Second item',
+      afterExcerpt: '- Updated item\n- Kept nested',
+    },
+    { sectionRange: { startLine: 3, endLine: 6 }, uiLanguage: 'en' },
+  );
+  assert.ok(res.patchedContent.includes('  - Updated item\n  - Kept nested\n'), 'preserves 2-space indent on tolerant match');
+  assert.ok(res.patchedContent.includes('## Footer\r\nKeep CRLF here\r\n'), 'untouched CRLF lines stay CRLF');
+  assert.equal(res.patchedContent.startsWith('# Title\n\n## Intro\n'), true, 'untouched LF lines stay LF');
+
+  // Exact excerpt line offset inside section + resolved insert_after diff block
+  const secText = '## Pricing\nLine two\nLine three\nStart free trial today\nLine five';
+  assert.equal(findExcerptLineOffset(secText, 'Start free trial today'), 3);
+  const resolvedAfter = buildResolvedAfterBlock({
+    insertionMode: 'insert_after',
+    beforeExcerpt: 'Start free trial today',
+    afterExcerpt: 'No credit card required.',
+  });
+  const diff = computeCompactUnifiedDiff('Start free trial today', resolvedAfter, 10 + 3);
+  assert.match(diff, /^@@ -13,/);
+  assert.ok(diff.includes('  Start free trial today'));
+  assert.ok(diff.includes('+ No credit card required.'));
+
+  // Substring-tightening replace must NOT be treated as already applied while beforeExcerpt still exists
+  const tightening = {
+    insertionMode: 'replace' as const,
+    beforeExcerpt: 'Start free trial today',
+    afterExcerpt: 'Start free trial',
+  };
+  assert.equal(isPatchAlreadyAppliedInSection(secText, tightening), false);
+  assert.equal(
+    isPatchAlreadyAppliedInSection('## Pricing\nStart free trial\nLine five', tightening),
+    true,
+  );
+});
+
+test('resolveFindingSection rejects ambiguous duplicate headings and multi-section quotes without guessing', () => {
+  const sections = parsePageSections([
+    '# Doc',
+    '## Overview',
+    'First overview with shared CTA.',
+    '## Overview',
+    'Second overview with shared CTA.',
+  ].join('\n'));
+  // Ambiguous duplicate heading with non-matching sectionId and shared quote -> null (never byHeading[0])
+  assert.equal(
+    resolveFindingSection(sections, {
+      sectionId: 'S9',
+      sectionHeading: 'Overview',
+      anchorQuote: 'shared CTA',
+    }),
+    null,
+  );
+  // Ambiguous multi-section quote when heading changed -> null
+  assert.equal(
+    resolveFindingSection(sections, {
+      sectionId: 'S9',
+      sectionHeading: 'Renamed Heading',
+      anchorQuote: 'shared CTA',
+    }),
+    null,
+  );
+  // Disambiguated by unique quote inside duplicate heading -> returns exact section
+  const uniqueSections = parsePageSections([
+    '## Details',
+    'Alpha detail text here.',
+    '## Details',
+    'Beta unique detail text here.',
+  ].join('\n'));
+  assert.equal(
+    resolveFindingSection(uniqueSections, {
+      sectionId: 'S9',
+      sectionHeading: 'Details',
+      anchorQuote: 'Beta unique detail text here.',
+    })?.id,
+    'S1',
+  );
+});
+
+test('verifyCompetitorQuotes requires competitor name near quote; buildSectionExcerpt centers stripped Markdown; selectRelevantVerifiedQuotes does not pad unrelated quotes', () => {
+  const answerText = [
+    '- **Profound**: Enterprise dashboard with deep analytics.',
+    '',
+    '- **Otterly**: Simple weekly prompt checks for small marketing teams.',
+  ].join('\n');
+  const verified = verifyCompetitorQuotes([
+    {
+      shard: {
+        items: [{ questionId: 'Q1', engine: 'chatgpt', query: 'best geo tools', answerText }],
+      },
+      output: {
+        competitorAngles: [
+          // Cross-competitor misattribution: Otterly's quote attributed to Profound -> must be dropped
+          {
+            competitor: 'Profound',
+            praisedFor: 'simplicity',
+            quote: 'Simple weekly prompt checks for small marketing teams.',
+            questionId: 'Q1',
+          },
+          // Enclosing bullet line names Otterly -> must be kept
+          {
+            competitor: 'Otterly',
+            praisedFor: 'simplicity',
+            quote: 'Simple weekly prompt checks for small marketing teams.',
+            questionId: 'Q1',
+          },
+        ],
+      },
+    },
+  ]);
+  assert.equal(verified.length, 1);
+  assert.equal(verified[0].competitor, 'Otterly');
+
+  // Stripped-Markdown anchor deep in section centers around match instead of top 420 chars
+  const padding = 'Introductory filler sentence repeated here. '.repeat(20);
+  const deepSection = {
+    id: 'S1',
+    heading: 'Features',
+    startLine: 1,
+    endLine: 30,
+    content: `## Features\n\n${padding}\n\nCheck **[SOC2 Type II](https://example.com/security)** controls before rollout.\n\nTail.`,
+  };
+  const excerptRes = buildSectionExcerpt(deepSection, 'Check SOC2 Type II controls before rollout.');
+  assert.ok(excerptRes.excerpt.includes('SOC2 Type II'), 'must center around deep stripped-Markdown match');
+
+  // sliceContextKeepingLiveAddendum preserves all live addendum headings fairly
+  const hugeCompList = `## Live Observed AI-Cited Competitors & Sources (auto-refreshed)\n${'- Comp\n'.repeat(200)}`;
+  const quotesAddendum = '## Verified AI Competitor Quotes (auto-refreshed)\n- Otterly: "Simple weekly prompt checks."';
+  const sliced = sliceContextKeepingLiveAddendum(`# Base\n${'x'.repeat(2500)}\n\n${hugeCompList}\n\n${quotesAddendum}`, 2500);
+  assert.ok(sliced.includes('Verified AI Competitor Quotes (auto-refreshed)'));
+});
+
+test('auditId staleness guard, concurrent preview merge, overlap rejection, and GitHub tightening/idempotency work end-to-end', async () => {
+  const prevDataDir = process.env.DATA_DIR;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opengeo-audit-guards-'));
+  process.env.DATA_DIR = tmpDir;
+  try {
+    const projectId = 'sample-project';
+    const dataDir = withGeoProject(projectId, () => projectDataDirectory());
+    fs.mkdirSync(dataDir, { recursive: true });
+    const nowIso = new Date().toISOString();
+    const record: PageAuditRecord = {
+      id: 'pa-current',
+      projectId,
+      targetAssetId: 'asset-readme',
+      targetLabel: 'README.md',
+      targetUrl: 'https://github.com/example/sample-project/blob/main/README.md',
+      localFilePath: null,
+      targetKind: 'repo_doc',
+      targetLanguage: 'en',
+      uiLanguage: 'en',
+      shardStats: { totalAnswers: 1, chatgptAnswers: 1, googleAnswers: 0, shardCount: 1 },
+      signalSheet: {
+        dominantCategory: 'GEO',
+        platformDifferences: { chatgpt: 'a', google: 'b' },
+        topCompetitorAngles: [],
+        mustAnswerCriteria: [],
+        summary: 'summary',
+        verifiedQuotes: [
+          {
+            competitor: 'Otterly',
+            praisedFor: 'tracking',
+            quote: 'Otterly tracks prompts.',
+            engine: 'chatgpt',
+            questionId: 'Q1',
+            query: 'best tools',
+            position: 1,
+          },
+        ],
+      },
+      findings: [
+        {
+          id: 'f-1',
+          category: 'missing_definition',
+          impact: 'high',
+          sectionId: 'S0',
+          sectionHeading: 'SampleProject',
+          startLine: 1,
+          endLine: 5,
+          sectionExcerpt: 'SampleProject overview',
+          anchorQuote: 'SampleProject',
+          title: 'Clarify opening',
+          whyAiMissed: 'unclear',
+          citedEngines: ['chatgpt'],
+          codebaseFact: 'verified',
+          suggestedDirection: 'tighten',
+          status: 'open',
+          patchPreview: {
+            insertionMode: 'replace',
+            beforeExcerpt: 'Start free trial today',
+            afterExcerpt: 'Start free trial',
+            plainSummary: 'Tighten CTA',
+            unifiedDiff: '@@ -1,1 +1,1 @@',
+            generatedAt: nowIso,
+          },
+        },
+        {
+          id: 'f-2',
+          category: 'answer_coverage_gap',
+          impact: 'medium',
+          sectionId: 'S0',
+          sectionHeading: 'SampleProject',
+          startLine: 1,
+          endLine: 5,
+          sectionExcerpt: 'SampleProject overview',
+          anchorQuote: 'SampleProject',
+          title: 'Second finding',
+          whyAiMissed: 'missing detail',
+          citedEngines: ['chatgpt'],
+          codebaseFact: 'verified',
+          suggestedDirection: 'expand',
+          status: 'open',
+        },
+      ],
+      progress: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    fs.writeFileSync(path.join(dataDir, 'page-audit.json'), JSON.stringify({ version: 1, latest: record }, null, 2));
+
+    // P2-6: selectRelevantVerifiedQuotes returns [] when filters match nothing (no unrelated padding)
+    assert.deepEqual(selectRelevantVerifiedQuotes(projectId, { questionIds: ['Q-OTHER'] }), []);
+    assert.equal(selectRelevantVerifiedQuotes(projectId, { questionIds: ['Q1'] }).length, 1);
+
+    // P0-1: stale expectedAuditId rejects with 409 page_audit_stale across mutation APIs
+    assert.throws(
+      () => updatePageFindingStatus(projectId, 'f-1', 'dismissed', { expectedAuditId: 'pa-old' }),
+      (err: unknown) => err instanceof OptimizationStateError && err.status === 409 && err.code === 'page_audit_stale',
+    );
+    assert.throws(
+      () => markPageAuditFindingsLive(projectId, ['f-1'], { liveUrl: 'https://example.com', expectedAuditId: 'pa-old' }),
+      (err: unknown) => err instanceof OptimizationStateError && err.status === 409 && err.code === 'page_audit_stale',
+    );
+    await assert.rejects(
+      () => previewPageFindingPatch(projectId, 'f-1', { expectedAuditId: 'pa-old' }),
+      (err: unknown) => err instanceof OptimizationStateError && err.status === 409 && err.code === 'page_audit_stale',
+    );
+
+    // P1-1: publishPageFindingsToGitHub applies substring-tightening edit AND second push reuses shippedRecord
+    const bareRepo = path.join(tmpDir, 'remote.git');
+    const seedWork = path.join(tmpDir, 'seed-work');
+    execFileSync('git', ['init', '--bare', bareRepo], { stdio: 'ignore' });
+    execFileSync('git', ['clone', bareRepo, seedWork], { stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: seedWork });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: seedWork });
+    fs.writeFileSync(path.join(seedWork, 'README.md'), '# SampleProject\n\nStart free trial today.\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: seedWork });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: seedWork, stdio: 'ignore' });
+    execFileSync('git', ['push', 'origin', 'HEAD:main'], { cwd: seedWork, stdio: 'ignore' });
+
+    const firstPush = publishPageFindingsToGitHub(projectId, ['f-1'], {
+      remoteUrlOverride: bareRepo,
+      branchOverride: 'main',
+      expectedAuditId: 'pa-current',
+    });
+    assert.equal(firstPush.changed, true, 'substring-tightening edit must actually push');
+    assert.equal(firstPush.audit.shippedRecords?.length, 1);
+
+    const secondPush = publishPageFindingsToGitHub(projectId, ['f-1'], {
+      remoteUrlOverride: bareRepo,
+      branchOverride: 'main',
+      expectedAuditId: 'pa-current',
+    });
+    assert.equal(secondPush.changed, false);
+    assert.equal(secondPush.audit.shippedRecords?.length, 1, 'idempotent re-push must not duplicate shippedRecords');
+    assert.equal(secondPush.shippedRecord.id, firstPush.shippedRecord.id);
+
+    // P1-2: concurrent dismissal on f-2 is preserved when previewPageFindingPatch completes for f-1
+    const snapshotRel = 'live-page-snapshots/audit-pa-current.md';
+    const snapshotAbs = path.join(dataDir, snapshotRel);
+    fs.mkdirSync(path.dirname(snapshotAbs), { recursive: true });
+    fs.writeFileSync(snapshotAbs, '# SampleProject\n\nStart free trial today.\n\nSecond paragraph detail.\n', 'utf8');
+    const recWithSnap: PageAuditRecord = {
+      ...readLatestPageAudit(projectId)!,
+      contentSnapshotFile: snapshotRel,
+      findings: readLatestPageAudit(projectId)!.findings.map((f) =>
+        f.id === 'f-1' ? { ...f, status: 'open', patchPreview: undefined } : f,
+      ),
+    };
+    fs.writeFileSync(path.join(dataDir, 'page-audit.json'), JSON.stringify({ version: 1, latest: recWithSnap }, null, 2));
+
+    const mergedAfterPreview = await previewPageFindingPatch(projectId, 'f-1', {
+      expectedAuditId: 'pa-current',
+      transport: {
+        provider: 'test',
+        async complete() {
+          // Simulate user dismissing f-2 while f-1 preview is being drafted
+          updatePageFindingStatus(projectId, 'f-2', 'dismissed', { expectedAuditId: 'pa-current' });
+          return {
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                insertionMode: 'replace',
+                beforeExcerpt: 'Start free trial today.',
+                afterExcerpt: 'Start free trial.',
+                plainSummary: 'Shorten CTA.',
+              }),
+            },
+            model: 'mock',
+            latencyMs: 1,
+          };
+        },
+      },
+    });
+    assert.equal(mergedAfterPreview.findings.find((f) => f.id === 'f-2')?.status, 'dismissed', 'concurrent dismissal must survive preview save');
+    assert.ok(mergedAfterPreview.findings.find((f) => f.id === 'f-1')?.patchPreview, 'new preview must be attached');
+
+    // P1-5 & P1-6: applyPageFindingBatch rejects overlapping selected edits & skips duplicate/already-applied edits
+    const localDocPath = path.join(tmpDir, 'LOCAL_README.md');
+    fs.writeFileSync(localDocPath, '# SampleProject\n\nStart free trial today.\n', 'utf8');
+    // Verify overlap pre-check directly on two findings targeting overlapping excerpts in S0
+    const overlaps = detectOverlappingPatchPreviews([
+      { findingId: 'f-1', sectionId: 'S0', beforeExcerpt: 'Start free trial today.', sectionContent: '# SampleProject\n\nStart free trial today.' },
+      { findingId: 'f-2', sectionId: 'S0', beforeExcerpt: 'free trial today', sectionContent: '# SampleProject\n\nStart free trial today.' },
+    ]);
+    assert.deepEqual(overlaps, [['f-1', 'f-2']]);
+
+    // P1-9: loadFullMeasuredAnswers skips organic web_search and incomplete answers
+    const { ensureProjectRelationalData, withProjectDb } = await import('../db');
+    ensureProjectRelationalData(projectId);
+    const evDir = path.join(dataDir, 'geo-evidence');
+    fs.mkdirSync(evDir, { recursive: true });
+    fs.writeFileSync(path.join(evDir, 'bad-serp.md'), 'SERP_ONLY_NOISE_SHOULD_NEVER_ENTER_MAPPER', 'utf8');
+    fs.writeFileSync(path.join(evDir, 'good-answer.md'), 'REAL_AI_ANSWER_CONTENT_ONLY', 'utf8');
+    withProjectDb(projectId, (db, id) => {
+      const q = db.prepare("SELECT id FROM opengeo_questions WHERE project_id = ? AND status = 'active' LIMIT 1").get(id) as { id: string };
+      // Clear existing observations for deterministic check
+      db.prepare('DELETE FROM opengeo_answer_audits WHERE project_id = ?').run(id);
+      db.prepare('DELETE FROM opengeo_observations WHERE project_id = ?').run(id);
+      // seq 1: valid web_answer
+      db.prepare(
+        `INSERT INTO opengeo_observations (project_id, id, batch_id, question_id, engine, entry_type, language, query_text, recorded_at, created_at, status, summary, conditions_text, evidence_path, answer_path, sources_json)
+         VALUES (?, 'obs-good', 'batch-1', ?, 'google', 'web_answer', 'en', 'test query', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 'not_observed', 'good', '', 'data/geo-evidence/good-answer.md', 'data/geo-evidence/good-answer.md', '[]')`,
+      ).run(id, q.id);
+      // seq 2: newer organic web_search row that MUST NOT shadow obs-good
+      db.prepare(
+        `INSERT INTO opengeo_observations (project_id, id, batch_id, question_id, engine, entry_type, language, query_text, recorded_at, created_at, status, summary, conditions_text, evidence_path, answer_path, sources_json)
+         VALUES (?, 'obs-serp', 'batch-1', ?, 'google', 'web_search', 'en', 'test query', '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', 'not_observed', 'serp', '', 'data/geo-evidence/bad-serp.md', NULL, '[]')`,
+      ).run(id, q.id);
+    });
+    const repoDocTarget = listAuditableTargets(projectId).find((t) => t.targetKind === 'repo_doc');
+    const seenMapperPayloads: string[] = [];
+    await runPageContentAudit(projectId, {
+      assetId: repoDocTarget?.assetId,
+      uiLanguage: 'en',
+      captureLiveScreenshots: false,
+      transport: {
+        provider: 'test',
+        async complete(req) {
+          const sys = req.messages[0]?.content ?? '';
+          const usr = req.messages[1]?.content ?? '';
+          if (sys.includes('answer-signal-mapper') || usr.includes('"answers"')) {
+            seenMapperPayloads.push(usr);
+            return {
+              message: {
+                role: 'assistant',
+                content: JSON.stringify({
+                  engine: 'google',
+                  categoryLabels: ['AI tools'],
+                  competitorAngles: [],
+                  buyerCriteria: ['speed'],
+                  projectPerception: 'not mentioned',
+                }),
+              },
+              model: 'mock',
+              latencyMs: 1,
+            };
+          }
+          if (usr.includes('"shards"')) {
+            return {
+              message: {
+                role: 'assistant',
+                content: JSON.stringify({
+                  dominantCategory: 'AI tools',
+                  platformDifferences: { chatgpt: 'a', google: 'b' },
+                  topCompetitorAngles: [],
+                  mustAnswerCriteria: ['speed'],
+                  summary: 'summary',
+                }),
+              },
+              model: 'mock',
+              latencyMs: 1,
+            };
+          }
+          const parsed = JSON.parse(usr) as { sections: Array<{ id: string; content: string }> };
+          const sec = parsed.sections[0];
+          const firstLine = sec.content.split('\n').find((l) => l.trim().length > 8)?.trim() ?? sec.content.slice(0, 30);
+          return {
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                findings: [
+                  {
+                    category: 'missing_definition',
+                    impact: 'high',
+                    sectionId: sec.id,
+                    anchorQuote: firstLine,
+                    title: 'Add definition',
+                    whyAiMissed: 'Opening lacks a clear one-sentence definition for buyers.',
+                    citedEngines: ['google'],
+                    codebaseFact: 'Verified in project description.',
+                    suggestedDirection: 'Add a direct product category sentence.',
+                  },
+                ],
+              }),
+            },
+            model: 'mock',
+            latencyMs: 1,
+          };
+        },
+      },
+    });
+    assert.ok(seenMapperPayloads.some((p) => p.includes('REAL_AI_ANSWER_CONTENT_ONLY')));
+    assert.equal(seenMapperPayloads.some((p) => p.includes('SERP_ONLY_NOISE_SHOULD_NEVER_ENTER_MAPPER')), false);
+  } finally {
+    if (prevDataDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDataDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 

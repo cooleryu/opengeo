@@ -224,6 +224,10 @@ test('fetchThreadSource reads Hacker News threads via Algolia API and strips HTM
   assert.equal(source.replies?.[2]?.body, 'Try Notion / Coda.');
   assert.equal(source.commentCount, 4);
   assert.equal(parseHnThread({ text: '', title: '', children: [] }, '2026-11-22T00:00:00Z').status, 'title_only');
+  const linkOnly = parseHnThread({ text: null, title: 'Show HN: Fast SQLite viewer', children: [] }, '2026-11-22T00:00:00Z');
+  assert.equal(linkOnly.status, 'title_only');
+  assert.equal(linkOnly.reason, 'unsupported');
+  assert.equal(linkOnly.op, undefined);
 });
 
 test('buildFallbackEmail adapts wording for commercial SaaS sites vs open-source repos', () => {
@@ -253,14 +257,58 @@ test('buildFallbackEmail adapts wording for commercial SaaS sites vs open-source
   assert.doesNotMatch(saasMail.body, /open-source|self-hosted|I maintain/i);
   assert.match(saasMail.body, /with the Notion team/);
 
+  const saasWithSdkRepo = buildFallbackEmail(site, {
+    project: {
+      name: 'Acme Cloud',
+      owner: 'Acme Inc',
+      repositoryUrl: 'https://github.com/acme/acme-sdk',
+      siteUrl: 'https://acme.example',
+      description: 'Managed analytics workspace for SaaS teams.',
+      englishSummary: 'Managed analytics workspace for SaaS teams.',
+      screenshotUrl: '',
+      factsExcerpt: 'Official TypeScript SDK and docs for Acme Cloud.',
+      ownsWorkspaceRepo: false,
+    },
+    prompts: [],
+    pages: [],
+    competitors: [],
+    existingRepoDocs: [],
+    homonymClues: [],
+  });
+  assert.equal(saasWithSdkRepo.subject, 'Suggestion for "Best AI Workspaces"');
+  assert.doesNotMatch(saasWithSdkRepo.body, /open-source|self-hosted|I maintain/i);
+  assert.match(saasWithSdkRepo.body, /with the Acme Cloud team/);
+
+  const ossCloudMail = buildFallbackEmail(site, {
+    project: {
+      name: 'OpenLib',
+      owner: 'dev',
+      repositoryUrl: 'https://github.com/dev/openlib',
+      siteUrl: '',
+      description: 'Open-source AI evaluation SDK.',
+      englishSummary: 'Open-source AI evaluation SDK.',
+      screenshotUrl: '',
+      factsExcerpt: '',
+      ownsWorkspaceRepo: false,
+    },
+    prompts: [],
+    pages: [],
+    competitors: [],
+    existingRepoDocs: [],
+    homonymClues: [],
+  });
+  assert.equal(ossCloudMail.subject, 'Open-source option for "Best AI Workspaces"');
+  assert.match(ossCloudMail.body, /an open-source option like OpenLib/);
+  assert.doesNotMatch(ossCloudMail.body, /self-hosted/i);
+
   const ossMail = buildFallbackEmail(site, {
     project: {
       name: 'OpenGEO',
       owner: 'cooleryu',
       repositoryUrl: 'https://github.com/cooleryu/opengeo',
       siteUrl: '',
-      description: 'Open-source AI search visibility workbench.',
-      englishSummary: 'Open-source AI search visibility workbench.',
+      description: 'Open-source, self-hosted AI search visibility workbench.',
+      englishSummary: 'Open-source, self-hosted AI search visibility workbench.',
       screenshotUrl: '',
       factsExcerpt: '',
       ownsWorkspaceRepo: false,

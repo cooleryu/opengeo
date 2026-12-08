@@ -323,39 +323,55 @@ function containsProjectIdentityCue(text: string, seed: GeoSeed, identity: Ident
   });
 }
 
-function semanticIssue(result: ModelResult, answer: CollectedAnswer, seed: GeoSeed, identity: Identity): string | undefined {
+function semanticIssue(
+  result: ModelResult,
+  answer: CollectedAnswer,
+  seed: GeoSeed,
+  identity: Identity,
+  isEn = false,
+): string | undefined {
   if ((result.mention === 'unknown' || result.citation === 'unknown' || !result.answerComplete) && !result.limitations.length) {
-    return '模型未说明待核实结论的具体原因。';
+    return isEn
+      ? 'The model did not explain why the verdict remains unverified.'
+      : '模型未说明待核实结论的具体原因。';
   }
   if (!result.answerComplete && (result.mention !== 'unknown' || result.citation !== 'unknown')) {
-    return '模型把不完整回答判为确定结论。';
+    return isEn
+      ? 'The model assigned a definite verdict to an incomplete answer.'
+      : '模型把不完整回答判为确定结论。';
   }
   const normalizedText = normInlineWs(answer.text);
   const normalizedQuote = normInlineWs(result.mentionQuote);
   if (result.mentionQuote && !normalizedText.includes(normalizedQuote)) {
-    return '模型的提及摘录与回答原文不一致。';
+    return isEn
+      ? 'The quoted mention snippet does not match the captured answer verbatim.'
+      : '模型的提及摘录与回答原文不一致。';
   }
   if (
     result.identity === 'personal_memory' ||
     (normalizedQuote && PERSONAL_MEMORY_CUE.test(normalizedQuote))
   ) {
     if (result.mention !== 'no' || result.identity !== 'personal_memory') {
-      return '检测到“你在做的…”等个人记忆提及，不属于陌生用户自然曝光，mention 必须判为 no 且 identity 为 personal_memory。';
+      return isEn
+        ? 'Detected a signed-in personal-memory reference, which does not count as organic exposure; mention must be no with identity personal_memory.'
+        : '检测到“你在做的…”等个人记忆提及，不属于陌生用户自然曝光，mention 必须判为 no 且 identity 为 personal_memory。';
     }
   }
   if (result.mention === 'yes' && (!normalizedQuote.trim() ||
       !containsName(normalizedQuote, identity) || result.identity !== 'matched' ||
       (containsExclusion(normalizedQuote, identity) &&
         !containsProjectIdentityCue(normalizedQuote, seed, identity)))) {
-    return '确认提及缺少可逐字核实的项目名称与身份依据，或混入已知同名对象。';
+    return isEn
+      ? 'Confirmed mention lacks a verbatim project name and identity match, or matches an excluded homonym.'
+      : '确认提及缺少可逐字核实的项目名称与身份依据，或混入已知同名对象。';
   }
   if (result.mention === 'no') {
     if (containsName(answer.text, identity)) {
       if (result.identity === 'unrecognized') {
-        // The model judges whether the answer actually recognizes the project.
-        // Verify its evidence, without turning name matching into a positive verdict.
         if (!normalizedQuote.trim() || !containsName(normalizedQuote, identity)) {
-          return '未识别项目的结论缺少含项目名称的逐字依据。';
+          return isEn
+            ? 'Unrecognized-project verdict lacks a verbatim quote containing the project name.'
+            : '未识别项目的结论缺少含项目名称的逐字依据。';
         }
       } else if (
         (result.identity !== 'excluded' &&
@@ -363,9 +379,13 @@ function semanticIssue(result: ModelResult, answer: CollectedAnswer, seed: GeoSe
           result.identity !== 'personal_memory') ||
         !containsName(normalizedQuote, identity)
       ) {
-        return '回答出现项目名称或别名，未提供未识别项目、个人记忆或同名排除的依据。';
+        return isEn
+          ? 'The answer contains the project name or alias without verbatim evidence of an unrecognized, personal-memory, or excluded homonym.'
+          : '回答出现项目名称或别名，未提供未识别项目、个人记忆或同名排除的依据。';
       } else if (containsProjectIdentityCue(normalizedText.replace(normalizedQuote, ''), seed, identity)) {
-        return '摘录之外仍有本项目所有者或官方链接，不能仅凭同名摘录确认未提及。';
+        return isEn
+          ? 'An owner handle or official URL appears outside the excluded quote, so non-mention cannot be confirmed.'
+          : '摘录之外仍有本项目所有者或官方链接，不能仅凭同名摘录确认未提及。';
       }
     } else if (
       result.identity === 'matched' ||
@@ -373,11 +393,15 @@ function semanticIssue(result: ModelResult, answer: CollectedAnswer, seed: GeoSe
       (result.identity !== 'absent' && !normalizedQuote.trim()) ||
       containsProjectIdentityCue(normalizedText, seed, identity)
     ) {
-      return '未提及结论与名称及身份依据不一致。';
+      return isEn
+        ? 'The non-mention verdict is inconsistent with the name and identity evidence.'
+        : '未提及结论与名称及身份依据不一致。';
     }
   }
   if (result.mention === 'unknown' && result.identity !== 'ambiguous') {
-    return '待核实提及与模型给出的确定身份结论不一致。';
+    return isEn
+      ? 'An unverified mention verdict is inconsistent with a definite identity classification.'
+      : '待核实提及与模型给出的确定身份结论不一致。';
   }
   const candidateCitations = getCandidateCitations(answer);
   const candidateUrls = new Set(candidateCitations.map((c) => c.url));
@@ -387,13 +411,19 @@ function semanticIssue(result: ModelResult, answer: CollectedAnswer, seed: GeoSe
   if (result.citation === 'yes') {
     if (!result.officialUrls.length || result.officialUrls.some((url) =>
       !canClaimProjectUrl(url, candidateUrls, seed, identity))) {
-      return '确认引用缺少可核实来源，或链接不属于本项目官网、仓库及已发布自有内容。';
+      return isEn
+        ? 'Confirmed citation lacks verifiable official URLs or claims a link not owned by this project.'
+        : '确认引用缺少可核实来源，或链接不属于本项目官网、仓库及已发布自有内容。';
     }
   } else if (result.officialUrls.length) {
-    return '尚未确认引用，却返回了已确认自有引用链接。';
+    return isEn
+      ? 'Citation was not confirmed, yet official URLs were returned.'
+      : '尚未确认引用，却返回了已确认自有引用链接。';
   }
   if (result.citation === 'no' && exactOwnedCandidates.length) {
-    return '采集到的引用或来源包含本项目自有链接，与未引用结论矛盾。';
+    return isEn
+      ? 'Captured citations include an owned project URL, contradicting the no-citation verdict.'
+      : '采集到的引用或来源包含本项目自有链接，与未引用结论矛盾。';
   }
   return undefined;
 }
@@ -552,7 +582,9 @@ export async function analyzeResearchObservation(
             ...messages,
             {
               role: 'user',
-              content: `上一次返回的 JSON 缺少必填字段或字段格式不符合 Schema（${fields}）。请重新返回完整 JSON 对象，务必包含全部必填字段：mention、citation、identity、mentionQuote、mentionEvidence、citationEvidence、officialUrls、answerComplete、limitations。其中 identity 只能取 matched、personal_memory、unrecognized、excluded、ambiguous、absent 之一。`,
+              content: isEn
+                ? `Your previous JSON response missed required fields or violated the schema (${fields}). Return the full JSON object including every required field: mention, citation, identity, mentionQuote, mentionEvidence, citationEvidence, officialUrls, answerComplete, limitations. identity must be one of matched, personal_memory, unrecognized, excluded, ambiguous, absent.`
+                : `上一次返回的 JSON 缺少必填字段或字段格式不符合 Schema（${fields}）。请重新返回完整 JSON 对象，务必包含全部必填字段：mention、citation、identity、mentionQuote、mentionEvidence、citationEvidence、officialUrls、answerComplete、limitations。其中 identity 只能取 matched、personal_memory、unrecognized、excluded、ambiguous、absent 之一。`,
             },
           ]);
         }
@@ -567,7 +599,7 @@ export async function analyzeResearchObservation(
           );
         } else {
           const result = parsed.data;
-          const issue = semanticIssue(result, answer, seed, identity);
+          const issue = semanticIssue(result, answer, seed, identity, isEn);
           validated = { result, issue };
           if (issue) audit = unresolved(issue, 'failed', 'model');
           else {

@@ -1330,6 +1330,97 @@ test('exports external articles with public GitHub raw image URLs, step cards fo
   });
   assert.match(saasBrief, /verified public pages and project facts/);
   assert.doesNotMatch(saasBrief, /real files in this workspace/);
+
+  // Strict audit binding: never guess mention from obs.status or cross-language/stale audits
+  const strictBrief = buildCodingAgentEvidenceBrief({
+    projectName: 'Acme Cloud',
+    siteUrl: 'https://www.acme.com',
+    targetLanguage: 'en',
+    deliverable: {
+      id: 'del-strict',
+      projectId: 'proj-strict',
+      runId: 'run-strict',
+      priority: 1,
+      kind: 'new_content',
+      format: 'rich_markdown',
+      status: 'ready',
+      title: 'Strict Brief',
+      targetAssetId: null,
+      destination: 'blog/strict.md',
+      audienceAndGoal: 'Goal',
+      writingBrief: 'Brief',
+      questionIds: ['Q1'],
+      beforeContent: '',
+      afterContent: '',
+      mediaManifest: [],
+      companionFiles: [],
+      review: null,
+      appliedRecord: null,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    batch: {
+      id: 'batch-1',
+      date: '2026-12-01',
+      projectId: 'proj-strict',
+      productSummary: '',
+      contributionSummary: '',
+      scopeNote: '',
+      reportPath: '',
+      sourceAuditPath: '',
+      reviewPath: '',
+      nextStep: '',
+      deferredQuestions: [],
+      questions: [
+        {
+          id: 'Q1',
+          zh: '最好工具',
+          en: 'Best tools',
+          decision: 'search_now',
+          valueReason: '',
+          evidenceBasis: '',
+          answerability: '',
+          gaps: [],
+          decisionReason: '',
+          reviewPath: '',
+          diagnosis: { observed: '', hypothesis: '', nextStep: '' },
+          observations: [
+            {
+              entryType: 'web_answer',
+              engine: 'chatgpt',
+              language: 'en',
+              query: 'Best tools',
+              recordedAt: '2026-12-02T00:00:00Z',
+              status: 'found',
+              summary: 'Unaudited newer run',
+              conditions: '',
+              sources: [],
+              evidencePath: 'ev/new.md',
+              answerPath: 'ev/new.md',
+            },
+          ],
+        },
+      ],
+      answerAudits: [
+        {
+          projectId: 'proj-strict',
+          batchId: 'batch-1',
+          questionId: 'Q1',
+          engine: 'chatgpt',
+          language: 'en',
+          recordedAt: '2026-12-01T00:00:00Z', // Older timestamp -> must NOT match ev/new.md
+          evidencePath: 'ev/old.md',
+          mention: 'no',
+          citation: 'no',
+          mentionEvidence: 'Old audit',
+          citationEvidence: 'Old audit',
+          officialUrls: [],
+          answerComplete: true,
+        },
+      ],
+    },
+  });
+  assert.match(strictBrief, /mention=`unknown`, citation=`unknown`/);
 });
 
 test('finalizeOptimizationBrowserRetest transitions awaiting_retest -> remeasuring -> completed and matches en baseline', async () => {

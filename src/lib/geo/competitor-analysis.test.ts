@@ -568,4 +568,11 @@ test('rankCompetitorCandidates emits English rationale strings when scope.langua
   assert.match(ranked.candidates[0].reason, /ChatGPT named rival-alpha/);
   assert.match(ranked.candidates[0].reason, /3\/4 confirmed/);
   assert.equal(/[\u4e00-\u9fff]/.test(ranked.ranking.reason), false);
+
+  // English-only evidence passes outputLanguage=en into prepared input and localizes cap limitation
+  const preparedEn = preparedFixture();
+  assert.equal(preparedEn.input.outputLanguage, 'en');
+  const capped = prepareCompetitorAnalysis(getSeed().project, 'test', preparedEn.candidates, new Map(), 15, preparedEn.candidates);
+  const parsedCapped = parseCompetitorAssessment(modelResult(capped.input), capped);
+  assert.ok(parsedCapped.candidates[0].analysis?.limitations.some((l) => /at most 12 candidates/i.test(l)));
 });

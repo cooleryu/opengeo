@@ -76,15 +76,37 @@ function resolveScreenshotUrl(
   return findPublicProjectScreenshotUrl(repositoryUrl, assets);
 }
 
-function sliceContextKeepingLiveAddendum(markdown: string, maxChars: number): string {
+const LIVE_ADDENDUM_HEADING_RE =
+  /(?:^|\n)(## (?:Live Observed AI-Cited Competitors & Sources|Latest Audited Same-Site Pages|Verified AI Competitor Quotes) \(auto-refreshed\))/g;
+
+/**
+ * Slices project context to `maxChars` while preserving auto-refreshed live addendum sections
+ * (splitting the addendum budget fairly so a long competitor list never starves verified quotes).
+ */
+export function sliceContextKeepingLiveAddendum(markdown: string, maxChars: number): string {
   if (markdown.length <= maxChars) return markdown;
-  const marker = markdown.search(
-    /\n## (?:Live Observed AI-Cited Competitors & Sources|Latest Audited Same-Site Pages|Verified AI Competitor Quotes) \(auto-refreshed\)/,
-  );
-  if (marker < 0) return markdown.slice(0, maxChars);
-  const addendum = markdown.slice(marker + 1).slice(0, Math.min(1100, Math.floor(maxChars * 0.45)));
+  const matches = [...markdown.matchAll(LIVE_ADDENDUM_HEADING_RE)];
+  if (!matches.length) return markdown.slice(0, maxChars);
+
+  const firstStart = matches[0].index! + (matches[0][0].startsWith('\n') ? 1 : 0);
+  const sections: string[] = [];
+  for (let i = 0; i < matches.length; i += 1) {
+    const start = matches[i].index! + (matches[i][0].startsWith('\n') ? 1 : 0);
+    const end =
+      i + 1 < matches.length
+        ? matches[i + 1].index! + (matches[i + 1][0].startsWith('\n') ? 1 : 0)
+        : markdown.length;
+    sections.push(markdown.slice(start, end).trim());
+  }
+
+  const addendumBudget = Math.min(1_500, Math.floor(maxChars * 0.45));
+  const perSection = Math.max(240, Math.floor(addendumBudget / sections.length));
+  const addendum = sections
+    .map((sec) => (sec.length <= perSection ? sec : `${sec.slice(0, perSection - 1).trimEnd()}…`))
+    .join('\n\n')
+    .slice(0, addendumBudget);
   const headRoom = Math.max(400, maxChars - addendum.length - 2);
-  const head = markdown.slice(0, Math.min(marker, headRoom)).trimEnd();
+  const head = markdown.slice(0, Math.min(firstStart, headRoom)).trimEnd();
   return `${head}\n\n${addendum}`;
 }
 

@@ -36,13 +36,8 @@ export function resolveProjectTargetLanguage(
  * Fallback UI language resolver when no request language is available.
  * Uses explicit saved `uiLanguage` when available, otherwise defaults to `'en'`.
  */
-export function resolveProjectUiLanguage(
-  input?: { uiLanguage?: GeoLanguage; summaryOrDescription?: string } | null,
-): GeoLanguage {
-  if (input?.uiLanguage === 'en' || input?.uiLanguage === 'zh') {
-    return input.uiLanguage;
-  }
-  return 'en';
+export function resolveProjectUiLanguage(input?: { uiLanguage?: GeoLanguage; summaryOrDescription?: string } | null): GeoLanguage {
+  return input?.uiLanguage === 'en' || input?.uiLanguage === 'zh' ? input.uiLanguage : 'en';
 }
 
 export function inferContentLang(
@@ -372,6 +367,7 @@ const zhMessages = {
   'error.github_publish_not_repo_doc': '这个页面不是本项目 GitHub 仓库里的文档，无法直接发布。',
   'error.github_publish_nothing_selected': '请至少选择 1 处修改。',
   'error.page_audit_missing': '还没有页面体检结果，请先运行一次体检。',
+  'error.page_audit_stale': '页面体检记录已更新为新版本，请刷新查看最新诊断后再操作。',
   'error.github_publish_remote_changed': 'GitHub 上的这个文件已经变了，有的修改找不到原来的位置。请重新体检后再发布。',
   'error.model_call_failed': '模型调用失败，未自动重试；已保存内容保留，请检查模型设置后重试。',
   'error.model_output_invalid': '模型返回结果未通过结构化结果校验，未自动重试。',
@@ -734,6 +730,7 @@ const enMessages: Record<UiMessageKey, string> = {
   'error.github_publish_not_repo_doc': "This page isn't a document in the project's GitHub repository, so it can't be published there directly.",
   'error.github_publish_nothing_selected': 'Select at least one edit to publish.',
   'error.page_audit_missing': 'There is no page audit yet. Run one first.',
+  'error.page_audit_stale': 'A newer page check has replaced this audit. Refresh to see the latest findings before applying edits.',
   'error.github_publish_remote_changed': 'The file on GitHub has changed and some edits no longer fit. Re-run the audit, then publish.',
   'error.model_call_failed': 'The AI model request failed (not retried automatically). Saved data was preserved; check your model settings and try again.',
   'error.model_output_invalid': 'The AI model response failed structured validation (not retried automatically).',
@@ -810,7 +807,4 @@ export function translateUi(
   return text;
 }
 
-export const PLATFORM_NAMES: Record<ResearchEngine, string> = {
-  chatgpt: 'ChatGPT',
-  google: 'Google',
-};
+export const PLATFORM_NAMES: Record<ResearchEngine, string> = { chatgpt: 'ChatGPT', google: 'Google' };

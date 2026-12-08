@@ -803,4 +803,30 @@ test('English observations send outputLanguage=en, use Quote prefix, and emit En
 
   const missingBody = await analyzeResearchObservation(batch(enItem), 'q1', enItem, undefined, { persist: () => {} });
   assert.match(missingBody.mentionEvidence, /Missing a complete answer body/);
+
+  const semanticFailEn = await analyzeResearchObservation(
+    batch(enItem),
+    'q1',
+    enItem,
+    answer({ text: enText, citations: [] }),
+    {
+      model: {
+        generateObject: async () => ({
+          mention: 'yes',
+          citation: 'no',
+          identity: 'matched',
+          mentionQuote: 'Fabricated quote not in text.',
+          mentionEvidence: 'Mentions SampleProject.',
+          citationEvidence: 'No owned URL.',
+          officialUrls: [],
+          answerComplete: true,
+          limitations: [],
+        }),
+      },
+      persist: () => {},
+    },
+  );
+  assert.equal(semanticFailEn.analysisStatus, 'failed');
+  assert.equal(/[\u4e00-\u9fff]/.test(semanticFailEn.mentionEvidence), false, 'English semantic failures must stay English');
+  assert.match(semanticFailEn.mentionEvidence, /does not match the captured answer verbatim/i);
 });

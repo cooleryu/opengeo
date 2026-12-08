@@ -16,12 +16,18 @@ function pickLatestObservation(
   engine: 'chatgpt' | 'google',
   lang?: 'en' | 'zh',
 ): ResearchObservation | undefined {
-  const candidates = question.observations.filter((o) => o.engine === engine);
+  const candidates = question.observations.filter(
+    (o) =>
+      o.engine === engine &&
+      (o.entryType === 'web_answer' || (!o.entryType && o.engine === 'chatgpt')),
+  );
   if (!candidates.length) return undefined;
   const scoped = lang ? candidates.filter((o) => o.language === lang) : candidates;
   const pool = scoped.length > 0 ? scoped : candidates;
   return [...pool].sort(
-    (a, b) => Date.parse(b.recordedAt || '') - Date.parse(a.recordedAt || ''),
+    (a, b) =>
+      (Date.parse(b.collectedAt || b.recordedAt || '') || 0) -
+      (Date.parse(a.collectedAt || a.recordedAt || '') || 0),
   )[0];
 }
 
@@ -67,14 +73,23 @@ export function buildCodingAgentEvidenceBrief(
         const obs = pickLatestObservation(q, engine, targetLanguage);
         if (!obs) continue;
         anyObs = true;
-        const audit = audits.find(
+        const obsPath = obs.answerPath ?? obs.evidencePath;
+        const matchedAudits = audits.filter(
           (a) =>
+            a.projectId === batch.projectId &&
+            a.batchId === batch.id &&
             a.questionId === q.id &&
             a.engine === engine &&
-            a.language === obs.language,
-        ) ?? audits.find((a) => a.questionId === q.id && a.engine === engine);
+            a.language === obs.language &&
+            a.recordedAt === obs.recordedAt &&
+            a.evidencePath === obsPath,
+        );
+        const audit =
+          matchedAudits.length === 1 && matchedAudits[0].answerComplete
+            ? matchedAudits[0]
+            : undefined;
         const engineName = engine === 'chatgpt' ? 'ChatGPT' : 'Google AI';
-        const mentionLabel = audit ? audit.mention : obs.status === 'found' ? 'yes' : 'no';
+        const mentionLabel = audit ? audit.mention : 'unknown';
         const citationLabel = audit ? audit.citation : 'unknown';
         const snippet = (audit?.mentionEvidence || obs.summary || '')
           .replace(/\s+/g, ' ')

@@ -444,4 +444,12 @@ test('extractOverviewGapSources keeps only audited mention=no observations and s
     { language: 'en', limit: 10 },
   );
   assert.deepEqual(retestGaps, []);
+
+  // Strict language filter: requesting zh must NOT leak English missed observations
+  const zhOnlyGaps = extractOverviewGapSources(
+    makeBatch([qNo], [auditFor('Q-no', 'no')]),
+    { siteUrl: 'https://acme.dev' },
+    { language: 'zh', limit: 10 },
+  );
+  assert.deepEqual(zhOnlyGaps, []);
 });

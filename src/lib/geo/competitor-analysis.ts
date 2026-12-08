@@ -39,6 +39,7 @@ export interface PreparedCompetitorAnalysis {
   candidates: CompetitorCandidate[];
   input: {
     version: string;
+    outputLanguage?: 'en' | 'zh';
     project: { id: string; name: string; description: string; siteUrl: string; repositoryUrl: string };
     batchId: string | null;
     availableCandidates: number;
@@ -189,7 +190,13 @@ export function prepareCompetitorAnalysis(project: GeoProject, batchId: string |
     batchId,
     availableCandidates,
   };
+  const observedLangs = bounded.flatMap((c) =>
+    c.questions.filter((item) => item.batchId === batchId).map((item) => item.language),
+  );
+  const outputLanguage: 'en' | 'zh' =
+    observedLangs.length > 0 && observedLangs.every((l) => l === 'en') ? 'en' : 'zh';
   const buildInput = (legacy: boolean): PreparedCompetitorAnalysis['input'] => ({ ...base,
+    ...(!legacy ? { outputLanguage } : {}),
     candidates: bounded.map((candidate) => {
       const records = candidate.questions.filter((item) => item.batchId === batchId);
       const latest = new Map<string, typeof records[number]>();
@@ -233,6 +240,10 @@ export function parseCompetitorAssessment(raw: unknown, prepared: PreparedCompet
     throw new Error('模型没有逐一审核本批候选，或返回了未知候选。');
   }
   const generatedAt = new Date().toISOString();
+  const observedLangs = prepared.input.candidates.flatMap((c) => c.evidence.map((e) => e.language));
+  const inferredLang: 'en' | 'zh' =
+    prepared.input.outputLanguage ??
+    (observedLangs.length > 0 && observedLangs.every((l) => l === 'en') ? 'en' : 'zh');
   const candidates = prepared.candidates.map((candidate) => {
     const assessment = result.assessments.find((item) => item.candidateId === candidate.id)!;
     const evidence = prepared.input.candidates.find((item) => item.id === candidate.id)!.evidence;
@@ -248,16 +259,18 @@ export function parseCompetitorAssessment(raw: unknown, prepared: PreparedCompet
       throw new Error('改进机会引用的证据不属于同一问题、引擎和语言。');
     }
     const recommended = assessment.recommended;
+    const capLimitation =
+      inferredLang === 'en'
+        ? 'This review covers at most 12 candidates from saved records and does not rank every candidate.'
+        : '本次仅分析现有记录中最多 12 个候选，排名不覆盖全部候选。';
     const analysis = {
       status: 'ready' as const, description: assessment.description, reason: assessment.reason,
       strengths: assessment.strengths, opportunities: assessment.opportunities,
-      limitations: [...assessment.limitations, ...(prepared.input.availableCandidates > 12 ? ['本次仅分析现有记录中最多 12 个候选，排名不覆盖全部候选。'] : [])], evidenceIds: [...cited], quotes: assessment.quotes,
+      limitations: [...assessment.limitations, ...(prepared.input.availableCandidates > 12 ? [capLimitation] : [])], evidenceIds: [...cited], quotes: assessment.quotes,
       generatedAt, ...(model ? { model } : {}), version: COMPETITOR_ANALYSIS_VERSION, recommended,
     };
     return { ...candidate, description: analysis.description, reason: analysis.reason, analysis };
   });
-  const observedLangs = prepared.input.candidates.flatMap((c) => c.evidence.map((e) => e.language));
-  const inferredLang: 'en' | 'zh' = observedLangs.length > 0 && observedLangs.every((l) => l === 'en') ? 'en' : 'zh';
   const defaultScope: CompetitorRankingScope = { language: inferredLang, engine: 'all' };
   return { inputKey: prepared.inputKey, batchId: prepared.batchId,
     state: { status: 'ready', summary: competitorRecommendationSummary(candidates, defaultScope), generatedAt }, candidates };

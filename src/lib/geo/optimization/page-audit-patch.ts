@@ -94,11 +94,22 @@ export function stripRepeatedInsertAnchor(before: string, after: string): string
   return after;
 }
 
+export function buildResolvedAfterBlock(
+  patch: Pick<SurgicalPatchSpec, 'insertionMode' | 'beforeExcerpt' | 'afterExcerpt'>,
+): string {
+  const before = stripOuterBlankLines(patch.beforeExcerpt);
+  const rawAfter = stripOuterBlankLines(patch.afterExcerpt);
+  if (patch.insertionMode !== 'insert_after') return rawAfter;
+  const effective = stripRepeatedInsertAnchor(before, rawAfter);
+  if (!effective.trim()) return before;
+  return `${before}${insertSeparator(before, effective, '')}${effective}`;
+}
+
 export function findUniqueExcerptMatch(
   normalizedFull: string,
   normalizedBefore: string,
   sectionRange?: { startLine: number; endLine: number },
-): { idx: number; matchLen: number; status: 'unique' | 'not_found' | 'ambiguous' } {
+): { idx: number; matchLen: number; status: 'unique' | 'not_found' | 'ambiguous'; matchedByTrim?: boolean } {
   const allLines = normalizedFull.split('\n');
   const startLineIdx = sectionRange ? Math.max(0, sectionRange.startLine - 1) : 0;
   const endLineIdx = sectionRange
@@ -117,7 +128,7 @@ export function findUniqueExcerptMatch(
     if (regionText.indexOf(normalizedBefore, first + 1) >= 0) {
       return { idx: -1, matchLen: 0, status: 'ambiguous' };
     }
-    return { idx: regionStart + first, matchLen: normalizedBefore.length, status: 'unique' };
+    return { idx: regionStart + first, matchLen: normalizedBefore.length, status: 'unique', matchedByTrim: false };
   }
 
   // Tolerant line-trimmed fallback strictly within the target section range
@@ -142,9 +153,64 @@ export function findUniqueExcerptMatch(
       idx: hitLine === 0 ? 0 : prefixText.length + 1,
       matchLen: matchedText.length,
       status: 'unique',
+      matchedByTrim: true,
     };
   }
   return { idx: -1, matchLen: 0, status: 'not_found' };
+}
+
+/** 0-based line offset of `beforeExcerpt` inside `sectionContent` so unified diffs show real line numbers. */
+export function findExcerptLineOffset(sectionContent: string, beforeExcerpt: string): number {
+  const hay = sectionContent.replace(/\r\n/g, '\n');
+  const needle = stripOuterBlankLines(beforeExcerpt);
+  if (!needle.trim()) return 0;
+  const match = findUniqueExcerptMatch(hay, needle);
+  const idx = match.status === 'unique' ? match.idx : hay.indexOf(needle);
+  if (idx <= 0) return 0;
+  let offset = 0;
+  for (let i = 0; i < idx; i += 1) {
+    if (hay.charCodeAt(i) === 10) offset += 1;
+  }
+  return offset;
+}
+
+/**
+ * Checks whether `patch` is already live inside a single target section without falsely skipping
+ * substring-tightening replacements (e.g. "Start free trial today" -> "Start free trial") or
+ * matching unrelated prose elsewhere in the file.
+ */
+export function isPatchAlreadyAppliedInSection(
+  sectionContent: string,
+  patch: SurgicalPatchSpec,
+): boolean {
+  const hay = sectionContent.replace(/\r\n/g, '\n');
+  const before = stripOuterBlankLines(patch.beforeExcerpt);
+  const rawAfter = stripOuterBlankLines(patch.afterExcerpt);
+  if (!before.trim() || !rawAfter.trim()) return false;
+
+  if (patch.insertionMode === 'replace') {
+    const beforeMatch = findUniqueExcerptMatch(hay, before);
+    if (beforeMatch.status !== 'not_found') return false;
+    return hay.includes(rawAfter) || findUniqueExcerptMatch(hay, rawAfter).status !== 'not_found';
+  }
+
+  const effective = stripRepeatedInsertAnchor(before, rawAfter);
+  if (!effective.trim()) return false;
+  const beforeMatch = findUniqueExcerptMatch(hay, before);
+  if (beforeMatch.status === 'unique') {
+    const following = hay.slice(beforeMatch.idx + beforeMatch.matchLen).replace(/^(?:[ \t]*\n)+/, '');
+    if (following.startsWith(effective)) return true;
+    const effLines = effective.split('\n').map((l) => l.trim());
+    const followLines = following.split('\n');
+    if (
+      followLines.length >= effLines.length &&
+      effLines.every((line, idx) => followLines[idx].trim() === line)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return hay.includes(buildResolvedAfterBlock(patch));
 }
 
 /** Detects pairs of previewed findings in the same section whose anchor excerpts overlap. */
@@ -182,14 +248,103 @@ export function detectOverlappingPatchPreviews(
   return overlaps;
 }
 
-/** Deterministically applies a surgical section patch without disturbing any other line. */
+interface RawLineSpan {
+  rawStart: number;
+  contentEnd: number;
+  rawEnd: number;
+  eol: '\r\n' | '\n' | '';
+  normStart: number;
+  normEnd: number;
+}
+
+function indexRawLines(fullContent: string): RawLineSpan[] {
+  const spans: RawLineSpan[] = [];
+  let rawPos = 0;
+  let normPos = 0;
+  while (rawPos <= fullContent.length) {
+    let idx = rawPos;
+    while (
+      idx < fullContent.length &&
+      fullContent[idx] !== '\n' &&
+      !(fullContent[idx] === '\r' && fullContent[idx + 1] === '\n')
+    ) {
+      idx += 1;
+    }
+    const len = idx - rawPos;
+    let eol: '\r\n' | '\n' | '' = '';
+    let rawEnd = idx;
+    if (idx < fullContent.length) {
+      if (fullContent[idx] === '\r' && fullContent[idx + 1] === '\n') {
+        eol = '\r\n';
+        rawEnd = idx + 2;
+      } else {
+        eol = '\n';
+        rawEnd = idx + 1;
+      }
+    }
+    spans.push({
+      rawStart: rawPos,
+      contentEnd: idx,
+      rawEnd,
+      eol,
+      normStart: normPos,
+      normEnd: normPos + len,
+    });
+    if (!eol) break;
+    rawPos = rawEnd;
+    normPos += len + 1;
+  }
+  return spans;
+}
+
+function normOffsetToRaw(spans: RawLineSpan[], normPos: number): { rawOffset: number; spanIdx: number } {
+  for (let i = 0; i < spans.length; i += 1) {
+    const s = spans[i];
+    if (normPos >= s.normStart && normPos <= s.normEnd) {
+      return { rawOffset: s.rawStart + (normPos - s.normStart), spanIdx: i };
+    }
+  }
+  const last = spans[spans.length - 1];
+  return { rawOffset: last ? last.rawEnd : 0, spanIdx: Math.max(0, spans.length - 1) };
+}
+
+function commonLeadingIndent(text: string): string {
+  const indents = text
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => line.match(/^[ \t]*/)?.[0] ?? '');
+  if (!indents.length) return '';
+  let prefix = indents[0];
+  for (const ind of indents.slice(1)) {
+    let k = 0;
+    while (k < prefix.length && k < ind.length && prefix[k] === ind[k]) k += 1;
+    prefix = prefix.slice(0, k);
+  }
+  return prefix;
+}
+
+function preserveMatchedIndentation(matched: string, before: string, after: string): string {
+  const matchedIndent = commonLeadingIndent(matched);
+  const beforeIndent = commonLeadingIndent(before);
+  if (!matchedIndent || matchedIndent.length <= beforeIndent.length || !matchedIndent.startsWith(beforeIndent)) {
+    return after;
+  }
+  const extraIndent = matchedIndent.slice(beforeIndent.length);
+  const afterIndent = commonLeadingIndent(after);
+  if (afterIndent.startsWith(matchedIndent)) return after;
+  return after
+    .split('\n')
+    .map((line) => (line.trim().length > 0 ? `${extraIndent}${line}` : line))
+    .join('\n');
+}
+
+/** Deterministically applies a surgical section patch without disturbing any other line or EOL style. */
 export function applySurgicalPatchToContent(
   fullContent: string,
   patch: SurgicalPatchSpec,
   options?: { sectionRange?: { startLine: number; endLine: number }; uiLanguage?: 'en' | 'zh' },
 ): { patchedContent: string; matchedIndex: number } {
   const isEn = options?.uiLanguage === 'en';
-  const hadCrlf = /\r\n/.test(fullContent);
   const normalizedFull = fullContent.replace(/\r\n/g, '\n');
   const normalizedBefore = stripOuterBlankLines(patch.beforeExcerpt);
   const rawAfter = stripOuterBlankLines(patch.afterExcerpt);
@@ -231,16 +386,30 @@ export function applySurgicalPatchToContent(
     );
   }
 
-  const head = normalizedFull.slice(0, match.idx);
-  const matched = normalizedFull.slice(match.idx, match.idx + match.matchLen);
-  const tail = normalizedFull.slice(match.idx + match.matchLen);
+  const matchedNorm = normalizedFull.slice(match.idx, match.idx + match.matchLen);
+  const tailNorm = normalizedFull.slice(match.idx + match.matchLen);
+  const indentedAfter = match.matchedByTrim
+    ? preserveMatchedIndentation(matchedNorm, normalizedBefore, effectiveAfter)
+    : effectiveAfter;
 
-  const patchedLf =
+  const spans = indexRawLines(fullContent);
+  const startMap = normOffsetToRaw(spans, match.idx);
+  const endMap = normOffsetToRaw(spans, match.idx + match.matchLen);
+  const rawHead = fullContent.slice(0, startMap.rawOffset);
+  const rawMatched = fullContent.slice(startMap.rawOffset, endMap.rawOffset);
+  const rawTail = fullContent.slice(endMap.rawOffset);
+
+  const localEol: '\r\n' | '\n' = rawMatched.includes('\r\n')
+    ? '\r\n'
+    : spans[startMap.spanIdx]?.eol ||
+      spans[Math.max(0, startMap.spanIdx - 1)]?.eol ||
+      (/\r\n/.test(fullContent) ? '\r\n' : '\n');
+  const applyEol = (lfText: string) => (localEol === '\r\n' ? lfText.replace(/\n/g, '\r\n') : lfText);
+
+  const patchedContent =
     patch.insertionMode === 'insert_after'
-      ? `${head}${matched}${insertSeparator(matched, effectiveAfter, tail)}${effectiveAfter}${tail}`
-      : `${head}${effectiveAfter}${tail}`;
+      ? `${rawHead}${rawMatched}${applyEol(`${insertSeparator(matchedNorm, indentedAfter, tailNorm)}${indentedAfter}`)}${rawTail}`
+      : `${rawHead}${applyEol(indentedAfter)}${rawTail}`;
 
-  const patchedContent = hadCrlf ? patchedLf.replace(/\n/g, '\r\n') : patchedLf;
-  const matchedIndex = hadCrlf ? head.replace(/\n/g, '\r\n').length : match.idx;
-  return { patchedContent, matchedIndex };
+  return { patchedContent, matchedIndex: startMap.rawOffset };
 }

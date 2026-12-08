@@ -22,19 +22,31 @@ import { resolveProjectTargetLanguage, resolveProjectUiLanguage } from '../i18n'
 import { readProjectContextForAgents } from '../project-context';
 import { loadProjectSeed } from '../project-data';
 import { evidenceLocation, projectDataDirectory, withGeoProject } from '../projects';
-import { containsSnippet, findSnippet } from '../text-snippet';
+import { containsSnippet } from '../text-snippet';
 import type { GeoAsset } from '../types';
+import { sliceContextKeepingLiveAddendum } from './action-board-context';
 import { parseGitHubRepoSlug, pushEditsToProjectRepo, resolveRepoRelativeDocPath, type PublishGitHubOptions } from './git-publisher';
 import { buildCompactCitationSummary } from './citation-landscape';
 import {
   applySurgicalPatchToContent,
+  buildResolvedAfterBlock,
   computeCompactUnifiedDiff,
   detectOverlappingPatchPreviews,
+  findExcerptLineOffset,
   findUniqueExcerptMatch,
-  insertSeparator,
+  isPatchAlreadyAppliedInSection,
   stripOuterBlankLines,
   stripRepeatedInsertAnchor,
 } from './page-audit-patch';
+import {
+  buildSectionExcerpt,
+  computeCompetitorPosition,
+  parsePageSections,
+  resolveFindingSection,
+  verifyCompetitorQuotes,
+  type PageSection,
+  type VerifiedCompetitorQuote,
+} from './page-audit-sections';
 import {
   buildScreenshotNeedles,
   captureLiveWebSectionScreenshots,
@@ -64,18 +76,25 @@ import { OptimizationStateError } from './repository';
 export {
   auditShotsDirectory,
   buildScreenshotNeedles,
+  buildSectionExcerpt,
   buildSiteFacts,
   captureLiveWebSectionScreenshots,
   chooseAuditContent,
   cleanScreenshotQuote,
+  computeCompetitorPosition,
   extractKeySiteLinks,
   extractStructuredMarkdownFromHtml,
   isStructuredLiveMarkdown,
   normalizeScreenshotText,
+  parsePageSections,
   readAuditContentSnapshot,
+  resolveFindingSection,
   summarizePageFacts,
+  verifyCompetitorQuotes,
+  type PageSection,
   type SiteFactsPage,
   type SiteFactsReader,
+  type VerifiedCompetitorQuote,
 };
 
 export type PageAuditEngine = 'chatgpt' | 'google';
@@ -84,14 +103,6 @@ export type PageAuditFindingCategory =
   | 'competitor_angle_gap'
   | 'answer_coverage_gap'
   | 'weak_claim_check';
-
-export interface PageSection {
-  id: string;
-  heading: string;
-  startLine: number;
-  endLine: number;
-  content: string;
-}
 
 export interface AnswerShardItem {
   questionId: string;
@@ -152,19 +163,6 @@ export const answerSignalSheetSchema = z.object({
 });
 
 export type AnswerSignalSheet = z.infer<typeof answerSignalSheetSchema>;
-
-/** A competitor quote that code found word for word in a captured AI answer. */
-export interface VerifiedCompetitorQuote {
-  competitor: string;
-  praisedFor: string;
-  /** Exact slice of the stored answer text (never the model's copy). */
-  quote: string;
-  engine: PageAuditEngine;
-  questionId: string;
-  query: string;
-  /** 1-based order in which the competitor is first named in that answer; null when unknown. */
-  position: number | null;
-}
 
 /** Stored signal sheet: the reducer output plus code-verified quotes (kept out of the reducer schema). */
 export type PageAuditSignalSheet = AnswerSignalSheet & { verifiedQuotes?: VerifiedCompetitorQuote[] };
@@ -285,96 +283,6 @@ interface PageAuditStorePayload {
   latest: PageAuditRecord | null;
 }
 
-const firstTextLine = (chunk: string): string =>
-  chunk.split('\n').map((l) => l.replace(/<[^>]+>/g, ' ').replace(/^#+\s*/, '').trim()).find(Boolean)?.slice(0, 42) ?? '';
-
-/** Parses Markdown or plain page snapshots into numbered sections with 1-based line spans; headings stay verbatim. */
-export function parsePageSections(rawContent: string): PageSection[] {
-  const normalized = rawContent.replace(/\r\n/g, '\n');
-  const lines = normalized.split('\n');
-  if (!lines.length || !normalized.trim()) return [];
-
-  const boundaries: Array<{ heading: string; startIdx: number }> = [];
-  let inFence = false;
-  let firstH1 = '';
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (/^\s*```/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    if (!firstH1 && /^#\s+(.+)$/.test(line.trim())) {
-      firstH1 = line.trim().replace(/^#\s+/, '').trim();
-      continue;
-    }
-    const h2 = line.match(/^##\s+(.+)$/);
-    if (h2) {
-      boundaries.push({ heading: h2[1].trim(), startIdx: i });
-    }
-  }
-
-  const sections: PageSection[] = [];
-  if (boundaries.length > 0) {
-    if (boundaries[0].startIdx > 0) {
-      const introLines = lines.slice(0, boundaries[0].startIdx);
-      if (introLines.join('\n').trim()) {
-        sections.push({
-          id: 'S0',
-          heading: firstH1 || firstTextLine(introLines.join('\n')) || 'S0',
-          startLine: 1,
-          endLine: boundaries[0].startIdx,
-          content: introLines.join('\n').trimEnd(),
-        });
-      }
-    }
-
-    for (let b = 0; b < boundaries.length; b += 1) {
-      const startIdx = boundaries[b].startIdx;
-      const endIdx = b + 1 < boundaries.length ? boundaries[b + 1].startIdx - 1 : lines.length - 1;
-      const chunk = lines.slice(startIdx, endIdx + 1).join('\n').trimEnd();
-      if (!chunk.trim()) continue;
-      sections.push({
-        id: `S${sections.length}`,
-        heading: boundaries[b].heading,
-        startLine: startIdx + 1,
-        endLine: endIdx + 1,
-        content: chunk,
-      });
-    }
-    return sections;
-  }
-
-  // Fallback for pages without H2 headings: chunk cleanly by paragraph groups (~28 lines each)
-  const chunkSize = 28;
-  let cursor = 0;
-  while (cursor < lines.length) {
-    let end = Math.min(lines.length - 1, cursor + chunkSize - 1);
-    if (end < lines.length - 1) {
-      for (let look = end; look > cursor + 10; look -= 1) {
-        if (!lines[look].trim()) {
-          end = look;
-          break;
-        }
-      }
-    }
-    const chunk = lines.slice(cursor, end + 1).join('\n').trimEnd();
-    if (chunk.trim()) {
-      sections.push({
-        id: `S${sections.length}`,
-        heading: firstTextLine(chunk) || `S${sections.length}`,
-        startLine: cursor + 1,
-        endLine: end + 1,
-        content: chunk,
-      });
-    }
-    cursor = end + 1;
-  }
-
-  return sections;
-}
-
 /** Most characters of answer text one mapper shard reads (about 6k tokens). */
 export const SHARD_CHAR_BUDGET = 24_000;
 /** Safety cap for a single runaway answer; normal answers are passed whole. */
@@ -459,112 +367,14 @@ export function buildEngineAnswerShards(
   return shards;
 }
 
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** Where a brand name is first written in a text (CJK-safe, whole-word for ASCII names), or -1. */
-function firstNameOffset(text: string, name: string): number {
-  const clean = name.trim();
-  if (clean.length < 2) return -1;
-  if (/[^\x00-\x7F]/.test(clean)) {
-    return text.toLowerCase().indexOf(clean.toLowerCase());
-  }
-  const pattern = new RegExp(`(?<![a-z0-9_])${escapeRegExp(clean)}(?![a-z0-9_])`, 'i');
-  const match = pattern.exec(text);
-  return match ? match.index : -1;
-}
-
-/**
- * 1-based order in which `name` is first written in `answerText`, counted among `allNames`.
- * Returns null when the name is not in the answer: unknown, never zero.
- */
-export function computeCompetitorPosition(answerText: string, name: string, allNames: string[]): number | null {
-  const own = firstNameOffset(answerText, name);
-  if (own < 0) return null;
-  const self = name.trim().toLowerCase();
-  const earlier = [...new Set(allNames.map((n) => n.trim().toLowerCase()))]
-    .filter((n) => n && n !== self)
-    .map((n) => firstNameOffset(answerText, n))
-    .filter((offset) => offset >= 0 && offset < own);
-  return earlier.length + 1;
-}
-
-/**
- * Keeps only mapper quotes that code finds word for word in the answer they came from, and whose
- * competitor is actually named in that answer. Stores the answer's own slice, at most 2 per
- * competitor and `limit` overall.
- */
-export function verifyCompetitorQuotes(
-  shardPairs: Array<{ shard: AnswerShardInput; output: AnswerSignalShard }>,
-  limit = 12,
-): VerifiedCompetitorQuote[] {
-  const verified: VerifiedCompetitorQuote[] = [];
-  const seen = new Set<string>();
-  const perCompetitor = new Map<string, number>();
-  for (const { shard, output } of shardPairs) {
-    const shardNames = output.competitorAngles.map((angle) => angle.competitor);
-    for (const angle of output.competitorAngles) {
-      if (verified.length >= limit) return verified;
-      const quote = angle.quote?.trim();
-      if (!quote) continue;
-      const key = angle.competitor.trim().toLowerCase();
-      if ((perCompetitor.get(key) ?? 0) >= 2) continue;
-      // The model's questionId is only a hint: search that answer first, then the rest of the shard.
-      const byId = angle.questionId ? shard.items.filter((item) => item.questionId === angle.questionId) : [];
-      const candidates = [...byId, ...shard.items.filter((item) => !byId.includes(item))];
-      for (const item of candidates) {
-        const hit = findSnippet(item.answerText, quote);
-        if (!hit) continue;
-        const position = computeCompetitorPosition(item.answerText, angle.competitor, shardNames);
-        if (position === null) continue;
-        const exact = item.answerText.slice(hit.start, hit.end).replace(/\s+/g, ' ').trim();
-        const dedupeKey = `${key}|${exact.toLowerCase()}`;
-        if (seen.has(dedupeKey)) break;
-        seen.add(dedupeKey);
-        perCompetitor.set(key, (perCompetitor.get(key) ?? 0) + 1);
-        verified.push({
-          competitor: angle.competitor.trim(),
-          praisedFor: angle.praisedFor.trim(),
-          quote: exact,
-          engine: item.engine,
-          questionId: item.questionId,
-          query: item.query,
-          position,
-        });
-        break;
-      }
-    }
-  }
-  return verified;
-}
-
 export {
   applySurgicalPatchToContent,
+  buildResolvedAfterBlock,
   computeCompactUnifiedDiff,
   detectOverlappingPatchPreviews,
+  findExcerptLineOffset,
+  isPatchAlreadyAppliedInSection,
 };
-
-/**
- * Excerpt around the finding's anchor. A tolerant match (quotes, dashes, spacing) returns the
- * page's own wording; otherwise the model's anchor is kept rather than swapped for another line.
- */
-export function buildSectionExcerpt(section: PageSection, anchorQuote: string): { excerpt: string; anchor: string } {
-  const text = section.content.trim();
-  const cleanAnchor = anchorQuote.trim();
-  const hit = cleanAnchor ? findSnippet(text, cleanAnchor) : null;
-  if (hit) {
-    const start = Math.max(0, hit.start - 120);
-    const end = Math.min(text.length, hit.end + 160);
-    const slice = text.slice(start, end).trim();
-    return {
-      excerpt: `${start > 0 ? '…' : ''}${slice}${end < text.length ? '…' : ''}`,
-      anchor: text.slice(hit.start, hit.end),
-    };
-  }
-  return {
-    excerpt: text.slice(0, 420) + (text.length > 420 ? '…' : ''),
-    anchor: cleanAnchor,
-  };
-}
 
 /** Per-section and whole-page character caps for the auditor prompt. */
 export const AUDIT_SECTION_CHAR_CAP = 6_000;
@@ -744,7 +554,7 @@ export const pageSectionAuditorAgent: AgentSpec<PageSectionAuditorInput, PageSec
             kind: input.targetKind,
             targetLanguage: input.targetLanguage,
           },
-          projectContextSummary: projectContext.slice(0, 3_500),
+          projectContextSummary: sliceContextKeepingLiveAddendum(projectContext, 3_500),
           aiAnswerSignalSheet: input.signalSheet,
           ...(input.aiAnswerEvidence?.length ? { aiAnswerEvidence: input.aiAnswerEvidence } : {}),
           ...(input.siteFacts?.length ? { siteFacts: input.siteFacts } : {}),
@@ -802,7 +612,7 @@ export const sectionSurgicalPatcherAgent: AgentSpec<SectionPatcherInput, Surgica
             lines: `${input.section.startLine}-${input.section.endLine}`,
             content: input.section.content,
           },
-          projectContextExcerpt: projectContext.slice(0, 2_500),
+          projectContextExcerpt: sliceContextKeepingLiveAddendum(projectContext, 2_500),
         },
         null,
         2,
@@ -862,14 +672,15 @@ export function selectRelevantVerifiedQuotes(
 ): VerifiedCompetitorQuote[] {
   const quotes = readLatestPageAudit(projectId)?.signalSheet?.verifiedQuotes ?? [];
   if (!quotes.length) return [];
-  const wantedQ = new Set(options.questionIds ?? []);
-  const wantedComp = new Set((options.competitors ?? []).map((c) => c.toLowerCase()));
-  const matched =
-    wantedQ.size || wantedComp.size
-      ? quotes.filter((q) => wantedQ.has(q.questionId) || wantedComp.has(q.competitor.toLowerCase()))
-      : [];
-  const rest = quotes.filter((q) => !matched.includes(q));
-  return [...matched, ...rest].slice(0, options.limit ?? 6);
+  const limit = options.limit ?? 6;
+  const wantedQ = new Set((options.questionIds ?? []).filter(Boolean));
+  const wantedComp = new Set((options.competitors ?? []).filter(Boolean).map((c) => c.toLowerCase()));
+  if (!wantedQ.size && !wantedComp.size) {
+    return quotes.slice(0, limit);
+  }
+  return quotes
+    .filter((q) => wantedQ.has(q.questionId) || wantedComp.has(q.competitor.toLowerCase()))
+    .slice(0, limit);
 }
 
 function saveLatestPageAudit(projectId: string, record: PageAuditRecord): PageAuditRecord {
@@ -952,7 +763,7 @@ async function selectTargetOwnedAssetAsync(
     if (!isLiveWebUrl(siteUrl)) {
       throw new Error('当前项目还没有登记可体检的自有页面、官网地址或 README 文档。');
     }
-    const markdown = await fetchLiveWebPageMarkdown(projectId, siteUrl, { signal });
+    const markdown = await fetchLiveWebPageMarkdown(projectId, siteUrl, { forceRefresh: true, signal });
     if (!markdown.trim()) {
       throw new Error(`未能抓取公开官网「${siteUrl}」的页面正文，请检查网址是否可公开访问。`);
     }
@@ -1004,8 +815,14 @@ async function selectTargetOwnedAssetAsync(
   let markdown = resolved.markdown?.trim() ?? '';
   let contentSource: 'live' | 'snapshot' | 'repo' = localRepoPath ? 'repo' : 'snapshot';
   if (targetKind === 'live_web' && chosen.publicUrl) {
-    // Audit what is online now when it reads as a real page; otherwise keep the stored copy.
-    const liveMd = await fetchLiveWebPageMarkdown(projectId, chosen.publicUrl, { signal }).catch(() => '');
+    // Audit what is online now (bypassing stale cache) when it reads as a real page; otherwise keep stored copy.
+    const liveMd = await fetchLiveWebPageMarkdown(projectId, chosen.publicUrl, {
+      forceRefresh: true,
+      signal,
+    }).catch((err) => {
+      if (signal?.aborted) throw err;
+      return '';
+    });
     const picked = chooseAuditContent(liveMd, markdown);
     markdown = picked.markdown;
     contentSource = picked.source;
@@ -1040,18 +857,20 @@ function loadFullMeasuredAnswers(projectId: string, targetLanguage: 'en' | 'zh')
         type Row = {
           query_text: string;
           answer_path: string | null;
-          evidence_path: string;
           sources_json: string;
           mention: string | null;
           citation: string | null;
         };
         const langRow = db
           .prepare(
-            `SELECT o.query_text, o.answer_path, o.evidence_path, o.sources_json, a.mention, a.citation
+            `SELECT o.query_text, o.answer_path, o.sources_json, a.mention, a.citation
              FROM opengeo_observations o
              LEFT JOIN opengeo_answer_audits a
                ON a.project_id = o.project_id AND a.observation_id = o.id AND a.is_current = 1
              WHERE o.project_id = ? AND o.question_id = ? AND o.engine = ? AND o.language = ?
+               AND o.entry_type = 'web_answer'
+               AND o.answer_path IS NOT NULL AND TRIM(o.answer_path) != ''
+               AND (a.answer_complete IS NULL OR a.answer_complete = 1)
              ORDER BY o.seq DESC LIMIT 1`,
           )
           .get(id, q.id, engine, targetLanguage) as Row | undefined;
@@ -1060,19 +879,20 @@ function loadFullMeasuredAnswers(projectId: string, targetLanguage: 'en' | 'zh')
           langRow ??
           (db
             .prepare(
-              `SELECT o.query_text, o.answer_path, o.evidence_path, o.sources_json, a.mention, a.citation
+              `SELECT o.query_text, o.answer_path, o.sources_json, a.mention, a.citation
                FROM opengeo_observations o
                LEFT JOIN opengeo_answer_audits a
                  ON a.project_id = o.project_id AND a.observation_id = o.id AND a.is_current = 1
                WHERE o.project_id = ? AND o.question_id = ? AND o.engine = ?
+                 AND o.entry_type = 'web_answer'
+                 AND o.answer_path IS NOT NULL AND TRIM(o.answer_path) != ''
+                 AND (a.answer_complete IS NULL OR a.answer_complete = 1)
                ORDER BY o.seq DESC LIMIT 1`,
             )
             .get(id, q.id, engine) as Row | undefined);
 
-        if (!row) continue;
-        const relPath = row.answer_path ?? row.evidence_path;
-        if (!relPath) continue;
-        const fullPath = withGeoProject(id, () => evidenceLocation(relPath).target);
+        if (!row?.answer_path) continue;
+        const fullPath = withGeoProject(id, () => evidenceLocation(row.answer_path!).target);
         if (!fs.existsSync(fullPath)) continue;
         const answerText = readAnswerTextFromFile(fullPath).trim();
         if (!answerText) continue;
@@ -1098,16 +918,35 @@ function loadFullMeasuredAnswers(projectId: string, targetLanguage: 'en' | 'zh')
 }
 
 /** Captures/refreshes highlighted live-page section screenshots for the latest saved audit (0 LLM cost). */
-export async function refreshPageAuditScreenshots(projectId: string): Promise<PageAuditRecord | null> {
+export async function refreshPageAuditScreenshots(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<PageAuditRecord | null> {
   const existing = readLatestPageAudit(projectId);
   if (!existing || !existing.targetUrl || !isPublicRenderableUrl(existing.targetUrl)) {
     return existing;
   }
   const findingsCopy = existing.findings.map((f) => ({ ...f }));
-  await captureLiveWebSectionScreenshots(projectId, existing.id, existing.targetUrl, findingsCopy);
+  await captureLiveWebSectionScreenshots(projectId, existing.id, existing.targetUrl, findingsCopy, undefined, signal);
+  if (signal?.aborted) return readLatestPageAudit(projectId);
+  const latest = readLatestPageAudit(projectId);
+  if (!latest || latest.id !== existing.id) {
+    return latest;
+  }
+  const shotsById = new Map(
+    findingsCopy.map((f) => [f.id, { screenshotFile: f.screenshotFile, screenshotMatch: f.screenshotMatch }]),
+  );
   const updated: PageAuditRecord = {
-    ...existing,
-    findings: findingsCopy,
+    ...latest,
+    findings: latest.findings.map((f) => {
+      const shot = shotsById.get(f.id);
+      if (!shot?.screenshotFile) return f;
+      return {
+        ...f,
+        screenshotFile: shot.screenshotFile,
+        ...(shot.screenshotMatch ? { screenshotMatch: shot.screenshotMatch } : {}),
+      };
+    }),
     updatedAt: new Date().toISOString(),
   };
   return saveLatestPageAudit(projectId, updated);
@@ -1276,7 +1115,12 @@ export async function runPageContentAudit(
       target.asset.publicUrl,
       findings,
       emit,
+      options.signal,
     );
+  }
+
+  if (options.signal?.aborted) {
+    throw new Error(isEn ? 'Page check was cancelled before saving.' : '页面体检已取消，未覆盖旧结果。');
   }
 
   // A live page changes; keep the exact copy that was audited so previews line up with it.
@@ -1346,25 +1190,32 @@ async function resolveAuditTargetMarkdownAsync(
   throw new Error('无法读取目标页面当前内容，请刷新后重试。');
 }
 
-/**
- * The section a stored finding belongs to in the current page text: same heading first, then the
- * same id when it still holds the quote, then any section holding the quote. Null when the page
- * changed too much; callers must not guess another section.
- */
-export function resolveFindingSection(
-  sections: PageSection[],
-  finding: Pick<PageAuditFinding, 'sectionId' | 'sectionHeading' | 'anchorQuote'>,
-): PageSection | null {
-  const holdsQuote = (section: PageSection) =>
-    Boolean(finding.anchorQuote?.trim()) && containsSnippet(section.content, finding.anchorQuote);
-  const byHeading = sections.filter((s) => s.heading === finding.sectionHeading);
-  if (byHeading.length === 1) return byHeading[0];
-  if (byHeading.length > 1) {
-    return byHeading.find(holdsQuote) ?? byHeading.find((s) => s.id === finding.sectionId) ?? byHeading[0];
+function assertAuditIdMatches(existing: PageAuditRecord | null, expectedAuditId?: string): asserts existing is PageAuditRecord {
+  if (!existing) {
+    throw new OptimizationStateError('未找到页面体检记录。', 404, 'page_audit_missing');
   }
-  const byId = sections.find((s) => s.id === finding.sectionId);
-  if (byId && holdsQuote(byId)) return byId;
-  return sections.find(holdsQuote) ?? null;
+  const expected = expectedAuditId?.trim();
+  if (!expected || existing.id === expected) return;
+  const isEn = existing.uiLanguage === 'en';
+  throw new OptimizationStateError(
+    isEn
+      ? 'A newer page check has replaced this audit. Refresh to see the latest findings before applying edits.'
+      : '页面体检记录已更新为新版本，请刷新查看最新诊断后再操作。',
+    409,
+    'page_audit_stale',
+  );
+}
+
+function appendOverlapNote(
+  preview: SurgicalPatchPreview,
+  uiLanguage: 'en' | 'zh',
+): SurgicalPatchPreview {
+  const overlapNote = uiLanguage === 'en'
+    ? ' (Note: overlaps another edit in this section; apply one at a time.)'
+    : '（提示：与同区块另一处改稿锚点重叠，建议逐条应用。）';
+  return preview.plainSummary.includes(overlapNote.trim())
+    ? preview
+    : { ...preview, plainSummary: `${preview.plainSummary}${overlapNote}` };
 }
 
 /**
@@ -1374,6 +1225,7 @@ export async function previewPageFindingPatch(
   projectId: string,
   findingId: string,
   options: {
+    expectedAuditId?: string;
     preferredProvider?: 'gemini' | 'deepseek';
     transport?: LLMTransport;
     signal?: AbortSignal;
@@ -1381,8 +1233,9 @@ export async function previewPageFindingPatch(
 ): Promise<PageAuditRecord> {
   const existing = readLatestPageAudit(projectId);
   if (!existing) {
-    throw new Error('请先运行页面分块体检，再生成单处修改预览。');
+    throw new OptimizationStateError('请先运行页面分块体检，再生成单处修改预览。', 404, 'page_audit_missing');
   }
+  assertAuditIdMatches(existing, options.expectedAuditId);
   const finding = existing.findings.find((f) => f.id === findingId);
   if (!finding) {
     throw new Error('未找到对应的体检诊断条目。');
@@ -1417,36 +1270,53 @@ export async function previewPageFindingPatch(
   );
 
   const previewBefore = stripOuterBlankLines(patchRes.output.beforeExcerpt);
-  const previewAfter = stripOuterBlankLines(patchRes.output.afterExcerpt);
-  const previewAfterBlock =
-    patchRes.output.insertionMode === 'insert_after'
-      ? `${previewBefore}${insertSeparator(previewBefore, previewAfter, '')}${previewAfter}`
-      : previewAfter;
-
+  const previewAfterBlock = buildResolvedAfterBlock(patchRes.output);
+  const lineOffset = findExcerptLineOffset(section.content, previewBefore);
   const unifiedDiff = computeCompactUnifiedDiff(
     previewBefore,
     previewAfterBlock,
-    section.startLine,
+    section.startLine + lineOffset,
   );
 
+  const latest = readLatestPageAudit(projectId);
+  assertAuditIdMatches(latest, existing.id);
+
   const nowIso = new Date().toISOString();
+  const nextPreview: SurgicalPatchPreview = {
+    ...patchRes.output,
+    unifiedDiff,
+    generatedAt: nowIso,
+    model: patchRes.model,
+  };
+
+  // Detect overlap against any other already-previewed open findings in the same section.
+  const sectionEntries = latest.findings.flatMap((f) => {
+    if (f.id === findingId) {
+      return [{ findingId: f.id, sectionId: section.id, beforeExcerpt: nextPreview.beforeExcerpt, sectionContent: section.content }];
+    }
+    if (f.status !== 'open' || !f.patchPreview) return [];
+    const peerSec = resolveFindingSection(sections, f);
+    if (!peerSec || peerSec.id !== section.id) return [];
+    return [{ findingId: f.id, sectionId: section.id, beforeExcerpt: f.patchPreview.beforeExcerpt, sectionContent: section.content }];
+  });
+  const overlappingIds = new Set(detectOverlappingPatchPreviews(sectionEntries).flat());
+
   const updated: PageAuditRecord = {
-    ...existing,
+    ...latest,
     updatedAt: nowIso,
-    findings: existing.findings.map((f) =>
-      f.id === findingId
-        ? {
-            ...f,
-            status: 'open',
-            patchPreview: {
-              ...patchRes.output,
-              unifiedDiff,
-              generatedAt: nowIso,
-              model: patchRes.model,
-            },
-          }
-        : f,
-    ),
+    findings: latest.findings.map((f) => {
+      if (f.id === findingId) {
+        if (f.status === 'applied') return f;
+        return {
+          ...f,
+          patchPreview: overlappingIds.has(f.id) ? appendOverlapNote(nextPreview, latest.uiLanguage) : nextPreview,
+        };
+      }
+      if (overlappingIds.has(f.id) && f.patchPreview) {
+        return { ...f, patchPreview: appendOverlapNote(f.patchPreview, latest.uiLanguage) };
+      }
+      return f;
+    }),
   };
 
   return saveLatestPageAudit(projectId, updated);
@@ -1459,6 +1329,7 @@ export async function previewPageFindingBatch(
   projectId: string,
   findingIds?: string[],
   options: {
+    expectedAuditId?: string;
     forceRegenerate?: boolean;
     preferredProvider?: 'gemini' | 'deepseek';
     transport?: LLMTransport;
@@ -1468,8 +1339,9 @@ export async function previewPageFindingBatch(
 ): Promise<PageAuditRecord> {
   const existing = readLatestPageAudit(projectId);
   if (!existing) {
-    throw new Error('请先运行页面分块体检，再批量生成修改预览。');
+    throw new OptimizationStateError('请先运行页面分块体检，再批量生成修改预览。', 404, 'page_audit_missing');
   }
+  assertAuditIdMatches(existing, options.expectedAuditId);
 
   const wantedIds = findingIds?.length
     ? new Set(findingIds)
@@ -1517,8 +1389,11 @@ export async function previewPageFindingBatch(
     allowPartial: { minSuccess: 1 },
   });
 
+  const latest = readLatestPageAudit(projectId);
+  assertAuditIdMatches(latest, existing.id);
+
   const nowIso = new Date().toISOString();
-  const previewById = new Map<string, PageAuditFinding['patchPreview']>();
+  const previewById = new Map<string, SurgicalPatchPreview>();
   const previewEntries: Array<{ findingId: string; sectionId: string; beforeExcerpt: string; sectionContent: string }> = [];
   for (let i = 0; i < batchResults.results.length; i += 1) {
     const inputIdx = batchResults.indices[i];
@@ -1526,15 +1401,12 @@ export async function previewPageFindingBatch(
     const section = inputs[inputIdx].section;
     const res = batchResults.results[i];
     const previewBefore = stripOuterBlankLines(res.output.beforeExcerpt);
-    const previewAfter = stripOuterBlankLines(res.output.afterExcerpt);
-    const previewAfterBlock =
-      res.output.insertionMode === 'insert_after'
-        ? `${previewBefore}${insertSeparator(previewBefore, previewAfter, '')}${previewAfter}`
-        : previewAfter;
+    const previewAfterBlock = buildResolvedAfterBlock(res.output);
+    const lineOffset = findExcerptLineOffset(section.content, previewBefore);
     const unifiedDiff = computeCompactUnifiedDiff(
       previewBefore,
       previewAfterBlock,
-      section.startLine,
+      section.startLine + lineOffset,
     );
     previewEntries.push({
       findingId: finding.id,
@@ -1550,27 +1422,38 @@ export async function previewPageFindingBatch(
     });
   }
 
+  // Include already-previewed open peer findings so partial batches still detect same-section overlaps.
+  for (const peer of latest.findings) {
+    if (previewById.has(peer.id) || peer.status !== 'open' || !peer.patchPreview) continue;
+    const peerSec = resolveFindingSection(sections, peer);
+    if (!peerSec) continue;
+    previewEntries.push({
+      findingId: peer.id,
+      sectionId: peerSec.id,
+      beforeExcerpt: peer.patchPreview.beforeExcerpt,
+      sectionContent: peerSec.content,
+    });
+  }
+
   const overlappingIds = new Set(detectOverlappingPatchPreviews(previewEntries).flat());
-  if (overlappingIds.size > 0) {
-    const overlapNote = existing.uiLanguage === 'en'
-      ? ' (Note: overlaps another edit in this section; apply one at a time.)'
-      : '（提示：与同区块另一处改稿锚点重叠，建议逐条应用。）';
-    for (const id of overlappingIds) {
-      const preview = previewById.get(id);
-      if (preview && !preview.plainSummary.includes(overlapNote.trim())) {
-        previewById.set(id, { ...preview, plainSummary: `${preview.plainSummary}${overlapNote}` });
-      }
-    }
+  for (const id of overlappingIds) {
+    const preview = previewById.get(id);
+    if (preview) previewById.set(id, appendOverlapNote(preview, latest.uiLanguage));
   }
 
   const updated: PageAuditRecord = {
-    ...existing,
+    ...latest,
     updatedAt: nowIso,
-    findings: existing.findings.map((f) =>
-      previewById.has(f.id)
-        ? { ...f, patchPreview: previewById.get(f.id) }
-        : f,
-    ),
+    findings: latest.findings.map((f) => {
+      if (previewById.has(f.id)) {
+        if (f.status === 'applied') return f;
+        return { ...f, patchPreview: previewById.get(f.id) };
+      }
+      if (overlappingIds.has(f.id) && f.patchPreview) {
+        return { ...f, patchPreview: appendOverlapNote(f.patchPreview, latest.uiLanguage) };
+      }
+      return f;
+    }),
   };
 
   return saveLatestPageAudit(projectId, updated);
@@ -1583,8 +1466,9 @@ export async function previewPageFindingBatch(
 export function applyPageFindingPatch(
   projectId: string,
   findingId: string,
+  options: { expectedAuditId?: string } = {},
 ): { audit: PageAuditRecord; writtenPath: string | null } {
-  const res = applyPageFindingBatch(projectId, [findingId]);
+  const res = applyPageFindingBatch(projectId, [findingId], options);
   if (!res.appliedIds.includes(findingId)) {
     throw new OptimizationStateError(res.errors[0] || '应用该处改动失败，请先生成修改预览。', 400);
   }
@@ -1600,14 +1484,14 @@ export function applyPageFindingPatch(
 export function applyPageFindingBatch(
   projectId: string,
   findingIds: string[],
+  options: { expectedAuditId?: string } = {},
 ): { audit: PageAuditRecord; appliedIds: string[]; errors: string[]; writtenPath: string | null } {
   const existing = readLatestPageAudit(projectId);
-  if (!existing) {
-    throw new OptimizationStateError('未找到页面体检记录。', 404);
-  }
-  const wanted = findingIds.filter(Boolean);
+  assertAuditIdMatches(existing, options.expectedAuditId);
+  const isEn = existing.uiLanguage === 'en';
+  const wanted = [...new Set(findingIds.filter(Boolean))];
   if (!wanted.length) {
-    throw new OptimizationStateError('请至少勾选 1 处改动后再应用。', 400);
+    throw new OptimizationStateError(isEn ? 'Select at least one edit to apply.' : '请至少勾选 1 处改动后再应用。', 400);
   }
 
   const resolved =
@@ -1626,24 +1510,61 @@ export function applyPageFindingBatch(
   }
 
   let currentContent = fs.readFileSync(writableLocal, 'utf8');
+  const initialSections = parsePageSections(currentContent);
   let mutated = false;
   const appliedIds: string[] = [];
   const errors: string[] = [];
 
+  // Pre-check selected previewed edits for overlapping anchors in the same section so we never silently clobber.
+  const overlapCandidates: Array<{ findingId: string; sectionId: string; beforeExcerpt: string; sectionContent: string }> = [];
+  for (const id of wanted) {
+    const f = existing.findings.find((item) => item.id === id);
+    if (!f || f.status === 'applied' || !f.patchPreview) continue;
+    const sec = resolveFindingSection(initialSections, f);
+    if (!sec) continue;
+    overlapCandidates.push({
+      findingId: f.id,
+      sectionId: sec.id,
+      beforeExcerpt: f.patchPreview.beforeExcerpt,
+      sectionContent: sec.content,
+    });
+  }
+  const overlappingSelected = new Set(detectOverlappingPatchPreviews(overlapCandidates).flat());
+
   for (const id of wanted) {
     const finding = existing.findings.find((f) => f.id === id);
     if (!finding) {
-      errors.push(`未找到诊断条目 ${id}`);
+      errors.push(isEn ? `Finding ${id} was not found.` : `未找到诊断条目 ${id}`);
+      continue;
+    }
+    if (finding.status === 'applied') {
+      errors.push(isEn ? `"${finding.title}": already applied; skipped duplicate write.` : `「${finding.title}」已应用过，已跳过重复写入`);
       continue;
     }
     if (!finding.patchPreview) {
-      errors.push(`「${finding.title}」尚未生成改稿预览`);
+      errors.push(isEn ? `"${finding.title}" has no drafted edit preview yet.` : `「${finding.title}」尚未生成改稿预览`);
+      continue;
+    }
+    if (overlappingSelected.has(id)) {
+      errors.push(
+        isEn
+          ? `"${finding.title}": overlaps another selected edit in the same section; apply one at a time and refresh the preview.`
+          : `「${finding.title}」：与本次勾选的同区块另一处改稿锚点重叠，已跳过；请逐条应用并重新生成预览。`,
+      );
       continue;
     }
     try {
       const liveSection = resolveFindingSection(parsePageSections(currentContent), finding);
       if (!liveSection) {
         errors.push(`「${finding.title}」：目标文件该区块已变化，未找到对应区块；请重新运行页面体检。`);
+        continue;
+      }
+      if (isPatchAlreadyAppliedInSection(liveSection.content, finding.patchPreview)) {
+        errors.push(
+          isEn
+            ? `"${finding.title}": this edit is already present in the section; skipped duplicate write.`
+            : `「${finding.title}」：该区块已包含此修改，已跳过重复写入。`,
+        );
         continue;
       }
       const { patchedContent } = applySurgicalPatchToContent(currentContent, finding.patchPreview, {
@@ -1689,12 +1610,10 @@ export function applyPageFindingBatch(
 export function markPageAuditFindingsLive(
   projectId: string,
   findingIds: string[],
-  options: { liveUrl: string; note?: string },
+  options: { liveUrl: string; note?: string; expectedAuditId?: string; reuseIfAlreadyLogged?: boolean },
 ): { audit: PageAuditRecord; shippedRecord: PageAuditShippedRecord } {
   const existing = readLatestPageAudit(projectId);
-  if (!existing) {
-    throw new OptimizationStateError('未找到页面体检记录。', 404);
-  }
+  assertAuditIdMatches(existing, options.expectedAuditId);
   const cleanUrl = options.liveUrl.trim();
   let parsedUrl: URL;
   try {
@@ -1706,7 +1625,7 @@ export function markPageAuditFindingsLive(
     throw new OptimizationStateError('线上公开链接必须以 http:// 或 https:// 开头。', 400);
   }
 
-  const wanted = findingIds.filter(Boolean);
+  const wanted = [...new Set(findingIds.filter(Boolean))];
   const matchedFindings =
     wanted.length > 0
       ? existing.findings.filter((f) => wanted.includes(f.id))
@@ -1717,6 +1636,25 @@ export function markPageAuditFindingsLive(
 
   const matchedIds = new Set(matchedFindings.map((f) => f.id));
   const nowIso = new Date().toISOString();
+
+  if (options.reuseIfAlreadyLogged) {
+    const reused = (existing.shippedRecords ?? []).find(
+      (rec) => rec.liveUrl === parsedUrl.href && matchedFindings.every((f) => rec.findingIds.includes(f.id)),
+    );
+    if (reused) {
+      const needsStatusSync = existing.findings.some((f) => matchedIds.has(f.id) && f.status !== 'applied');
+      if (!needsStatusSync) return { audit: existing, shippedRecord: reused };
+      const synced: PageAuditRecord = {
+        ...existing,
+        updatedAt: nowIso,
+        findings: existing.findings.map((f) =>
+          matchedIds.has(f.id) ? { ...f, status: 'applied', appliedAt: f.appliedAt || nowIso } : f,
+        ),
+      };
+      return { audit: saveLatestPageAudit(projectId, synced), shippedRecord: reused };
+    }
+  }
+
   const shippedRecord: PageAuditShippedRecord = {
     id: `pa-ship-${randomUUID().slice(0, 8)}`,
     targetLabel: existing.targetLabel,
@@ -1753,12 +1691,10 @@ export function markPageAuditFindingsLive(
 export function publishPageFindingsToGitHub(
   projectId: string,
   findingIds: string[],
-  options: Pick<PublishGitHubOptions, 'remoteUrlOverride' | 'branchOverride'> = {},
+  options: Pick<PublishGitHubOptions, 'remoteUrlOverride' | 'branchOverride'> & { expectedAuditId?: string } = {},
 ): { audit: PageAuditRecord; shippedRecord: PageAuditShippedRecord; commitHash: string; branch: string; changed: boolean } {
   const existing = readLatestPageAudit(projectId);
-  if (!existing) {
-    throw new OptimizationStateError('No page audit found.', 404, 'page_audit_missing');
-  }
+  assertAuditIdMatches(existing, options.expectedAuditId);
   const slug = parseGitHubRepoSlug(loadProjectSeed(projectId).project.repositoryUrl);
   const repoPath = existing.targetUrl ? resolveRepoRelativeDocPath(existing.targetUrl, slug) : null;
   if (!repoPath) {
@@ -1779,10 +1715,16 @@ export function publishPageFindingsToGitHub(
     let edited = false;
     for (const finding of findings) {
       const patch = finding.patchPreview!;
-      // Already on GitHub (published earlier or by hand): adding it again would duplicate it.
-      if (content.replace(/\r\n/g, '\n').includes(stripOuterBlankLines(patch.afterExcerpt))) continue;
-      const liveSection = resolveFindingSection(parsePageSections(content), finding);
-      if (!liveSection) throw remoteChanged(finding.title);
+      const sections = parsePageSections(content);
+      const liveSection = resolveFindingSection(sections, finding);
+      if (!liveSection) {
+        // Fallback solely when a prior push already replaced this section's heading/quote in place.
+        const byId = sections.find((s) => s.id === finding.sectionId);
+        if (byId && isPatchAlreadyAppliedInSection(byId.content, patch)) continue;
+        throw remoteChanged(finding.title);
+      }
+      // Section-scoped idempotency: never skips substring-tightening edits when beforeExcerpt is still present.
+      if (isPatchAlreadyAppliedInSection(liveSection.content, patch)) continue;
       try {
         content = applySurgicalPatchToContent(content, patch, {
           sectionRange: { startLine: liveSection.startLine, endLine: liveSection.endLine },
@@ -1804,7 +1746,12 @@ export function publishPageFindingsToGitHub(
   const note = pushed.changed
     ? (en ? `Pushed to ${pushed.defaultBranch} (${pushed.commitHash})` : `已推送到 ${pushed.defaultBranch}（${pushed.commitHash}）`)
     : (en ? `${pushed.defaultBranch} already had these edits (${pushed.commitHash})` : `${pushed.defaultBranch} 已包含这些修改（${pushed.commitHash}）`);
-  const { audit, shippedRecord } = markPageAuditFindingsLive(projectId, findings.map((f) => f.id), { liveUrl, note });
+  const { audit, shippedRecord } = markPageAuditFindingsLive(projectId, findings.map((f) => f.id), {
+    liveUrl,
+    note,
+    expectedAuditId: existing.id,
+    reuseIfAlreadyLogged: !pushed.changed,
+  });
   return { audit, shippedRecord, commitHash: pushed.commitHash, branch: pushed.defaultBranch, changed: pushed.changed };
 }
 
@@ -1853,11 +1800,10 @@ export function updatePageFindingStatus(
   projectId: string,
   findingId: string,
   status: 'open' | 'dismissed',
+  options: { expectedAuditId?: string } = {},
 ): PageAuditRecord {
   const existing = readLatestPageAudit(projectId);
-  if (!existing) {
-    throw new Error('未找到页面体检记录。');
-  }
+  assertAuditIdMatches(existing, options.expectedAuditId);
   const nowIso = new Date().toISOString();
   const updated: PageAuditRecord = {
     ...existing,

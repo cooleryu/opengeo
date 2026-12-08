@@ -47,4 +47,4 @@ metadata:
 
 ## 输出约束
 
-所有说明用中文。summary 不超过 120 字；description 不超过 100 字；reason 不超过 80 字；strengths 最多 2 条；limitations 至少 1 条、最多 2 条，每条不超过 60 字；quotes 只选最有用的 1–2 条短摘录。相关候选最多 1 个具体机会，title 不超过 40 字，observed/hypothesis 各不超过 80 字，action 不超过 180 字且保留完整执行要求；不相关候选 opportunities 为空。按调用方 Schema 完整返回全部候选，简洁优先。
+所有说明请严格遵循输入字段 `outputLanguage`（`en` 用自然简明的英文，`zh` 用自然简明的中文；未提供时默认用中文）。summary 不超过 120 字；description 不超过 100 字；reason 不超过 80 字；strengths 最多 2 条；limitations 至少 1 条、最多 2 条，每条不超过 60 字；quotes 只选最有用的 1–2 条短摘录。相关候选最多 1 个具体机会，title 不超过 40 字，observed/hypothesis 各不超过 80 字，action 不超过 180 字且保留完整执行要求；不相关候选 opportunities 为空。按调用方 Schema 完整返回全部候选，简洁优先。
