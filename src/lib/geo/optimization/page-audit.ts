@@ -19,7 +19,7 @@ import {
 } from '../agents/project-tools';
 import { ensureProjectRelationalData, parseSourcesJson, withProjectDb } from '../db';
 import { resolveProjectTargetLanguage, resolveProjectUiLanguage } from '../i18n';
-import { readProjectContext } from '../project-context';
+import { readProjectContextForAgents } from '../project-context';
 import { loadProjectSeed } from '../project-data';
 import { evidenceLocation, projectDataDirectory, withGeoProject } from '../projects';
 import { containsSnippet, findSnippet } from '../text-snippet';
@@ -816,7 +816,7 @@ export const pageSectionAuditorAgent: AgentSpec<PageSectionAuditorInput, PageSec
   },
   buildPrompt(input, ctx) {
     const seed = loadProjectSeed(ctx.projectId);
-    const projectContext = readProjectContext(ctx.projectId).markdown;
+    const projectContext = readProjectContextForAgents(ctx.projectId).markdown;
     const system = readAgentText('improvement-planning', 'page-section-auditor.md');
     const hasLocalWorkspace = isSelfWorkspaceRepo(seed);
     const verificationDirective = hasLocalWorkspace
@@ -875,7 +875,7 @@ export const sectionSurgicalPatcherAgent: AgentSpec<SectionPatcherInput, Surgica
   temperature: 0.2,
   outputSchema: surgicalPatchOutputSchema,
   buildPrompt(input, ctx) {
-    const projectContext = readProjectContext(ctx.projectId).markdown;
+    const projectContext = readProjectContextForAgents(ctx.projectId).markdown;
     const system = readAgentText('improvement-planning', 'section-surgical-patcher.md');
     return {
       system: `${system}\n\n成稿语言（afterExcerpt）：${input.targetLanguage === 'en' ? '地道自然 English' : '平实自然简体中文'}。\n人话摘要语言（plainSummary）：${input.uiLanguage === 'en' ? 'English' : '简体中文'}。`,
@@ -947,6 +947,23 @@ export function readLatestPageAudit(projectId: string): PageAuditRecord | null {
       return null;
     }
   });
+}
+
+/** Picks up to `limit` code-verified competitor quotes relevant to a deliverable or card. */
+export function selectRelevantVerifiedQuotes(
+  projectId: string,
+  options: { questionIds?: string[]; competitors?: string[]; limit?: number } = {},
+): VerifiedCompetitorQuote[] {
+  const quotes = readLatestPageAudit(projectId)?.signalSheet?.verifiedQuotes ?? [];
+  if (!quotes.length) return [];
+  const wantedQ = new Set(options.questionIds ?? []);
+  const wantedComp = new Set((options.competitors ?? []).map((c) => c.toLowerCase()));
+  const matched =
+    wantedQ.size || wantedComp.size
+      ? quotes.filter((q) => wantedQ.has(q.questionId) || wantedComp.has(q.competitor.toLowerCase()))
+      : [];
+  const rest = quotes.filter((q) => !matched.includes(q));
+  return [...matched, ...rest].slice(0, options.limit ?? 6);
 }
 
 function saveLatestPageAudit(projectId: string, record: PageAuditRecord): PageAuditRecord {

@@ -3,7 +3,7 @@ import { defaultAgentHub, type AgentSpec } from '../../agent-hub';
 import { readAgentParameters, readAgentText } from '../agent-files';
 import { resolveAssetOwnership } from '../asset-ownership';
 import { ensureProjectRelationalData, withProjectDb } from '../db';
-import { readProjectContext } from '../project-context';
+import { readProjectContextForAgents } from '../project-context';
 import { loadProjectSeed } from '../project-data';
 import { getProjectOnboarding } from '../project-onboarding-store';
 import {
@@ -17,6 +17,7 @@ import {
   formatWriterTargetQuestions,
   type EnrichedTargetQuestion,
 } from './citation-landscape';
+import { selectRelevantVerifiedQuotes } from './page-audit';
 import type { ReferenceWinner } from './types';
 
 const optimizationSkillParamsSchema = z.object({
@@ -133,7 +134,7 @@ export const optimizationStrategistAgent: AgentSpec<StrategistInput, StrategistO
   tools: (input) => createProjectInspectionTools({ targetLanguage: input.targetLanguage }),
   buildPrompt(input, ctx) {
     const seed = loadProjectSeed(ctx.projectId);
-    const projectContext = readProjectContext(ctx.projectId).markdown;
+    const projectContext = readProjectContextForAgents(ctx.projectId).markdown;
     const maxItems = input.mode === 'focus' ? 1 : 3;
     const scenario = resolveProjectScenario(ctx.projectId);
     const strategistSystem = readAgentText('improvement-planning', `${scenario}/strategist.md`);
@@ -285,8 +286,9 @@ export const deliverableWriterAgent: AgentSpec<WriterInput, WriterOutput> = {
       : createProjectInspectionTools({ targetLanguage: input.targetLanguage }),
   buildPrompt(input, ctx) {
     const seed = loadProjectSeed(ctx.projectId);
-    const projectContext = readProjectContext(ctx.projectId).markdown;
+    const projectContext = readProjectContextForAgents(ctx.projectId).markdown;
     const targetLanguage = input.targetLanguage ?? seed.project.targetLanguage ?? 'en';
+    const verifiedQuotes = selectRelevantVerifiedQuotes(ctx.projectId, { questionIds: input.deliverable.questionIds, limit: 6 });
     const availableMedia = listAvailableProjectMedia(ctx.projectId, { targetLanguage }).map((m) => ({
       embedPath: formatMediaPathForDestination(m, input.deliverable.destination),
       captionHint: m.captionHint,
@@ -339,6 +341,7 @@ export const deliverableWriterAgent: AgentSpec<WriterInput, WriterOutput> = {
         })),
         deliverablePlan: input.deliverable,
         questionsToAddress: formatWriterTargetQuestions(input.targetQuestions, targetLanguage),
+        ...(verifiedQuotes.length ? { aiAnswerEvidence: verifiedQuotes } : {}),
         ...(input.beforeContent ? { existingContentToEnhance: input.beforeContent } : {}),
         ...(input.draftToRevise ? { draftToRevise: input.draftToRevise } : {}),
         ...(input.revisionFeedback?.length
@@ -473,7 +476,7 @@ export const deliverableReviewerAgent: AgentSpec<ReviewerInput, ReviewerOutput> 
   outputSchema: reviewerOutputSchema,
   buildPrompt(input, ctx) {
     const seed = loadProjectSeed(ctx.projectId);
-    const projectContext = readProjectContext(ctx.projectId).markdown;
+    const projectContext = readProjectContextForAgents(ctx.projectId).markdown;
     const ownedAssets = seed.assets
       .filter((a) => resolveAssetOwnership(a, seed).ownership === 'owned')
       .map((a) => ({ title: a.title, publicUrl: a.publicUrl }));

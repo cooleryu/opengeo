@@ -122,27 +122,50 @@ export function rankCompetitorCandidates(candidates: CompetitorCandidate[], scop
   const leader = comparable && entries.length === reviewed.length && entries.length > 1 &&
     compareObserved(entries[0], entries[1]) < 0 ? entries[0] : undefined;
   const status = comparable ? 'ranked' as const : 'candidate' as const;
+  const isEn = scope.language === 'en';
+  const topNames = entries.slice(0, maxRecommendations).map((entry) => entry.candidate.name).join(isEn ? ', ' : '、');
   const ranking: CompetitorRanking = { status, scope: { ...scope }, eligibleCount: entries.length,
-    reason: entries.length ? `根据当前已核实的同题回答，推荐 ${entries.slice(0, maxRecommendations).map((entry) => entry.candidate.name).join('、')} 作为参照。`
-      : '当前范围尚无同时通过相关性审核和实测提及核实的推荐参照。',
+    reason: entries.length
+      ? (isEn
+        ? `Based on verified answers to the same questions, ${topNames} ${entries.slice(0, maxRecommendations).length === 1 ? 'is' : 'are'} recommended as the primary reference.`
+        : `根据当前已核实的同题回答，推荐 ${topNames} 作为参照。`)
+      : (isEn
+        ? 'No candidates in this scope have passed both relevance review and verified AI mention checks yet.'
+        : '当前范围尚无同时通过相关性审核和实测提及核实的推荐参照。'),
     ...(leader ? { leaderId: leader.candidate.id } : {}) };
   let rank = 1;
   const ranked = entries.map((entry, index) => {
     if (index > 0 && compareObserved(entries[index - 1], entry) !== 0) rank = index + 1;
     const metric = entry.mention;
     const evidence = entry.evidence!;
-    const parts = [`${RESEARCH_ENGINE_NAMES[evidence.engine]} 在“${evidence.question}”的${evidence.language === 'zh' ? '中文' : '英文'}回答中明确提及 ${entry.candidate.name}`,
-      `当前已测回答的 AI 提及率为 ${rateText(metric!.rate!)}%（按问题等权），已确认 ${metric!.yes}/${metric!.completed} 条回答`];
-    if (comparable && useCitations.has(metric!.rate!)) parts.push(`官方引用率 ${rateText(entry.citation!.rate!)}%（按问题等权），已确认 ${entry.citation!.yes}/${entry.citation!.completed} 条，用于同提及率对照`);
-    const reason = `${parts.join('；')}。`;
+    const parts = isEn
+      ? [
+          `${RESEARCH_ENGINE_NAMES[evidence.engine]} named ${entry.candidate.name} in its ${evidence.language === 'zh' ? 'Chinese' : 'English'} answer to "${evidence.question}"`,
+          `observed AI mention rate is ${rateText(metric!.rate!)}% across measured prompts (${metric!.yes}/${metric!.completed} confirmed)`,
+        ]
+      : [
+          `${RESEARCH_ENGINE_NAMES[evidence.engine]} 在“${evidence.question}”的${evidence.language === 'zh' ? '中文' : '英文'}回答中明确提及 ${entry.candidate.name}`,
+          `当前已测回答的 AI 提及率为 ${rateText(metric!.rate!)}%（按问题等权），已确认 ${metric!.yes}/${metric!.completed} 条回答`,
+        ];
+    if (comparable && useCitations.has(metric!.rate!)) {
+      parts.push(
+        isEn
+          ? `official citation rate is ${rateText(entry.citation!.rate!)}% (${entry.citation!.yes}/${entry.citation!.completed} confirmed, used as tie-breaker)`
+          : `官方引用率 ${rateText(entry.citation!.rate!)}%（按问题等权），已确认 ${entry.citation!.yes}/${entry.citation!.completed} 条，用于同提及率对照`,
+      );
+    }
+    const reason = isEn ? `${parts.join('; ')}.` : `${parts.join('；')}。`;
     return { ...entry.candidate, reason, recommendation: { status, reason,
       evidence, ...(comparable ? { rank } : {}), isLeader: entry.candidate.id === leader?.candidate.id } };
   });
   const recommendations = new Map(ranked.map((candidate) => [candidate.id, candidate]));
   const allCandidates = reviewed.map((entry) => recommendations.get(entry.candidate.id) ?? { ...entry.candidate,
     recommendation: { status: 'candidate' as const, isLeader: false,
-      reason: entry.candidate.analysis!.version.startsWith('competitor-v1') ? '旧候选资格待新版审核。'
-        : '尚未同时满足当前范围的实测提及核实与原文证据要求。' } });
+      reason: entry.candidate.analysis!.version.startsWith('competitor-v1')
+        ? (isEn ? 'Legacy candidate eligibility awaits updated review.' : '旧候选资格待新版审核。')
+        : (isEn
+          ? 'Has not yet met both verified mention and verbatim evidence requirements in this scope.'
+          : '尚未同时满足当前范围的实测提及核实与原文证据要求。') } });
   return { candidates: ranked.slice(0, maxRecommendations), allCandidates, ranking };
 }
 
@@ -233,8 +256,11 @@ export function parseCompetitorAssessment(raw: unknown, prepared: PreparedCompet
     };
     return { ...candidate, description: analysis.description, reason: analysis.reason, analysis };
   });
+  const observedLangs = prepared.input.candidates.flatMap((c) => c.evidence.map((e) => e.language));
+  const inferredLang: 'en' | 'zh' = observedLangs.length > 0 && observedLangs.every((l) => l === 'en') ? 'en' : 'zh';
+  const defaultScope: CompetitorRankingScope = { language: inferredLang, engine: 'all' };
   return { inputKey: prepared.inputKey, batchId: prepared.batchId,
-    state: { status: 'ready', summary: competitorRecommendationSummary(candidates), generatedAt }, candidates };
+    state: { status: 'ready', summary: competitorRecommendationSummary(candidates, defaultScope), generatedAt }, candidates };
 }
 
 const runtime = globalThis as typeof globalThis & { __openGeoCompetitorAnalysis?: Map<string, Promise<StoredCompetitorAnalysis>> };

@@ -59,4 +59,4 @@ metadata:
 
 按提供的结构化 Schema 返回全部字段：`mention`、`citation`、`identity`、`mentionQuote`、`mentionEvidence`、`citationEvidence`、`officialUrls`、`recommendedCompetitors`、`answerComplete`、`limitations`。
 
-两项 Evidence 和 `limitations` 会直接展示给终端用户看，请一律用自然、通俗、简短的中文解释具体理由（判断必须有原文或来源依据），**禁止**在正文里输出内部代码字段名或英文枚举值（如 `nativeCitations`、`candidateCitations`、`citationSource`、`citationsComplete`、`observedSourceHints`、`evidence`、`unknown`、`false`、`true`、`yes`、`no`）。只在回答截断不完整时才会在 `limitations` 说明原因；不得返回项目、批次、问题或观测身份字段，不输出额外说明。
+两项 Evidence 和 `limitations` 会直接展示给终端用户看，请一律按照输入字段 `outputLanguage`（`en` 用自然简明的英文，`zh` 用自然简明的中文；未提供时默认与 `query` 语言一致）解释具体理由（判断必须有原文或来源依据），**禁止**在正文里输出内部代码字段名或英文枚举值（如 `nativeCitations`、`candidateCitations`、`citationSource`、`citationsComplete`、`observedSourceHints`、`evidence`、`unknown`、`false`、`true`、`yes`、`no`）。只在回答截断不完整时才会在 `limitations` 说明原因；不得返回项目、批次、问题或观测身份字段，不输出额外说明。

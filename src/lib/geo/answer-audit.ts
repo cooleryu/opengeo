@@ -449,6 +449,8 @@ export async function analyzeResearchObservation(
   options: { model?: GeoStructuredModel; persist?: (audit: AnswerAuditRecord) => void;
     onValidatedResult?: (result: ModelResult, issue?: string) => void } = {},
 ): Promise<AnswerAuditRecord> {
+  const isEn = observation.language === 'en';
+  const outputLanguage: 'en' | 'zh' = isEn ? 'en' : 'zh';
   const base = {
     projectId: batch.projectId,
     batchId: batch.id,
@@ -471,15 +473,24 @@ export async function analyzeResearchObservation(
   });
   if (observation.entryType === 'web_search' || observation.entryType === 'api_search' ||
       (!observation.entryType && observation.engine === 'google')) {
-    return persist(unresolved('此记录是网页搜索结果，没有可审核的 AI 回答。', 'not_applicable'));
+    return persist(unresolved(
+      isEn ? 'This record is a standard web search result with no AI answer to review.' : '此记录是网页搜索结果，没有可审核的 AI 回答。',
+      'not_applicable',
+    ));
   }
   if (!answer || typeof answer.text !== 'string' || !answer.text.trim() ||
       !Array.isArray(answer.citations) || answer.evidence?.answerComplete !== true ||
       !['native', 'unknown', 'none'].includes(answer.evidence.citationSource)) {
-    return persist(unresolved('缺少完整回答正文或引用采集记录，不能确认提及或引用。'));
+    return persist(unresolved(
+      isEn
+        ? 'Missing a complete answer body or citation record; mention and citation cannot be verified.'
+        : '缺少完整回答正文或引用采集记录，不能确认提及或引用。',
+    ));
   }
   if (answer.citations.some((citation) => !citation || !webUrl(citation.url) || typeof citation.title !== 'string')) {
-    return persist(unresolved('平台原生引用格式不完整，须重新核实。'));
+    return persist(unresolved(
+      isEn ? 'Platform citation records are malformed and need verification.' : '平台原生引用格式不完整，须重新核实。',
+    ));
   }
 
   let audit: AnswerAuditRecord;
@@ -491,7 +502,10 @@ export async function analyzeResearchObservation(
     const parameters = readAgentParameters('answer-evidence-review', parameterSchema);
     const seed = withGeoProject(batch.projectId, getSeed);
     if (seed.project.id !== batch.projectId || ![...batch.questions, ...batch.deferredQuestions].some((question) => question.id === questionId)) {
-      audit = unresolved('项目或问题不属于指定批次，未进行审核。', 'failed');
+      audit = unresolved(
+        isEn ? 'Project or question does not belong to the specified batch; review skipped.' : '项目或问题不属于指定批次，未进行审核。',
+        'failed',
+      );
     } else {
       const appliedUrls = loadAppliedDeliverableUrls(batch.projectId);
       const identity = projectIdentity(seed, appliedUrls);
@@ -501,7 +515,7 @@ export async function analyzeResearchObservation(
         .map((s) => ({ title: s.title, url: s.url }));
       const messages = [
         { role: 'system' as const, content: readAgentText('answer-evidence-review') },
-        { role: 'user' as const, content: JSON.stringify({ project: identity, query: observation.query,
+        { role: 'user' as const, content: JSON.stringify({ outputLanguage, project: identity, query: observation.query,
           answer: { text: answer.text,
             nativeCitations: answer.evidence.citationSource === 'native' ? answer.citations : [],
             candidateCitations,
@@ -510,7 +524,11 @@ export async function analyzeResearchObservation(
       ];
       const bytes = Buffer.byteLength(JSON.stringify({ messages, schema: z.toJSONSchema(resultSchema) }), 'utf8');
       if (bytes > parameters.inputLimitBytes) {
-        audit = unresolved(`审核输入超过 ${parameters.inputLimitBytes} 字节限制；保留完整原文待核实，未截断或调用模型。`);
+        audit = unresolved(
+          isEn
+            ? `Review input exceeded ${parameters.inputLimitBytes} bytes; full original text preserved for manual verification.`
+            : `审核输入超过 ${parameters.inputLimitBytes} 字节限制；保留完整原文待核实，未截断或调用模型。`,
+        );
       } else {
         let model = options.model;
         if (!model) {
@@ -540,7 +558,13 @@ export async function analyzeResearchObservation(
         }
         const parsed = resultSchema.safeParse(normalizeReply(raw));
         if (!parsed.success) {
-          audit = unresolved('模型返回缺少必填字段或字段格式不正确，未采用任何结论。', 'failed', 'model');
+          audit = unresolved(
+            isEn
+              ? 'Model response missed required fields or had invalid formatting; no verdict was recorded.'
+              : '模型返回缺少必填字段或字段格式不正确，未采用任何结论。',
+            'failed',
+            'model',
+          );
         } else {
           const result = parsed.data;
           const issue = semanticIssue(result, answer, seed, identity);
@@ -558,7 +582,7 @@ export async function analyzeResearchObservation(
                 ? 'complete' : 'needs_review',
               mention: result.mention, citation: result.citation,
               mentionEvidence: result.mentionQuote
-                ? `${result.mentionEvidence}\n原文：${result.mentionQuote}` : result.mentionEvidence,
+                ? `${result.mentionEvidence}\n${isEn ? 'Quote: ' : '原文：'}${result.mentionQuote}` : result.mentionEvidence,
               citationEvidence: result.citationEvidence, officialUrls: [...new Set(result.officialUrls)],
               ...(recommendedCompetitors.length ? { recommendedCompetitors } : {}),
               answerComplete: result.answerComplete, limitations: result.limitations,
@@ -569,9 +593,15 @@ export async function analyzeResearchObservation(
     }
   } catch (error) {
     // Provider exceptions may contain credentials, request URLs, or response bodies: keep only a safe reason.
-    audit = unresolved(controller.signal.aborted ? '回答审核超时，未自动重试；结果待核实。'
-      : attempted ? withFailureReason('模型审核调用失败；结果待核实。', error)
-        : '审核模型不可用或尚未配置，结果待核实。', attempted ? 'failed' : 'needs_review', attempted ? 'model' : 'unavailable');
+    audit = unresolved(
+      controller.signal.aborted
+        ? (isEn ? 'Answer review timed out without retrying; result left for verification.' : '回答审核超时，未自动重试；结果待核实。')
+        : attempted
+          ? withFailureReason(isEn ? 'Model review call failed; result left for verification.' : '模型审核调用失败；结果待核实。', error)
+          : (isEn ? 'Review model is unavailable or not configured; result left for verification.' : '审核模型不可用或尚未配置，结果待核实。'),
+      attempted ? 'failed' : 'needs_review',
+      attempted ? 'model' : 'unavailable',
+    );
   } finally {
     if (timer) clearTimeout(timer);
   }

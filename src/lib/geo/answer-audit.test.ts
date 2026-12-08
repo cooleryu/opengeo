@@ -769,3 +769,38 @@ test('domain-named projects derive their brand stem alias without mislabeling sh
   assert.equal(domainBrandAlias('example.com'), undefined);
   assert.equal(domainBrandAlias('SampleProject'), undefined);
 });
+
+test('English observations send outputLanguage=en, use Quote prefix, and emit English unresolved text', async () => {
+  const enItem = observation({ language: 'en', query: 'Best coding agent evidence tools' });
+  const enText = 'SampleProject is an open-source coding agent evidence tool by example.';
+  let seenOutputLanguage: unknown;
+  const model: GeoStructuredModel = {
+    generateObject: async (input) => {
+      seenOutputLanguage = JSON.parse(String(input.messages[1].content)).outputLanguage;
+      return {
+        mention: 'yes',
+        citation: 'no',
+        identity: 'matched',
+        mentionQuote: enText,
+        mentionEvidence: 'The answer explicitly identifies SampleProject and its author.',
+        citationEvidence: 'No owned links appear in the candidate citations.',
+        officialUrls: [],
+        answerComplete: true,
+        limitations: [],
+      };
+    },
+  };
+  const audited = await analyzeResearchObservation(
+    batch(enItem),
+    'q1',
+    enItem,
+    answer({ text: enText, citations: [] }),
+    { model, persist: () => {} },
+  );
+  assert.equal(seenOutputLanguage, 'en');
+  assert.match(audited.mentionEvidence, /\nQuote: SampleProject is an open-source/);
+  assert.equal(audited.mentionEvidence.includes('原文：'), false);
+
+  const missingBody = await analyzeResearchObservation(batch(enItem), 'q1', enItem, undefined, { persist: () => {} });
+  assert.match(missingBody.mentionEvidence, /Missing a complete answer body/);
+});

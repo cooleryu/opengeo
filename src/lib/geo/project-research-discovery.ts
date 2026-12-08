@@ -5,13 +5,20 @@ import type { GeoStructuredModel } from './connection-settings';
 import type { ProjectResearchDocument, ProjectResearchRelation } from './project-research-types';
 
 const MAX_ROUNDS = 2;
-const MAX_READS = 4;
+const DEFAULT_MAX_READS = 4;
+const MAX_READS_CAP = 6;
+const MAX_ALLOWED_URLS = 80;
 const MAX_DOCUMENT_CHARS = 6000;
 const MAX_SOURCE_CHARS = 24000;
 const MAX_RELATIONS = 12;
 
+const BUYER_EVAL_SEGMENTS = ['pricing', 'plans', 'integrations', 'features', 'docs', 'use-cases', 'customers'];
+const SKIP_DISCOVERY_SEGMENTS = new Set([
+  'blog', 'news', 'press', 'careers', 'jobs', 'legal', 'privacy', 'terms', 'login', 'signin', 'signup',
+]);
+
 const discoverySchema = z.object({
-  readUrls: z.array(z.string().min(1).max(2048)).max(MAX_READS),
+  readUrls: z.array(z.string().min(1).max(2048)).max(MAX_READS_CAP),
   searchQueries: z.array(z.string().trim().min(1).max(300)).max(1),
   done: z.boolean(),
 }).strict();
@@ -35,6 +42,8 @@ export type ProjectResearchDiscoveryInput = {
   onProgress?: (message: string) => void;
   /** Persist each successful read before the next model call. Storage failures propagate. */
   onDocument?: (document: ProjectResearchDocument) => void;
+  /** Max supplementary pages to read (defaults to 4; website projects can pass 6). */
+  maxReads?: number;
 };
 
 export function researchDocumentId(url: string, markdown: string): string {
@@ -84,11 +93,37 @@ function linkedUrls(markdown: string, base: string): string[] {
   return [...found];
 }
 
+function hostOf(value: string): string {
+  try { return new URL(value).hostname.toLowerCase().replace(/^www\./, ''); }
+  catch { return ''; }
+}
+
+function discoveryLinkPriority(url: string, entryHost: string): { rank: number; skip: boolean; isPricing: boolean } {
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.toLowerCase().split('/').filter(Boolean);
+    const sameSite = Boolean(entryHost) && hostOf(url) === entryHost && entryHost !== 'github.com';
+    const skip = sameSite && segments.some(seg => SKIP_DISCOVERY_SEGMENTS.has(seg));
+    const evalIdx = sameSite
+      ? BUYER_EVAL_SEGMENTS.findIndex(word => segments.some(seg => seg === word || seg.startsWith(`${word}-`)))
+      : -1;
+    const isPricing = sameSite && !skip && segments.some(seg => seg === 'pricing' || seg === 'plans');
+    if (evalIdx >= 0 && !skip) return { rank: evalIdx, skip: false, isPricing };
+    if (sameSite && !skip) return { rank: 20 + segments.length, skip: false, isPricing: false };
+    return { rank: skip ? 90 : 50, skip, isPricing: false };
+  } catch {
+    return { rank: 99, skip: false, isPricing: false };
+  }
+}
+
 /** Bounded research on actual material; network safety and model selection belong to the caller. */
 export async function discoverProjectResearch(input: ProjectResearchDiscoveryInput): Promise<{
   documents: ProjectResearchDocument[]; relations: ProjectResearchRelation[]; limitations: string[];
 }> {
+  const maxReads = Math.max(1, Math.min(MAX_READS_CAP, input.maxReads ?? DEFAULT_MAX_READS));
   const documents = input.documents.map(document => ({ ...document }));
+  const entryHost = documents[0]?.url ? hostOf(documents[0].url) : '';
+  const isWebsiteEntry = Boolean(entryHost) && entryHost !== 'github.com' && entryHost !== 'raw.githubusercontent.com';
   const limitations: string[] = [];
   const limit = (message: string) => { if (!limitations.includes(message)) limitations.push(message); };
   const seen = new Set(documents.flatMap(document => {
@@ -103,13 +138,62 @@ export async function discoverProjectResearch(input: ProjectResearchDiscoveryInp
   if (notes.length < input.notes.length) limit('用户补充较长，本次调查仅使用前 4000 字，原补充不变。');
   if (!input.search) limit('外部搜索未配置，本次仅沿已读资料中的链接补充调查。');
 
+  const collectAllowed = () => {
+    const raw = new Map<string, ProjectResearchDocument['origin']>();
+    // Extract links from FULL document text (not the 6,000-char model excerpt) so footer nav links survive.
+    for (const doc of documents) {
+      for (const url of linkedUrls(doc.markdown, doc.url)) {
+        if (!seen.has(url) && !seen.has(readUrl(url))) raw.set(url, 'linked');
+      }
+    }
+    for (const url of searchedUrls.keys()) {
+      if (!seen.has(url) && !seen.has(readUrl(url))) raw.set(url, 'external');
+    }
+    const ordered = [...raw.entries()]
+      .sort(([aUrl, aOrigin], [bUrl, bOrigin]) => {
+        if (aOrigin !== bOrigin) return aOrigin === 'linked' ? -1 : 1;
+        return discoveryLinkPriority(aUrl, entryHost).rank - discoveryLinkPriority(bUrl, entryHost).rank;
+      })
+      .slice(0, MAX_ALLOWED_URLS);
+    return new Map(ordered);
+  };
+
+  const fetchAndAttach = async (publicUrl: string, origin: ProjectResearchDocument['origin']): Promise<boolean> => {
+    const target = readUrl(publicUrl);
+    if (seen.has(publicUrl) || seen.has(target)) return false;
+    if (readAttempts >= maxReads) {
+      limit('已达到本次补充资料读取上限，部分链接尚未读取。');
+      return false;
+    }
+    readAttempts += 1;
+    seen.add(publicUrl);
+    seen.add(target);
+    input.onProgress?.('正在读取补充资料。');
+    let document: ProjectResearchDocument;
+    try {
+      const source = await input.readDocument(target);
+      if (!source.markdown.trim()) throw new Error();
+      const sourceUrl = normalizedUrl(source.url);
+      if (!sourceUrl) throw new Error();
+      // Keep the human-readable GitHub location when its raw file did not redirect.
+      const url = target !== publicUrl && sourceUrl === target ? publicUrl : sourceUrl;
+      document = { ...source, url, id: researchDocumentId(url, source.markdown), origin, sourcePath: '' };
+    } catch {
+      limit('部分补充页面读取失败，已有原文和成功读取的资料均已保留。');
+      return false;
+    }
+    // Deliberately outside the read failure handler: persistence must not fail silently.
+    input.onDocument?.(document);
+    documents.push(document);
+    const finalUrl = normalizedUrl(document.url)!;
+    seen.add(finalUrl);
+    seen.add(readUrl(finalUrl));
+    return true;
+  };
+
   for (let round = 0; round < MAX_ROUNDS && !stopped; round += 1) {
     const sources = sourcesForModel(documents);
-    const allowed = new Map<string, ProjectResearchDocument['origin']>();
-    for (const source of sources) {
-      for (const url of linkedUrls(source.markdown, source.url)) if (!seen.has(url) && !seen.has(readUrl(url))) allowed.set(url, 'linked');
-    }
-    for (const url of searchedUrls.keys()) if (!seen.has(url) && !seen.has(readUrl(url))) allowed.set(url, 'external');
+    const allowed = collectAllowed();
     input.onProgress?.('正在查找与项目有关的补充资料。');
     let decision: z.infer<typeof discoverySchema>;
     try {
@@ -119,7 +203,7 @@ export async function discoverProjectResearch(input: ProjectResearchDiscoveryInp
           { role: 'system', content: readAgentText('project-onboarding', 'discover.md') },
           { role: 'user', content: JSON.stringify({ sources, userGoalsAndConstraints: notes,
             allowedReadUrls: [...allowed.keys()], searchResults: [...searchedUrls.values()],
-            remaining: { rounds: MAX_ROUNDS - round, reads: MAX_READS - readAttempts,
+            remaining: { rounds: MAX_ROUNDS - round, reads: maxReads - readAttempts,
               searches: input.search && !searchAttempted ? 1 : 0 }, limitations }) },
         ], options: { temperature: 0.1, maxTokens: 1200 },
       });
@@ -155,40 +239,26 @@ export async function discoverProjectResearch(input: ProjectResearchDiscoveryInp
         limit('模型提出的部分链接不在已读资料或实际搜索结果中，未读取这些链接。');
         continue;
       }
-      const target = readUrl(publicUrl);
-      if (seen.has(publicUrl) || seen.has(target)) continue;
-      if (readAttempts >= MAX_READS) { limit('已达到本次补充资料读取上限，部分链接尚未读取。'); break; }
-      readAttempts += 1;
-      seen.add(publicUrl);
-      seen.add(target);
-      input.onProgress?.('正在读取补充资料。');
-      let document: ProjectResearchDocument;
-      try {
-        const source = await input.readDocument(target);
-        if (!source.markdown.trim()) throw new Error();
-        const sourceUrl = normalizedUrl(source.url);
-        if (!sourceUrl) throw new Error();
-        // Keep the human-readable GitHub location when its raw file did not redirect.
-        const url = target !== publicUrl && sourceUrl === target ? publicUrl : sourceUrl;
-        document = { ...source, url, id: researchDocumentId(url, source.markdown),
-          origin: allowed.get(publicUrl)!, sourcePath: '' };
-      } catch {
-        limit('部分补充页面读取失败，已有原文和成功读取的资料均已保留。');
-        continue;
-      }
-      // Deliberately outside the read failure handler: persistence must not fail silently.
-      input.onDocument?.(document);
-      documents.push(document);
-      const finalUrl = normalizedUrl(document.url)!;
-      seen.add(finalUrl);
-      seen.add(readUrl(finalUrl));
+      if (readAttempts >= maxReads) { limit('已达到本次补充资料读取上限，部分链接尚未读取。'); break; }
+      await fetchAndAttach(publicUrl, allowed.get(publicUrl)!);
     }
-    if (!decision.done && readAttempts >= MAX_READS) limit('已达到本次补充资料读取上限，结果仅覆盖已读取资料。');
-    stopped = decision.done || readAttempts >= MAX_READS;
+    if (!decision.done && readAttempts >= maxReads) limit('已达到本次补充资料读取上限，结果仅覆盖已读取资料。');
+    stopped = decision.done || readAttempts >= maxReads;
     if (!stopped && round === MAX_ROUNDS - 1) limit('已达到本次补充调查轮数上限，结果仅覆盖已读取资料。');
     if (decision.searchQueries.length && (stopped || round === MAX_ROUNDS - 1) &&
         [...searchedUrls.keys()].some(url => !seen.has(url) && !seen.has(readUrl(url)))) {
       limit('部分搜索结果尚未读取正文，未作为关系结论的证据。');
+    }
+  }
+
+  // Deterministic safety net for websites: if a same-origin /pricing or /plans page was linked and unread, read it once.
+  if (isWebsiteEntry && readAttempts < maxReads) {
+    const remainingAllowed = collectAllowed();
+    const pricingLink = [...remainingAllowed.entries()].find(
+      ([url, origin]) => origin === 'linked' && discoveryLinkPriority(url, entryHost).isPricing,
+    );
+    if (pricingLink) {
+      await fetchAndAttach(pricingLink[0], 'linked');
     }
   }
 

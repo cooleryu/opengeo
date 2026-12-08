@@ -88,6 +88,7 @@ export interface OptimizationDeliverable {
   targetAssetId: string | null;
   destination: string;
   audienceAndGoal: string;
+  writingBrief?: string;
   questionIds: string[];
   beforeContent: string;
   afterContent: string;

@@ -28,7 +28,7 @@ import {
   type WorkerResult,
   type WorkerRunOptions,
 } from './action-board-worker-kit';
-import { previewPageFindingBatch, readLatestPageAudit } from './page-audit';
+import { previewPageFindingBatch, readLatestPageAudit, selectRelevantVerifiedQuotes, type VerifiedCompetitorQuote } from './page-audit';
 
 interface WorkerInput {
   card: ActionBoardCard;
@@ -52,6 +52,7 @@ interface CompetitorPageBrief {
 
 interface DocDraftInput extends WorkerInput {
   competitorPages: CompetitorPageBrief[];
+  verifiedQuotes: VerifiedCompetitorQuote[];
 }
 
 function matchCompetitorRootUrl(competitor: string, pages: WorkerContext['pages']): string | null {
@@ -126,7 +127,10 @@ const docDraftAgent: AgentSpec<DocDraftInput, z.infer<typeof docDraftModelSchema
         languageRules(input.targetLanguage),
         FACT_RULES,
       ].join('\n\n'),
-      user: userPayload(input, { competitorPages: input.competitorPages }),
+      user: userPayload(input, {
+        competitorPages: input.competitorPages,
+        ...(input.verifiedQuotes.length ? { aiAnswerEvidence: input.verifiedQuotes } : {}),
+      }),
     };
   },
   validate(output, input) {
@@ -206,13 +210,18 @@ export function assembleDocMarkdown(
 
 async function hydrateDocDraft(input: WorkerInput, opts: WorkerRunOptions): Promise<WorkerResult> {
   const competitorPages = await collectCompetitorPages(input.ctx);
-  const { output, telemetry } = await runWorker(docDraftAgent, { ...input, competitorPages }, opts);
+  const promptIds = new Set(input.ctx.prompts.map((p) => p.id));
+  const verifiedQuotes = selectRelevantVerifiedQuotes(opts.projectId, {
+    questionIds: [...promptIds],
+    competitors: input.ctx.competitors,
+    limit: 6,
+  });
+  const { output, telemetry } = await runWorker(docDraftAgent, { ...input, competitorPages, verifiedQuotes }, opts);
   const { whyDoThis, ...draft } = output;
   const allowed = allowedUrlSet([
     ...input.ctx.pages,
     ...competitorPages.map((p) => ({ title: p.title, url: p.url, channel: p.competitor })),
   ]);
-  const promptIds = new Set(input.ctx.prompts.map((p) => p.id));
   const screenshotUrl = input.ctx.project.screenshotUrl || undefined;
   const doc = {
     ...draft,

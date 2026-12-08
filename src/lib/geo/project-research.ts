@@ -53,7 +53,13 @@ export async function researchProject(input: {
   for (const [index, document] of input.documents.entries()) preserve({ ...document,
     id: researchDocumentId(document.url, document.markdown), origin: index === 0 ? 'entry' : 'linked', sourcePath: '' });
   if (input.discover === false) return save([], input.limitations, true);
+  let isWebsiteEntry = false;
+  try {
+    const host = new URL(input.entry).hostname.toLowerCase().replace(/^www\./, '');
+    isWebsiteEntry = Boolean(host) && host !== 'github.com' && host !== 'raw.githubusercontent.com';
+  } catch { /* Keep default read budget for malformed URLs. */ }
   const result = await discoverProjectResearch({ documents, notes: input.notes, model: input.model,
+    maxReads: isWebsiteEntry ? 6 : 4,
     readDocument: input.readDocument, onDocument: preserve,
     onProgress: message => { if (storageError) throw storageError; input.onProgress?.(message); },
     search: input.search ? async query => {

@@ -176,7 +176,7 @@ test('same full evidence migrates a ready legacy cache without a model call or m
 test('schema, candidate IDs, quotes and question IDs are validated without generating assessment scores', () => {
   const prepared = preparedFixture();
   const valid = modelResult(prepared.input);
-  assert.match(parseCompetitorAssessment(valid, prepared).state.summary, /尚无.*推荐参照/);
+  assert.match(parseCompetitorAssessment(valid, prepared).state.summary, /No candidates in this scope|尚无.*推荐参照/);
   assert.throws(() => parseCompetitorAssessment({ ...valid, extra: true }, prepared));
   const unknown = structuredClone(valid);
   unknown.assessments[0].candidateId = 'unknown';
@@ -557,4 +557,15 @@ test('a bounded model timeout becomes a retryable failure and preserves its prev
     if (previous === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = previous;
     fs.rmSync(temporary, { recursive: true, force: true });
   }
+});
+
+test('rankCompetitorCandidates emits English rationale strings when scope.language is en', () => {
+  const c1 = rankedFixture('rival-alpha', 50, { 'en:chatgpt': { mention: observedMetric(3, 1) } });
+  const c2 = rankedFixture('rival-beta', 50, { 'en:chatgpt': { mention: observedMetric(1, 3) } });
+  const ranked = rankTestCandidates([c1, c2], { language: 'en', engine: 'chatgpt' });
+  assert.equal(ranked.ranking.leaderId, 'rival-alpha');
+  assert.match(ranked.ranking.reason, /Based on verified answers/);
+  assert.match(ranked.candidates[0].reason, /ChatGPT named rival-alpha/);
+  assert.match(ranked.candidates[0].reason, /3\/4 confirmed/);
+  assert.equal(/[\u4e00-\u9fff]/.test(ranked.ranking.reason), false);
 });

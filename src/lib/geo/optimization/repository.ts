@@ -71,6 +71,7 @@ function rowToDeliverable(row: RelationalDeliverableRow): OptimizationDeliverabl
     targetAssetId: row.target_asset_id,
     destination: row.destination,
     audienceAndGoal: row.audience_and_goal,
+    ...(row.writing_brief ? { writingBrief: row.writing_brief } : {}),
     questionIds: parseJsonSafe<string[]>(row.question_ids_json, []),
     beforeContent: row.before_content,
     afterContent: row.after_content,
@@ -344,6 +345,7 @@ export function insertDeliverableSkeleton(
     targetAssetId: string | null;
     destination: string;
     audienceAndGoal: string;
+    writingBrief?: string;
     questionIds: string[];
     beforeContent: string;
   },
@@ -354,10 +356,10 @@ export function insertDeliverableSkeleton(
     db.prepare(
       `INSERT INTO opengeo_deliverables (
         id, project_id, run_id, priority, kind, format, status, title,
-        target_asset_id, destination, audience_and_goal, question_ids_json,
+        target_asset_id, destination, audience_and_goal, writing_brief, question_ids_json,
         before_content, after_content, media_manifest_json, review_json, applied_record_json,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'drafting', ?, ?, ?, ?, ?, ?, '', '[]', NULL, NULL, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, 'drafting', ?, ?, ?, ?, ?, ?, ?, '', '[]', NULL, NULL, ?, ?)`,
     ).run(
       delivId,
       id,
@@ -369,6 +371,7 @@ export function insertDeliverableSkeleton(
       input.targetAssetId,
       input.destination,
       input.audienceAndGoal,
+      input.writingBrief ?? '',
       JSON.stringify(input.questionIds),
       input.beforeContent,
       now,

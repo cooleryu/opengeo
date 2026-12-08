@@ -1700,3 +1700,28 @@ test('quarantines single persistent veto after 2 internal revisions without bloc
   assert.equal(quarantined?.review?.verdict, 'veto');
   assert.equal(quarantined?.review?.revisionRound, 2);
 });
+
+test('insertDeliverableSkeleton persists writingBrief through SQLite and safe schema migration is idempotent', async () => {
+  const { createOptimizationRunRecord, getOptimizationRun, insertDeliverableSkeleton } = await import('./repository');
+  const { withProjectDb } = await import('../db');
+  const projectId = 'sample-project';
+  const run = createOptimizationRunRecord(projectId, 'focus', 'en');
+  const brief = 'Lead with a 2-sentence quotable definition and include a 4-column feature comparison table.';
+  const created = insertDeliverableSkeleton(projectId, run.id, {
+    priority: 1,
+    kind: 'new_content',
+    format: 'rich_markdown',
+    title: 'Buyer Guide',
+    targetAssetId: null,
+    destination: 'docs/blog/buyer-guide.md',
+    audienceAndGoal: 'Short audience summary',
+    writingBrief: brief,
+    questionIds: ['C01'],
+    beforeContent: '',
+  });
+  assert.equal(created.writingBrief, brief);
+  // Running configureSqliteConnection again on the same project DB must stay idempotent.
+  withProjectDb(projectId, () => true);
+  const reloaded = getOptimizationRun(projectId, run.id);
+  assert.equal(reloaded?.deliverables[0]?.writingBrief, brief);
+});

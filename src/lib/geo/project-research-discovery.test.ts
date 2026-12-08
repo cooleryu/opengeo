@@ -192,3 +192,44 @@ test('four additional read attempts stop exploration and persistence errors prop
     onDocument: () => { throw storageError; },
   }), error => error === storageError);
 });
+
+test('long website homepages retain footer pricing and integration links and read unread pricing deterministically', async () => {
+  const longBody = 'Homepage hero and feature copy. '.repeat(260); // > 8000 chars
+  const footer = '\n\n[Blog](/blog/launch)\n[Pricing](/pricing)\n[Integrations](/integrations)\n[Careers](/careers)\n';
+  const initial = document(`${longBody}${footer}`, { url: 'https://acme-saas.example/' });
+  let seenAllowed: string[] = [];
+  const reads: string[] = [];
+  const model: GeoStructuredModel = {
+    async generateObject(input) {
+      const ctx = contextOf(input);
+      if (ctx.allowedReadUrls) {
+        seenAllowed = ctx.allowedReadUrls;
+        // Model skips pricing on purpose; deterministic website fallback must still read /pricing.
+        return { readUrls: ['https://acme-saas.example/integrations'], searchQueries: [], done: true };
+      }
+      return { relations: [] };
+    },
+  };
+  const result = await discoverProjectResearch({
+    documents: [initial],
+    notes: '',
+    maxReads: 6,
+    model,
+    readDocument: async (url) => {
+      reads.push(url);
+      return {
+        title: url.endsWith('/pricing') ? 'Pricing' : 'Integrations',
+        url,
+        markdown: url.endsWith('/pricing') ? 'Starter $19/mo, Business $49/mo.' : 'Native Slack and Jira sync.',
+        readAt,
+        type: 'website',
+      };
+    },
+  });
+
+  assert.equal(seenAllowed[0], 'https://acme-saas.example/pricing');
+  assert.equal(seenAllowed[1], 'https://acme-saas.example/integrations');
+  assert.deepEqual(reads, ['https://acme-saas.example/integrations', 'https://acme-saas.example/pricing']);
+  assert.equal(result.documents[0].url, 'https://acme-saas.example/');
+  assert.equal(result.documents.length, 3);
+});

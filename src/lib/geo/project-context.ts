@@ -217,6 +217,91 @@ export function readProjectContext(projectId: string): {
   };
 }
 
+/**
+ * Dynamic, read-only context view for AI agents: starts with the maintainer's `project-context.md`
+ * (never modifying it on disk) and appends freshly observed AI-cited competitors and audited site
+ * pages from the project's latest DB/audit state so agents never operate on a stale onboarding file.
+ */
+export function readProjectContextForAgents(projectId: string): {
+  path: string;
+  source: 'file' | 'synthesized';
+  markdown: string;
+} {
+  const base = readProjectContext(projectId);
+  const addendum: string[] = [];
+
+  try {
+    const seed = loadProjectSeed(projectId);
+    const project = seed.project as ProjectWithExclusion;
+    const dbPath = projectDatabasePath(projectId);
+    if (fs.existsSync(dbPath) && base.source === 'file') {
+      const brief = buildOptimizationStrategicBrief(projectId, {
+        targetLanguage: project.targetLanguage ?? 'en',
+      });
+      const landscapeLines = formatCitationLandscapeForContext(brief);
+      if (landscapeLines.length > 0) {
+        addendum.push('## Live Observed AI-Cited Competitors & Sources (auto-refreshed)');
+        addendum.push(...landscapeLines);
+      } else {
+        const batch = readRelationalResearchBatch(projectId);
+        if (batch) {
+          const topCited = extractTopExternalCitedSources(
+            batch,
+            project,
+            project.targetLanguage ?? 'en',
+            6,
+          );
+          if (topCited.length > 0) {
+            addendum.push('## Live Observed AI-Cited Competitors & Sources (auto-refreshed)');
+            for (const src of topCited) {
+              addendum.push(`- ${src.label} (${src.url}) — cited across ${src.questionCount} prompt(s)`);
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if relational DB is absent or unreadable.
+  }
+
+  try {
+    const auditFile = withGeoProject(projectId, () => path.join(projectDataDirectory(), 'page-audit.json'));
+    if (fs.existsSync(auditFile)) {
+      const parsed = JSON.parse(fs.readFileSync(auditFile, 'utf8')) as {
+        latest?: {
+          siteFactsPages?: string[];
+          signalSheet?: {
+            verifiedQuotes?: Array<{ competitor: string; quote: string; engine: string; position: number | null }>;
+          };
+        };
+      };
+      const sitePages = parsed.latest?.siteFactsPages ?? [];
+      if (sitePages.length > 0) {
+        addendum.push('', '## Latest Audited Same-Site Pages (auto-refreshed)');
+        for (const url of sitePages.slice(0, 8)) {
+          addendum.push(`- ${url}`);
+        }
+      }
+      const quotes = parsed.latest?.signalSheet?.verifiedQuotes ?? [];
+      if (quotes.length > 0) {
+        addendum.push('', '## Verified AI Competitor Quotes (auto-refreshed)');
+        for (const q of quotes.slice(0, 6)) {
+          const pos = q.position !== null ? ` #${q.position}` : '';
+          addendum.push(`- ${q.competitor} (${q.engine}${pos}): "${q.quote}"`);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if page-audit.json does not exist yet.
+  }
+
+  if (!addendum.length) return base;
+  return {
+    ...base,
+    markdown: `${base.markdown.trimEnd()}\n\n${addendum.join('\n').trim()}\n`,
+  };
+}
+
 export function writeProjectContext(projectId: string, markdown: string): string {
   const filePath = getProjectContextPath(projectId);
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });

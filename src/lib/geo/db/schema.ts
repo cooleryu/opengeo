@@ -160,6 +160,7 @@ export interface RelationalDeliverableRow {
   target_asset_id: string | null;
   destination: string;
   audience_and_goal: string;
+  writing_brief?: string;
   question_ids_json: string;
   before_content: string;
   after_content: string;
@@ -345,6 +346,7 @@ export const RELATIONAL_SCHEMA_SQL = `
     target_asset_id TEXT,
     destination TEXT NOT NULL DEFAULT '',
     audience_and_goal TEXT NOT NULL DEFAULT '',
+    writing_brief TEXT NOT NULL DEFAULT '',
     question_ids_json TEXT NOT NULL DEFAULT '[]',
     before_content TEXT NOT NULL DEFAULT '',
     after_content TEXT NOT NULL DEFAULT '',
@@ -526,6 +528,9 @@ export function configureSqliteConnection(db: Database.Database): Database.Datab
   }
   if (!delivColumns.some((col) => col.name === 'reference_winners_json')) {
     db.exec("ALTER TABLE opengeo_deliverables ADD COLUMN reference_winners_json TEXT NOT NULL DEFAULT '[]';");
+  }
+  if (!delivColumns.some((col) => col.name === 'writing_brief')) {
+    db.exec("ALTER TABLE opengeo_deliverables ADD COLUMN writing_brief TEXT NOT NULL DEFAULT '';");
   }
   const auditColumns = db
     .prepare("PRAGMA table_info('opengeo_answer_audits')")

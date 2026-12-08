@@ -8,9 +8,10 @@ import {
   getProjectContextPath,
   projectContextExists,
   readProjectContext,
+  readProjectContextForAgents,
   writeProjectContext,
 } from './project-context';
-import { resolveGeoProject } from './projects';
+import { projectDataDirectory, resolveGeoProject, withGeoProject } from './projects';
 
 const previousDataDir = process.env.DATA_DIR;
 let tempDir: string;
@@ -44,4 +45,43 @@ test('readProjectContext synthesizes without creating files, and writeProjectCon
   const reread = readProjectContext(projectId);
   assert.equal(reread.source, 'file');
   assert.equal(reread.markdown, custom);
+});
+
+test('readProjectContextForAgents appends live site facts and verified quotes without modifying project-context.md', () => {
+  const projectId = resolveGeoProject('sample-project');
+  const custom = '# SampleProject\n\n- Maintainer note: keep tone concise.\n';
+  writeProjectContext(projectId, custom);
+
+  const auditFile = withGeoProject(projectId, () => path.join(projectDataDirectory(), 'page-audit.json'));
+  fs.mkdirSync(path.dirname(auditFile), { recursive: true });
+  fs.writeFileSync(
+    auditFile,
+    JSON.stringify({
+      version: 1,
+      latest: {
+        siteFactsPages: ['https://example.com/pricing', 'https://example.com/integrations'],
+        signalSheet: {
+          verifiedQuotes: [
+            {
+              competitor: 'RivalOne',
+              quote: 'RivalOne offers transparent per-seat pricing.',
+              engine: 'chatgpt',
+              position: 1,
+            },
+          ],
+        },
+      },
+    }),
+    'utf8',
+  );
+
+  const forAgents = readProjectContextForAgents(projectId);
+  assert.match(forAgents.markdown, /Maintainer note: keep tone concise/);
+  assert.match(forAgents.markdown, /https:\/\/example\.com\/pricing/);
+  assert.match(forAgents.markdown, /RivalOne \(chatgpt #1\): "RivalOne offers transparent per-seat pricing\."/);
+
+  // Editor read and file on disk remain strictly untouched.
+  const editorView = readProjectContext(projectId);
+  assert.equal(editorView.markdown, custom);
+  assert.equal(fs.readFileSync(getProjectContextPath(projectId), 'utf8'), custom);
 });

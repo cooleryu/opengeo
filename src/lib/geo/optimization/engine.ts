@@ -8,7 +8,7 @@ import {
   resolveOwnedAssetContent,
   resolveWorkspaceRepoSlug,
 } from '../agents/project-tools';
-import type { GeoStructuredModel } from '../connection-settings';
+import { getGeoModelConnection, type GeoStructuredModel } from '../connection-settings';
 import {
   ensureProjectRelationalData,
   ingestRelationalObservation,
@@ -154,6 +154,9 @@ function resolveDefaultPreferredProvider(
 ): 'gemini' | 'deepseek' | undefined {
   if (explicit) return explicit;
   if (transport) return undefined;
+  // Respect the user's saved model connection; only fall back to env Gemini when nothing is saved.
+  const saved = getGeoModelConnection();
+  if (saved.configured && saved.source === 'saved') return undefined;
   if (process.env.GEMINI_API_KEY?.trim()) return 'gemini';
   return undefined;
 }
@@ -767,6 +770,7 @@ export async function startOptimizationRun(
         targetAssetId: planned.targetAssetId,
         destination: planned.destination,
         audienceAndGoal: planned.audienceAndGoal,
+        writingBrief: planned.writingBrief,
         questionIds: planned.questionIds,
         beforeContent,
       });
@@ -931,7 +935,7 @@ export async function resumeOptimizationRun(
         destination: record.destination,
         audienceAndGoal: record.audienceAndGoal,
         questionIds: record.questionIds,
-        writingBrief: record.audienceAndGoal,
+        writingBrief: record.writingBrief || record.audienceAndGoal,
       };
 
       let referenceWinners = record.referenceWinners ?? [];

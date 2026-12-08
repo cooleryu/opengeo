@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { findPublicProjectScreenshotUrl } from '../outreach/external-page-meta';
-import { readProjectContext } from '../project-context';
+import { readProjectContextForAgents } from '../project-context';
 import { loadProjectSeed } from '../project-data';
 import { getProjectOnboarding } from '../project-onboarding-store';
 import type { ActionCardSkeleton, CardSeedPage } from './action-board-catalog';
@@ -84,7 +84,7 @@ export function buildProjectIdentityFacts(projectId: string, factsMaxChars = 260
   const name = resolveCanonicalBrandName(seed.project.name, readme);
   const facts = readme
     ? `${readme.slice(0, factsMaxChars)}\n${readme.slice(-360)}`
-    : readProjectContext(projectId).markdown.slice(0, factsMaxChars);
+    : readProjectContextForAgents(projectId).markdown.slice(0, factsMaxChars);
   const onboardingSummary = (getProjectOnboarding(projectId)?.analysis?.summary || '').slice(0, 280);
   return {
     name,
