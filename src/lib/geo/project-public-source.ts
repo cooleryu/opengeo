@@ -180,7 +180,13 @@ export async function readPublicSource(value: string,
         controller.signal.throwIfAborted();
         if ([301, 302, 303, 307, 308].includes(response.status)) {
           if (!response.headers.location) throw new PublicSourceError('page_unreadable', { reason: 'bad_redirect' });
-          url = validatePublicFetchUrl(new URL(response.headers.location, url).href);
+          let nextHref: string;
+          try {
+            nextHref = new URL(response.headers.location, url).href;
+          } catch {
+            throw new PublicSourceError('page_unreadable', { reason: 'bad_redirect' });
+          }
+          url = validatePublicFetchUrl(nextHref);
           continue;
         }
         if ([401, 403, 429].includes(response.status)) throw new PublicSourceError('page_unreadable', { reason: 'login_or_blocked' });

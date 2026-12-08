@@ -1184,6 +1184,24 @@ test('mixed-EOL preservation, trimmed-match indentation, line offsets, and secti
     isPatchAlreadyAppliedInSection('## Pricing\nStarter is $19/mo; Pro is $19/mo per seat.\n', multiExpand),
     true,
   );
+
+  // Straddling occurrences of beforeExcerpt across afterExcerpt's boundary MUST return false (not yet applied)
+  assert.equal(
+    isPatchAlreadyAppliedInSection('## Pricing\nStart free trial today\n', {
+      insertionMode: 'replace',
+      beforeExcerpt: 'free trial today',
+      afterExcerpt: 'Start free trial',
+    }),
+    false,
+  );
+  assert.equal(
+    isPatchAlreadyAppliedInSection('ab_ab', {
+      insertionMode: 'replace',
+      beforeExcerpt: 'ab',
+      afterExcerpt: 'ab_a',
+    }),
+    false,
+  );
 });
 
 test('handleGuardedPlaywrightRoute blocks SSRF redirects and non-standard ports even after host caching while allowing public redirects', async () => {
@@ -1316,6 +1334,50 @@ test('handleGuardedPlaywrightRoute blocks SSRF redirects and non-standard ports 
   assert.equal(sentHeaders['content-type'], undefined);
   assert.equal(sentHeaders['content-length'], undefined);
   assert.equal(sentHeaders.accept, 'text/html');
+
+  // 6. Multi-hop cross-origin redirect (A -> B/1 -> B/2) + 307 POST: sticky crossOrigin stripping AND body-header stripping
+  const hopCalls: Array<{ url: string; method: string; headers?: Record<string, string> }> = [];
+  let fulfilled6 = false;
+  await handleGuardedPlaywrightRoute(
+    {
+      request: () => ({
+        url: () => 'https://public.example/hop0',
+        method: () => 'POST',
+        headers: () => ({
+          authorization: 'Bearer top-secret',
+          cookie: 'session=abc',
+          origin: 'https://public.example',
+          'content-type': 'application/json',
+          'content-length': '128',
+          accept: '*/*',
+        }),
+      }),
+      continue: async () => { throw new Error('must not continue'); },
+      abort: async (code) => { throw new Error(`unexpected abort: ${code}`); },
+      fetch: async () => ({ status: () => 307, headers: () => ({ location: 'https://cdn.public.example/step1' }) }),
+      fulfill: async () => { fulfilled6 = true; },
+    },
+    hostCache,
+    {
+      lookup,
+      requestFetch: async (url, opts) => {
+        hopCalls.push({ url, method: opts.method, headers: opts.headers });
+        if (url === 'https://cdn.public.example/step1') {
+          return { status: () => 307, headers: () => ({ location: 'https://cdn.public.example/step2' }) };
+        }
+        return { status: () => 200, headers: () => ({ 'content-type': 'text/html' }) };
+      },
+    },
+  );
+  assert.equal(fulfilled6, true);
+  assert.equal(hopCalls.length, 2);
+  for (const call of hopCalls) {
+    assert.equal(call.headers?.authorization, undefined, 'auth must stay stripped across all hops');
+    assert.equal(call.headers?.cookie, undefined, 'cookie must stay stripped across all hops');
+    assert.equal(call.headers?.origin, undefined, 'origin must stay stripped across all hops');
+    assert.equal(call.headers?.['content-length'], undefined, 'content-length must be stripped when no body sent');
+    assert.equal(call.headers?.['content-type'], undefined, 'content-type must be stripped when no body sent');
+  }
 });
 
 test('resolveFindingSection rejects ambiguous duplicate headings and multi-section quotes without guessing', () => {

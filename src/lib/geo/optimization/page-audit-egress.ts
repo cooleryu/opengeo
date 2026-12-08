@@ -153,6 +153,7 @@ export async function resolvePublicPlaywrightStartUrl(
     try {
       probe = await headStatusAndLocation(parsed, addrs[0], 3_500, signal);
     } catch {
+      if (signal?.aborted) return null;
       // Server rejected or timed out on HEAD: keep the validated public URL for Playwright navigation.
       return currentUrl;
     }
@@ -245,8 +246,8 @@ export async function handleGuardedPlaywrightRoute(
   const lookup = options?.lookup ?? lookupPublicProjectHost;
   const maxRedirects = options?.maxRedirects ?? MAX_EGRESS_REDIRECTS;
   let method = req.method();
-  let prevOrigin = '';
-  let droppedBody = false;
+  let initialOrigin = '';
+  let crossedOrigin = false;
 
   try {
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
@@ -255,13 +256,20 @@ export async function handleGuardedPlaywrightRoute(
         return;
       }
       const currentOrigin = new URL(currentUrl).origin;
+      if (hop === 0) {
+        initialOrigin = currentOrigin;
+      } else if (currentOrigin !== initialOrigin) {
+        crossedOrigin = true;
+      }
       let response: GuardedFetchResponse;
       if (hop === 0) {
         response = await route.fetch({ url: currentUrl, maxRedirects: 0 });
       } else {
+        // Redirect hops via requestFetch never forward a request body, so always strip body headers
+        // (including on 307/308 POST/PUT redirects) and stickily strip auth/cookies once cross-origin.
         const headers = sanitizeRedirectHeaders(req.headers?.() ?? {}, {
-          crossOrigin: Boolean(prevOrigin && currentOrigin !== prevOrigin),
-          dropBodyHeaders: droppedBody || method === 'GET' || method === 'HEAD',
+          crossOrigin: crossedOrigin,
+          dropBodyHeaders: true,
         });
         response = options?.requestFetch
           ? await options.requestFetch(currentUrl, { method, headers, maxRedirects: 0 })
@@ -277,7 +285,6 @@ export async function handleGuardedPlaywrightRoute(
           return;
         }
         try {
-          prevOrigin = currentOrigin;
           currentUrl = new URL(location, currentUrl).toString();
         } catch {
           await route.abort('blockedbyclient');
@@ -285,7 +292,6 @@ export async function handleGuardedPlaywrightRoute(
         }
         if ([301, 302, 303].includes(status) && method !== 'GET' && method !== 'HEAD') {
           method = 'GET';
-          droppedBody = true;
         }
         continue;
       }

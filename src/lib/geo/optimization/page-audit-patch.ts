@@ -174,10 +174,41 @@ export function findExcerptLineOffset(sectionContent: string, beforeExcerpt: str
   return offset;
 }
 
+/** Enumerates all exact (or line-trimmed fallback) spans of `needle` inside LF-normalized `hay`. */
+function findAllExcerptSpans(hay: string, needle: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  if (!needle) return spans;
+  let from = 0;
+  while (from <= hay.length - needle.length) {
+    const idx = hay.indexOf(needle, from);
+    if (idx < 0) break;
+    spans.push({ start: idx, end: idx + needle.length });
+    from = idx + 1;
+  }
+  if (spans.length > 0) return spans;
+
+  const allLines = hay.split('\n');
+  const needleLines = needle.split('\n').map((l) => l.trim());
+  for (let i = 0; i <= allLines.length - needleLines.length; i += 1) {
+    let ok = true;
+    for (let j = 0; j < needleLines.length; j += 1) {
+      if (allLines[i + j].trim() !== needleLines[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      const start = i === 0 ? 0 : allLines.slice(0, i).join('\n').length + 1;
+      const len = allLines.slice(i, i + needleLines.length).join('\n').length;
+      spans.push({ start, end: start + len });
+    }
+  }
+  return spans;
+}
+
 /**
  * Checks whether `patch` is already live inside a single target section without falsely skipping
- * substring-tightening replacements (e.g. "Start free trial today" -> "Start free trial") or
- * matching unrelated prose elsewhere in the file.
+ * substring-tightening/straddling replacements or duplicating substring-expanding replacements.
  */
 export function isPatchAlreadyAppliedInSection(
   sectionContent: string,
@@ -192,30 +223,12 @@ export function isPatchAlreadyAppliedInSection(
     const afterMatch = findUniqueExcerptMatch(hay, rawAfter);
     const hasAfter = afterMatch.status !== 'not_found' || hay.includes(rawAfter);
     if (!hasAfter) return false;
-    const beforeMatch = findUniqueExcerptMatch(hay, before);
-    if (beforeMatch.status === 'not_found') return true;
-    // Both before and after appear in the section:
-    // - Tightening edit (before strictly wider than after): not yet applied -> false.
-    // - Expanding edit (before appears only inside the unique after span, once or multiple times):
-    //   already applied -> true.
-    if (afterMatch.status === 'unique') {
-      const beforeHead = hay.slice(0, afterMatch.idx);
-      const beforeTail = hay.slice(afterMatch.idx + afterMatch.matchLen);
-      const outsideBefore =
-        findUniqueExcerptMatch(beforeHead, before).status !== 'not_found' ||
-        findUniqueExcerptMatch(beforeTail, before).status !== 'not_found';
-      if (outsideBefore) return false;
-      if (
-        beforeMatch.status === 'unique' &&
-        beforeMatch.idx <= afterMatch.idx &&
-        beforeMatch.idx + beforeMatch.matchLen >= afterMatch.idx + afterMatch.matchLen &&
-        beforeMatch.matchLen > afterMatch.matchLen
-      ) {
-        return false;
-      }
-      return true;
-    }
-    return false;
+    const beforeSpans = findAllExcerptSpans(hay, before);
+    if (beforeSpans.length === 0) return true;
+    if (afterMatch.status !== 'unique') return false;
+    const afterStart = afterMatch.idx;
+    const afterEnd = afterMatch.idx + afterMatch.matchLen;
+    return beforeSpans.every((span) => span.start >= afterStart && span.end <= afterEnd);
   }
 
   const effective = stripRepeatedInsertAnchor(before, rawAfter);
