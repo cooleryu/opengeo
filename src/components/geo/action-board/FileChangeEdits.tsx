@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Check, ExternalLink, GitBranch, Loader2, RefreshCw, ScanSearch, Sparkles } from 'lucide-react';
 import type { ActionBoardCard } from '@/lib/geo/optimization/action-board-catalog';
 import type { PageAuditRecord } from '@/lib/geo/optimization/page-audit';
+import { buildResolvedAfterBlock } from '@/lib/geo/optimization/page-audit-patch';
 import { editPlace, editTitle, liveEdits } from './ActionBoardCards';
 import { EditDiffView, Segmented, ShotViewer, type DiffMode } from './EditDiff';
 import { auditShotUrl, CopyButton, postJson, type BoardActions, type BoardText } from './action-board-shared';
@@ -62,9 +63,16 @@ export function FileChangeEdits({
   const call = async (kind: Busy, body: Record<string, unknown>) => {
     setBusy(kind);
     try {
-      const { ok, data } = await postJson<{ pageAudit?: PageAuditRecord; branch?: string; commitHash?: string; writtenPath?: string }>(
+      const { ok, data } = await postJson<{
+        pageAudit?: PageAuditRecord;
+        branch?: string;
+        commitHash?: string;
+        writtenPath?: string | null;
+        appliedIds?: string[];
+        errors?: string[];
+      }>(
         '/api/geo/optimization',
-        { projectId: actions.projectId, uiLanguage: text.uiLanguage, ...body },
+        { projectId: actions.projectId, uiLanguage: text.uiLanguage, auditId: audit.id, ...body },
       );
       if (!ok || !data.pageAudit) throw new Error(data.error || tk('board.errAction'));
       actions.onPageAuditChange(data.pageAudit);
@@ -94,7 +102,15 @@ export function FileChangeEdits({
 
   const writeLocal = async () => {
     const data = await call('write', { action: 'apply_finding_batch', findingIds: includedIds });
-    if (data) actions.onNotice(tk('fc.written', { file: data.writtenPath ?? fileName }));
+    if (!data) return;
+    const appliedCount = data.appliedIds?.length ?? 0;
+    const errs = data.errors ?? [];
+    if (appliedCount === 0 || !data.writtenPath) {
+      actions.onError(errs[0] || tk('board.errAction'));
+      return;
+    }
+    actions.onNotice(tk('fc.written', { file: data.writtenPath }));
+    if (errs.length > 0) actions.onError(errs[0]);
   };
 
   const markLive = async () => {
@@ -174,7 +190,7 @@ export function FileChangeEdits({
                 />
                 <EditDiffView
                   before={selected.patchPreview.beforeExcerpt}
-                  after={selected.patchPreview.afterExcerpt}
+                  after={buildResolvedAfterBlock(selected.patchPreview)}
                   unifiedDiff={selected.patchPreview.unifiedDiff}
                   mode={mode}
                   lang={audit.targetLanguage}

@@ -515,6 +515,7 @@ export default function OptimizationStudio({
       markdown: deliverable.afterContent,
       destination: deliverable.destination,
       repositoryUrl,
+      siteUrl,
       branch,
     });
     const opened = window.open('https://dev.to/new', '_blank', 'noopener,noreferrer');

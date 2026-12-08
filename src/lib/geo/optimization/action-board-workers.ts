@@ -467,7 +467,11 @@ async function hydratePageDiff(card: ActionBoardCard, ctx: WorkerContext, opts: 
       opts,
     ).catch(() => null),
     needPatch.length
-      ? previewPageFindingBatch(opts.projectId, needPatch, { signal: opts.signal, concurrency: 3 }).catch(() => null)
+      ? previewPageFindingBatch(opts.projectId, needPatch, {
+          expectedAuditId: audit.id,
+          signal: opts.signal,
+          concurrency: 3,
+        }).catch(() => null)
       : Promise.resolve(null),
   ]);
   const byId = new Map((labels?.output.edits ?? []).map((e) => [e.findingId, e]));

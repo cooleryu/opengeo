@@ -683,12 +683,7 @@ export default function DeliverableArticleView({
     }
   };
 
-  const exportOptions = {
-    markdown: rawMarkdown,
-    destination: effectiveDestination,
-    repositoryUrl,
-    branch: effectiveBranch,
-  };
+  const exportOptions = { markdown: rawMarkdown, destination: effectiveDestination, repositoryUrl, siteUrl, branch: effectiveBranch };
 
   const copyTitleText = async () => {
     try {

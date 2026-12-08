@@ -26,6 +26,7 @@ import type {
   StoryboardScreen,
 } from '@/lib/geo/optimization/action-board-catalog';
 import type { PageAuditFinding, PageAuditRecord } from '@/lib/geo/optimization/page-audit';
+import { buildResolvedAfterBlock } from '@/lib/geo/optimization/page-audit-patch';
 import ResearchEngineIcon from '../ResearchEngineIcon';
 import { EditDiffView, Segmented, type DiffMode } from './EditDiff';
 import { cardTitle, cardWhy, displayHeading, EvidenceChips, hostOf, type BoardText } from './action-board-shared';
@@ -89,6 +90,9 @@ function Shimmer({ lines = 3 }: { lines?: number }) {
 /** Live findings for a page-edit card, in the card's order, read from page-audit.json. */
 export function liveEdits(card: ActionBoardCard, audit: PageAuditRecord | null): PageAuditFinding[] {
   if (!audit) return [];
+  if (card.payload?.kind === 'page_diff' && card.payload.auditId && card.payload.auditId !== audit.id) {
+    return [];
+  }
   const ids = card.payload?.kind === 'page_diff' ? card.payload.edits.map((e) => e.findingId) : card.seeds.findingIds ?? [];
   const byId = new Map(audit.findings.map((f) => [f.id, f]));
   return ids.map((id) => byId.get(id)).filter((f): f is PageAuditFinding => Boolean(f && f.status !== 'dismissed'));
@@ -211,7 +215,7 @@ export function HeroEditCard({
                     <div className="ab-panel-body" tabIndex={i === active ? 0 : -1}>
                       <EditDiffView
                         before={finding.patchPreview.beforeExcerpt}
-                        after={finding.patchPreview.afterExcerpt}
+                        after={buildResolvedAfterBlock(finding.patchPreview)}
                         mode={mode}
                         lang={audit?.targetLanguage}
                       />
