@@ -7,6 +7,7 @@ import { singleRequestModel } from './connection-test';
 import { withFailureReason } from './model-failure';
 import { evidenceLocation, withGeoProject } from './projects';
 import { getResearchBatch } from './research-store';
+import { findSnippet } from './text-snippet';
 
 /**
  * The browser only opens the page, asks, waits and copies what it sees.
@@ -98,8 +99,6 @@ const ENGINE_HOST: Record<PageCapture['engine'], RegExp> = {
 };
 const SEARCH_MODE: Record<PageCapture['engine'], string> = { chatgpt: 'ChatGPT web answer', google: 'Google default search page' };
 
-const MARK = /[ \t]?\[L(\d+)\]/g;
-const A11Y_MARKER = /[ \t]*\[Highlight (?:start|end)\][ \t]*/gi;
 const TOKEN_OR_NOISE = /[ \t]?\[L(\d+)\]|[ \t]*\[Highlight (?:start|end)\][ \t]*/gi;
 
 /** Remove link marks (remembering their positions) and Google AI Overview a11y highlight markers. */
@@ -122,23 +121,8 @@ export function cleanPageText(pageText: string): { text: string; marks: Array<{ 
   return { text, marks };
 }
 
-const fold = (value: string) =>
-  value
-    .replace(/[\u200B-\u200D\uFEFF]/g, '')
-    .replace(/\u00A0/g, ' ')
-    .replace(/[‘’‚′]/g, "'")
-    .replace(/[“”„″]/g, '"')
-    .replace(/[‐‑‒–—―]/g, '-');
-
-/** Find a quoted snippet in the page while tolerating whitespace, link marks, a11y highlight markers and typographic quotes. */
-export function findSnippet(text: string, snippet: string, from = 0): { start: number; end: number } | null {
-  const tokens = fold(snippet.replace(MARK, ' ').replace(A11Y_MARKER, ' ')).split(/\s+/).filter(Boolean);
-  if (!tokens.length || tokens.join(' ').length < 6) return null;
-  const pattern = new RegExp(tokens.map(token => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'gu');
-  pattern.lastIndex = from;
-  const match = pattern.exec(fold(text));
-  return match ? { start: match.index, end: match.index + match[0].length } : null;
-}
+/** Re-exported so existing imports keep working; offsets now always map back to the original text. */
+export { findSnippet };
 
 async function resolveEngineLink(url: string, engine: PageCapture['engine'], fetcher: typeof fetch): Promise<string> {
   let current = url;

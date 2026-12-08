@@ -1,7 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { JSDOM } from 'jsdom';
 import { z } from 'zod';
 import {
   defaultAgentHub,
@@ -23,10 +22,52 @@ import { resolveProjectTargetLanguage, resolveProjectUiLanguage } from '../i18n'
 import { readProjectContext } from '../project-context';
 import { loadProjectSeed } from '../project-data';
 import { evidenceLocation, projectDataDirectory, withGeoProject } from '../projects';
+import { containsSnippet, findSnippet } from '../text-snippet';
 import type { GeoAsset } from '../types';
 import { parseGitHubRepoSlug, pushEditsToProjectRepo, resolveRepoRelativeDocPath, type PublishGitHubOptions } from './git-publisher';
 import { buildCompactCitationSummary } from './citation-landscape';
+import {
+  buildScreenshotNeedles,
+  captureLiveWebSectionScreenshots,
+  cleanScreenshotQuote,
+  normalizeScreenshotText,
+} from './page-audit-screenshots';
+import {
+  auditShotsDirectory,
+  buildSiteFacts,
+  chooseAuditContent,
+  extractKeySiteLinks,
+  extractStructuredMarkdownFromHtml,
+  fetchLiveWebPageMarkdown,
+  formatPublicUrlLabel,
+  isLiveWebUrl,
+  isPublicRenderableUrl,
+  isStructuredLiveMarkdown,
+  normalizeUrlStem,
+  readAuditContentSnapshot,
+  summarizePageFacts,
+  writeAuditContentSnapshot,
+  type SiteFactsPage,
+  type SiteFactsReader,
+} from './page-audit-web';
 import { OptimizationStateError } from './repository';
+
+export {
+  auditShotsDirectory,
+  buildScreenshotNeedles,
+  buildSiteFacts,
+  captureLiveWebSectionScreenshots,
+  chooseAuditContent,
+  cleanScreenshotQuote,
+  extractKeySiteLinks,
+  extractStructuredMarkdownFromHtml,
+  isStructuredLiveMarkdown,
+  normalizeScreenshotText,
+  readAuditContentSnapshot,
+  summarizePageFacts,
+  type SiteFactsPage,
+  type SiteFactsReader,
+};
 
 export type PageAuditEngine = 'chatgpt' | 'google';
 export type PageAuditFindingCategory =
@@ -70,6 +111,9 @@ export const answerSignalShardSchema = z.object({
       z.object({
         competitor: z.string().min(1),
         praisedFor: z.string().min(1),
+        /** One sentence copied word for word from the answer; checked in code before use. */
+        quote: z.string().max(600).nullish(),
+        questionId: z.string().max(120).nullish(),
       }),
     )
     .max(8),
@@ -99,6 +143,22 @@ export const answerSignalSheetSchema = z.object({
 });
 
 export type AnswerSignalSheet = z.infer<typeof answerSignalSheetSchema>;
+
+/** A competitor quote that code found word for word in a captured AI answer. */
+export interface VerifiedCompetitorQuote {
+  competitor: string;
+  praisedFor: string;
+  /** Exact slice of the stored answer text (never the model's copy). */
+  quote: string;
+  engine: PageAuditEngine;
+  questionId: string;
+  query: string;
+  /** 1-based order in which the competitor is first named in that answer; null when unknown. */
+  position: number | null;
+}
+
+/** Stored signal sheet: the reducer output plus code-verified quotes (kept out of the reducer schema). */
+export type PageAuditSignalSheet = AnswerSignalSheet & { verifiedQuotes?: VerifiedCompetitorQuote[] };
 
 const rawFindingSchema = z.object({
   category: z.enum([
@@ -149,6 +209,8 @@ export interface PageAuditFinding {
   sectionExcerpt: string;
   anchorQuote: string;
   screenshotFile?: string;
+  /** What the screenshot was located by: the quoted text itself, or only the section heading. */
+  screenshotMatch?: 'quote' | 'heading';
   title: string;
   whyAiMissed: string;
   citedEngines: PageAuditEngine[];
@@ -184,8 +246,16 @@ export interface PageAuditRecord {
     chatgptAnswers: number;
     googleAnswers: number;
     shardCount: number;
+    /** Answer shards that could not be read and were left out. */
+    failedShards?: number;
   };
-  signalSheet: AnswerSignalSheet;
+  signalSheet: PageAuditSignalSheet;
+  /** Where the audited page text came from; absent on records written before this field existed. */
+  contentSource?: 'live' | 'snapshot' | 'repo';
+  /** Exact audited copy, relative to the project data directory (live pages only). */
+  contentSnapshotFile?: string;
+  /** Other same-site pages checked before calling something missing. */
+  siteFactsPages?: string[];
   findings: PageAuditFinding[];
   progress: HumanProgressStep[];
   shippedRecords?: PageAuditShippedRecord[];
@@ -296,38 +366,163 @@ export function parsePageSections(rawContent: string): PageSection[] {
   return sections;
 }
 
-/** Splits full captured AI answers strictly by engine into balanced parallel Map shards. */
+/** Most characters of answer text one mapper shard reads (about 6k tokens). */
+export const SHARD_CHAR_BUDGET = 24_000;
+/** Safety cap for a single runaway answer; normal answers are passed whole. */
+export const ANSWER_CHAR_CAP = 16_000;
+const SHARD_SOURCE_CAP = 12;
+
+/**
+ * Splits full captured AI answers strictly by engine into parallel Map shards. Answers are passed
+ * whole (up to a safety cap); shards are balanced by item count and by characters so long answers
+ * spread out instead of being cut.
+ */
 export function buildEngineAnswerShards(
   items: AnswerShardItem[],
-  options: { maxPerShard?: number; uiLanguage: 'en' | 'zh'; projectName: string },
+  options: { maxPerShard?: number; charBudget?: number; uiLanguage: 'en' | 'zh'; projectName: string },
 ): AnswerShardInput[] {
   const maxPerShard = Math.max(1, options.maxPerShard ?? 4);
+  const charBudget = Math.max(1_000, options.charBudget ?? SHARD_CHAR_BUDGET);
   const shards: AnswerShardInput[] = [];
 
   for (const engine of ['chatgpt', 'google'] as const) {
-    const bucket = items.filter((item) => item.engine === engine && item.answerText.trim().length > 0);
-    if (!bucket.length) continue;
-    const shardCount = Math.ceil(bucket.length / maxPerShard);
-    const perShard = Math.ceil(bucket.length / shardCount);
-    for (let i = 0; i < shardCount; i += 1) {
-      const slice = bucket.slice(i * perShard, (i + 1) * perShard).map((entry) => ({
+    const bucket = items
+      .filter((item) => item.engine === engine && item.answerText.trim().length > 0)
+      .map((entry) => ({
         ...entry,
-        answerText: entry.answerText.slice(0, 3_200),
-        sources: entry.sources.slice(0, 6),
+        answerText: entry.answerText.slice(0, ANSWER_CHAR_CAP),
+        sources: entry.sources.slice(0, SHARD_SOURCE_CAP),
       }));
-      if (!slice.length) continue;
+    if (!bucket.length) continue;
+    const totalChars = bucket.reduce((sum, entry) => sum + entry.answerText.length, 0);
+    const shardCount = Math.min(
+      bucket.length,
+      Math.max(Math.ceil(bucket.length / maxPerShard), Math.ceil(totalChars / charBudget)),
+    );
+    const balancedPerShard = Math.ceil(bucket.length / shardCount);
+    const balanced: AnswerShardItem[][] = [];
+    let balancedFits = balancedPerShard <= maxPerShard;
+    if (balancedFits) {
+      for (let i = 0; i < bucket.length; i += balancedPerShard) {
+        const chunk = bucket.slice(i, i + balancedPerShard);
+        const chars = chunk.reduce((sum, entry) => sum + entry.answerText.length, 0);
+        if (chunk.length > 1 && chars > charBudget) {
+          balancedFits = false;
+          break;
+        }
+        balanced.push(chunk);
+      }
+    }
+    let filled: AnswerShardItem[][];
+    if (balancedFits && balanced.length) {
+      filled = balanced;
+    } else {
+      // Greedy sequential packing guarantees every shard respects both maxPerShard and charBudget.
+      filled = [];
+      let current: AnswerShardItem[] = [];
+      let currentChars = 0;
+      for (const entry of bucket) {
+        if (
+          current.length > 0 &&
+          (current.length >= maxPerShard || currentChars + entry.answerText.length > charBudget)
+        ) {
+          filled.push(current);
+          current = [];
+          currentChars = 0;
+        }
+        current.push(entry);
+        currentChars += entry.answerText.length;
+      }
+      if (current.length > 0) filled.push(current);
+    }
+    filled.forEach((group, i) => {
       shards.push({
         engine,
         shardIndex: i + 1,
-        shardTotal: shardCount,
+        shardTotal: filled.length,
         uiLanguage: options.uiLanguage,
         projectName: options.projectName,
-        items: slice,
+        items: group,
       });
-    }
+    });
   }
 
   return shards;
+}
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Where a brand name is first written in a text (case-insensitive, whole word), or -1. */
+function firstNameOffset(text: string, name: string): number {
+  const clean = name.trim();
+  if (clean.length < 2) return -1;
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(clean)}(?![\\p{L}\\p{N}])`, 'iu');
+  const match = pattern.exec(text);
+  return match ? match.index : -1;
+}
+
+/**
+ * 1-based order in which `name` is first written in `answerText`, counted among `allNames`.
+ * Returns null when the name is not in the answer: unknown, never zero.
+ */
+export function computeCompetitorPosition(answerText: string, name: string, allNames: string[]): number | null {
+  const own = firstNameOffset(answerText, name);
+  if (own < 0) return null;
+  const self = name.trim().toLowerCase();
+  const earlier = [...new Set(allNames.map((n) => n.trim().toLowerCase()))]
+    .filter((n) => n && n !== self)
+    .map((n) => firstNameOffset(answerText, n))
+    .filter((offset) => offset >= 0 && offset < own);
+  return earlier.length + 1;
+}
+
+/**
+ * Keeps only mapper quotes that code finds word for word in the answer they came from, and whose
+ * competitor is actually named in that answer. Stores the answer's own slice, at most 2 per
+ * competitor and `limit` overall.
+ */
+export function verifyCompetitorQuotes(
+  shardPairs: Array<{ shard: AnswerShardInput; output: AnswerSignalShard }>,
+  limit = 12,
+): VerifiedCompetitorQuote[] {
+  const verified: VerifiedCompetitorQuote[] = [];
+  const seen = new Set<string>();
+  const perCompetitor = new Map<string, number>();
+  for (const { shard, output } of shardPairs) {
+    const shardNames = output.competitorAngles.map((angle) => angle.competitor);
+    for (const angle of output.competitorAngles) {
+      if (verified.length >= limit) return verified;
+      const quote = angle.quote?.trim();
+      if (!quote) continue;
+      const key = angle.competitor.trim().toLowerCase();
+      if ((perCompetitor.get(key) ?? 0) >= 2) continue;
+      // The model's questionId is only a hint: search that answer first, then the rest of the shard.
+      const byId = angle.questionId ? shard.items.filter((item) => item.questionId === angle.questionId) : [];
+      const candidates = [...byId, ...shard.items.filter((item) => !byId.includes(item))];
+      for (const item of candidates) {
+        const hit = findSnippet(item.answerText, quote);
+        if (!hit) continue;
+        const position = computeCompetitorPosition(item.answerText, angle.competitor, shardNames);
+        if (position === null) continue;
+        const exact = item.answerText.slice(hit.start, hit.end).replace(/\s+/g, ' ').trim();
+        const dedupeKey = `${key}|${exact.toLowerCase()}`;
+        if (seen.has(dedupeKey)) break;
+        seen.add(dedupeKey);
+        perCompetitor.set(key, (perCompetitor.get(key) ?? 0) + 1);
+        verified.push({
+          competitor: angle.competitor.trim(),
+          praisedFor: angle.praisedFor.trim(),
+          quote: exact,
+          engine: item.engine,
+          questionId: item.questionId,
+          query: item.query,
+          position,
+        });
+        break;
+      }
+    }
+  }
+  return verified;
 }
 
 /** Computes a compact, human-inspectable unified diff for the collapsed technical drawer. */
@@ -442,36 +637,103 @@ export function applySurgicalPatchToContent(
   return { patchedContent, matchedIndex: idx };
 }
 
-function buildSectionExcerpt(section: PageSection, anchorQuote: string): { excerpt: string; anchor: string } {
+/**
+ * Excerpt around the finding's anchor. A tolerant match (quotes, dashes, spacing) returns the
+ * page's own wording; otherwise the model's anchor is kept rather than swapped for another line.
+ */
+export function buildSectionExcerpt(section: PageSection, anchorQuote: string): { excerpt: string; anchor: string } {
   const text = section.content.trim();
   const cleanAnchor = anchorQuote.trim();
-  if (cleanAnchor && text.includes(cleanAnchor)) {
-    const idx = text.indexOf(cleanAnchor);
-    const start = Math.max(0, idx - 120);
-    const end = Math.min(text.length, idx + cleanAnchor.length + 160);
+  const hit = cleanAnchor ? findSnippet(text, cleanAnchor) : null;
+  if (hit) {
+    const start = Math.max(0, hit.start - 120);
+    const end = Math.min(text.length, hit.end + 160);
     const slice = text.slice(start, end).trim();
     return {
       excerpt: `${start > 0 ? '…' : ''}${slice}${end < text.length ? '…' : ''}`,
-      anchor: cleanAnchor,
+      anchor: text.slice(hit.start, hit.end),
     };
   }
-  const lines = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const fallbackAnchor = lines.find((l) => !l.startsWith('#') && !l.startsWith('![') && l.length >= 16) ?? lines[0] ?? '';
   return {
     excerpt: text.slice(0, 420) + (text.length > 420 ? '…' : ''),
-    anchor: fallbackAnchor.slice(0, 140),
+    anchor: cleanAnchor,
   };
+}
+
+/** Per-section and whole-page character caps for the auditor prompt. */
+export const AUDIT_SECTION_CHAR_CAP = 6_000;
+export const AUDIT_TOTAL_CHAR_CAP = 30_000;
+
+/** Section text the auditor sees: each section capped, and the page capped as a whole. */
+export function capAuditSections(
+  sections: Array<Pick<PageSection, 'id' | 'heading' | 'startLine' | 'endLine' | 'content'>>,
+  perSection = AUDIT_SECTION_CHAR_CAP,
+  total = AUDIT_TOTAL_CHAR_CAP,
+): Array<{ id: string; heading: string; lines: string; content: string; truncated?: true }> {
+  let remaining = total;
+  return sections.map((s) => {
+    const room = Math.max(0, Math.min(perSection, remaining));
+    const content = s.content.slice(0, room);
+    remaining -= content.length;
+    return {
+      id: s.id,
+      heading: s.heading,
+      lines: `${s.startLine}-${s.endLine}`,
+      content,
+      ...(content.length < s.content.length ? { truncated: true as const } : {}),
+    };
+  });
+}
+
+/** Reasons a set of auditor findings cannot be used, or null when every finding is anchored. */
+export function checkAuditFindings(
+  findings: PageSectionAuditOutput['findings'],
+  sections: Array<Pick<PageSection, 'id' | 'content'>>,
+): string | null {
+  const byId = new Map(sections.map((s) => [s.id, s]));
+  for (const f of findings) {
+    const section = byId.get(f.sectionId);
+    if (!section) {
+      return `finding 的 sectionId "${f.sectionId}" 不在允许列表 [${[...byId.keys()].join(', ')}] 中。`;
+    }
+    if (!containsSnippet(section.content, f.anchorQuote)) {
+      return `finding「${f.title}」的 anchorQuote 不在区块 ${f.sectionId} 原文中，请从该区块逐字复制一句。`;
+    }
+  }
+  if (findings.filter((f) => f.category === 'weak_claim_check').length > 1) {
+    return 'weak_claim_check 属于克制加分项，最多只允许输出 1 条。';
+  }
+  return null;
+}
+
+/** Drops findings that point at an unknown section or quote text the page does not contain. */
+export function salvageAuditFindings(
+  output: PageSectionAuditOutput,
+  sections: Array<Pick<PageSection, 'id' | 'content'>>,
+): PageSectionAuditOutput | null {
+  const byId = new Map(sections.map((s) => [s.id, s]));
+  let weakKept = false;
+  const kept = output.findings.filter((f) => {
+    const section = byId.get(f.sectionId);
+    if (!section || !containsSnippet(section.content, f.anchorQuote)) return false;
+    if (f.category === 'weak_claim_check') {
+      if (weakKept) return false;
+      weakKept = true;
+    }
+    return true;
+  });
+  return kept.length ? { findings: kept } : null;
 }
 
 /** Registered AgentHub Strategy 1: Parallel Map Worker reading one engine shard of full answers. */
 export const answerSignalMapperAgent: AgentSpec<AnswerShardInput, AnswerSignalShard> = {
   id: 'answer-signal-mapper',
   title: '实测回答分片提纯官',
-  role: 'fast',
+  titleEn: 'AI answer reader',
+  // Full answers are long; the default model reads them reliably where the fast tier skimmed.
+  role: 'default',
   maxTurns: 2,
+  maxTokens: 4096,
   temperature: 0.1,
   outputSchema: answerSignalShardSchema,
   buildPrompt(input) {
@@ -502,6 +764,7 @@ export interface AnswerSignalReducerInput {
 export const answerSignalReducerAgent: AgentSpec<AnswerSignalReducerInput, AnswerSignalSheet> = {
   id: 'answer-signal-reducer',
   title: '跨平台回答信号汇总官',
+  titleEn: 'Cross-platform answer summary',
   role: 'fast',
   maxTurns: 2,
   temperature: 0.1,
@@ -527,12 +790,17 @@ export interface PageSectionAuditorInput {
     endLine: number;
     content: string;
   }>;
+  /** Other same-site pages: a fact shown here must never be reported as missing. */
+  siteFacts?: SiteFactsPage[];
+  /** Competitor quotes code found word for word in the captured AI answers. */
+  aiAnswerEvidence?: VerifiedCompetitorQuote[];
 }
 
 /** Registered AgentHub Strategy 3: Section-level Page Auditor with local codebase fact checking. */
 export const pageSectionAuditorAgent: AgentSpec<PageSectionAuditorInput, PageSectionAuditOutput> = {
   id: 'page-section-auditor',
   title: '页面分块活页体检官',
+  titleEn: 'Page section audit',
   role: 'default',
   maxTurns: 6,
   temperature: 0.15,
@@ -572,12 +840,9 @@ export const pageSectionAuditorAgent: AgentSpec<PageSectionAuditorInput, PageSec
           },
           projectContextSummary: projectContext.slice(0, 3_500),
           aiAnswerSignalSheet: input.signalSheet,
-          sections: input.sections.map((s) => ({
-            id: s.id,
-            heading: s.heading,
-            lines: `${s.startLine}-${s.endLine}`,
-            content: s.content.slice(0, 2_200),
-          })),
+          ...(input.aiAnswerEvidence?.length ? { aiAnswerEvidence: input.aiAnswerEvidence } : {}),
+          ...(input.siteFacts?.length ? { siteFacts: input.siteFacts } : {}),
+          sections: capAuditSections(input.sections),
         },
         null,
         2,
@@ -585,17 +850,10 @@ export const pageSectionAuditorAgent: AgentSpec<PageSectionAuditorInput, PageSec
     };
   },
   validate(output, input) {
-    const validIds = new Set(input.sections.map((s) => s.id));
-    for (const f of output.findings) {
-      if (!validIds.has(f.sectionId)) {
-        return `finding 的 sectionId "${f.sectionId}" 不在允许列表 [${[...validIds].join(', ')}] 中。`;
-      }
-    }
-    const weakClaims = output.findings.filter((f) => f.category === 'weak_claim_check');
-    if (weakClaims.length > 1) {
-      return 'weak_claim_check 属于克制加分项，最多只允许输出 1 条。';
-    }
-    return null;
+    return checkAuditFindings(output.findings, input.sections);
+  },
+  salvage(output, input) {
+    return salvageAuditFindings(output, input.sections);
   },
 };
 
@@ -611,6 +869,7 @@ export interface SectionPatcherInput {
 export const sectionSurgicalPatcherAgent: AgentSpec<SectionPatcherInput, SurgicalPatchOutput> = {
   id: 'section-surgical-patcher',
   title: '单区块手术刀改稿官',
+  titleEn: 'Section edit draft',
   role: 'default',
   maxTurns: 3,
   temperature: 0.2,
@@ -677,10 +936,6 @@ function auditFilePath(): string {
   return path.join(projectDataDirectory(), 'page-audit.json');
 }
 
-export function auditShotsDirectory(projectId: string): string {
-  return withGeoProject(projectId, () => path.join(projectDataDirectory(), 'audit-shots'));
-}
-
 export function readLatestPageAudit(projectId: string): PageAuditRecord | null {
   return withGeoProject(projectId, () => {
     const file = auditFilePath();
@@ -709,52 +964,7 @@ function saveLatestPageAudit(projectId: string, record: PageAuditRecord): PageAu
   });
 }
 
-function isPublicRenderableUrl(url?: string | null): boolean {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url);
-    if (!['http:', 'https:'].includes(parsed.protocol)) return false;
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    return host !== 'raw.githubusercontent.com';
-  } catch {
-    return false;
-  }
-}
-
-function isLiveWebUrl(url?: string | null): boolean {
-  if (!isPublicRenderableUrl(url)) return false;
-  try {
-    const host = new URL(url!).hostname.toLowerCase().replace(/^www\./, '');
-    return host !== 'github.com';
-  } catch {
-    return false;
-  }
-}
-
 export const LIVE_SITE_HOME_ASSET_ID = '__site_home__';
-
-function normalizeUrlStem(url?: string | null): string {
-  if (!url) return '';
-  return url
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\/(www\.)?/, '')
-    .replace(/[?#].*$/, '')
-    .replace(/\/+$/, '');
-}
-
-function formatPublicUrlLabel(url: string, fallback = ''): string {
-  try {
-    const parsed = new URL(url);
-    if (parsed.hostname.includes('github.com')) {
-      const m = parsed.pathname.match(/\/blob\/[^/]+\/(.+)$/);
-      if (m) return decodeURIComponent(m[1]);
-    }
-    return `${parsed.hostname.replace(/^www\./i, '')}${parsed.pathname === '/' ? '' : parsed.pathname}`;
-  } catch {
-    return fallback || url;
-  }
-}
 
 function formatAssetLabel(asset: GeoAsset, localRepoPath?: string | null): string {
   if (localRepoPath) {
@@ -764,201 +974,6 @@ function formatAssetLabel(asset: GeoAsset, localRepoPath?: string | null): strin
     return formatPublicUrlLabel(asset.publicUrl, asset.title);
   }
   return asset.title;
-}
-
-/**
- * Deterministic HTML-to-structured-Markdown extractor for arbitrary public websites (SaaS / docs / landing pages).
- * Preserves H1–H3 section boundaries, paragraphs, list items, and tables so `parsePageSections` works identically to repo docs.
- */
-export function extractStructuredMarkdownFromHtml(html: string, pageUrl: string): string {
-  const dom = new JSDOM(html, { url: pageUrl });
-  const doc = dom.window.document;
-
-  doc
-    .querySelectorAll('script, style, noscript, svg, iframe, template, [aria-hidden="true"]')
-    .forEach((el) => el.remove());
-
-  // Strip nav/cookie chrome outside main content if a clean <main> exists
-  const mainEl = doc.querySelector('main') ?? doc.querySelector('article') ?? doc.body;
-  if (!mainEl) return '';
-
-  const blocks: string[] = [];
-  const seen = new Set<string>();
-  const pushBlock = (text: string) => {
-    const cleaned = text.replace(/\s+/g, ' ').trim();
-    if (!cleaned || cleaned.length < 2) return;
-    if (seen.has(cleaned.toLowerCase())) return;
-    seen.add(cleaned.toLowerCase());
-    blocks.push(cleaned);
-  };
-
-  const titleText = doc.title?.trim();
-  const firstH1 = mainEl.querySelector('h1')?.textContent?.replace(/\s+/g, ' ').trim();
-  if (!firstH1 && titleText) {
-    pushBlock(`# ${titleText}`);
-  }
-
-  const walk = (node: Element) => {
-    const tag = node.tagName.toLowerCase();
-    if (['nav', 'footer', 'aside', 'form', 'dialog', 'button'].includes(tag)) return;
-
-    if (tag === 'h1') {
-      const txt = node.textContent?.replace(/\s+/g, ' ').trim() || '';
-      if (txt) pushBlock(`# ${txt}`);
-      return;
-    }
-    if (tag === 'h2') {
-      const txt = node.textContent?.replace(/\s+/g, ' ').trim() || '';
-      if (txt) pushBlock(`## ${txt}`);
-      return;
-    }
-    if (tag === 'h3') {
-      const txt = node.textContent?.replace(/\s+/g, ' ').trim() || '';
-      if (txt) pushBlock(`### ${txt}`);
-      return;
-    }
-    if (tag === 'table') {
-      const rows = Array.from(node.querySelectorAll('tr'))
-        .map((tr) =>
-          Array.from(tr.querySelectorAll('th, td'))
-            .map((cell) => (cell.textContent || '').replace(/\s+/g, ' ').replace(/\|/g, '/').trim())
-            .filter((cell, idx, arr) => cell.length > 0 || arr.some(Boolean)),
-        )
-        .filter((cells) => cells.length >= 2 && cells.some(Boolean));
-      if (rows.length >= 2) {
-        const colCount = Math.max(...rows.map((r) => r.length));
-        const padRow = (r: string[]) =>
-          `| ${Array.from({ length: colCount }, (_, i) => r[i] || '-').join(' | ')} |`;
-        const tableLines = [
-          padRow(rows[0]),
-          `| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`,
-          ...rows.slice(1).map(padRow),
-        ];
-        blocks.push(tableLines.join('\n'));
-      }
-      return;
-    }
-    if (tag === 'p' || tag === 'blockquote' || tag === 'pre') {
-      const txt = node.textContent?.replace(/\s+/g, ' ').trim() || '';
-      if (txt.length >= 12) pushBlock(txt);
-      return;
-    }
-    if (tag === 'li') {
-      if (node.querySelector('p, h1, h2, h3, ul, ol')) {
-        Array.from(node.children).forEach(walk);
-        return;
-      }
-      const txt = node.textContent?.replace(/\s+/g, ' ').trim() || '';
-      if (txt.length >= 8) pushBlock(`- ${txt}`);
-      return;
-    }
-
-    const children = Array.from(node.children);
-    if (children.length === 0) {
-      const txt = node.textContent?.replace(/\s+/g, ' ').trim() || '';
-      if (txt.length >= 24 && !['a', 'span', 'small', 'label'].includes(tag)) {
-        pushBlock(txt);
-      }
-      return;
-    }
-    for (const child of children) {
-      walk(child);
-    }
-  };
-
-  walk(mainEl);
-  return blocks.join('\n\n').slice(0, 28_000);
-}
-
-function liveSnapshotCachePath(projectId: string, url: string): string {
-  const hash = createHash('sha256').update(url.trim()).digest('hex').slice(0, 16);
-  return withGeoProject(projectId, () =>
-    path.join(projectDataDirectory(), 'live-page-snapshots', `${hash}.md`),
-  );
-}
-
-async function fetchLiveWebPageMarkdown(
-  projectId: string,
-  url: string,
-  options?: { forceRefresh?: boolean; signal?: AbortSignal },
-): Promise<string> {
-  const cacheFile = liveSnapshotCachePath(projectId, url);
-  if (!options?.forceRefresh && fs.existsSync(cacheFile)) {
-    const stat = fs.statSync(cacheFile);
-    if (Date.now() - stat.mtimeMs < 15 * 60_000) {
-      const cached = fs.readFileSync(cacheFile, 'utf8').trim();
-      if (cached.length >= 160) return cached;
-    }
-  }
-
-  let extracted = '';
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    const onAbort = () => controller.abort();
-    options?.signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      const res = await fetch(url, {
-        signal: controller.signal,
-        redirect: 'follow',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-        },
-      });
-      if (res.ok) {
-        const html = await res.text();
-        extracted = extractStructuredMarkdownFromHtml(html, res.url || url);
-      }
-    } finally {
-      clearTimeout(timer);
-      options?.signal?.removeEventListener('abort', onAbort);
-    }
-  } catch {
-    // Fall through to Playwright fallback for JS-rendered SPAs or strict endpoints
-  }
-
-  if (extracted.length < 240) {
-    let browser: { close: () => Promise<void> } | null = null;
-    try {
-      const pw = await import('playwright');
-      let launched: Awaited<ReturnType<typeof pw.chromium.launch>> | null = null;
-      for (const launchOpts of [
-        { headless: true },
-        { headless: true, channel: 'chrome' as const },
-        { headless: true, channel: 'msedge' as const },
-      ]) {
-        try {
-          launched = await pw.chromium.launch(launchOpts);
-          break;
-        } catch {
-          // Try next channel
-        }
-      }
-      if (launched) {
-        browser = launched;
-        const page = await launched.newPage({ viewport: { width: 1280, height: 900 } });
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 18_000 });
-        await page.waitForTimeout(1000);
-        const renderedHtml = await page.content();
-        const pwExtracted = extractStructuredMarkdownFromHtml(renderedHtml, page.url() || url);
-        if (pwExtracted.length > extracted.length) {
-          extracted = pwExtracted;
-        }
-      }
-    } catch {
-      // Keep best-effort extracted content
-    } finally {
-      await browser?.close().catch(() => {});
-    }
-  }
-
-  if (extracted.trim()) {
-    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-    fs.writeFileSync(cacheFile, `${extracted.trim()}\n`, 'utf8');
-  }
-  return extracted.trim();
 }
 
 export function listAuditableTargets(projectId: string): PageAuditTargetOption[] {
@@ -1004,6 +1019,7 @@ async function selectTargetOwnedAssetAsync(
   localRepoPath: string | null;
   targetKind: 'repo_doc' | 'live_web';
   targetLabel: string;
+  contentSource: 'live' | 'snapshot' | 'repo';
 }> {
   const seed = loadProjectSeed(projectId);
   const owned = seed.assets.filter((a) => resolveAssetOwnership(a, seed).ownership === 'owned');
@@ -1036,6 +1052,7 @@ async function selectTargetOwnedAssetAsync(
       localRepoPath: null,
       targetKind: 'live_web' as const,
       targetLabel: formatPublicUrlLabel(siteUrl, seed.project.name),
+      contentSource: 'live' as const,
     };
   };
 
@@ -1062,11 +1079,13 @@ async function selectTargetOwnedAssetAsync(
     !localRepoPath && isLiveWebUrl(chosen.publicUrl) ? 'live_web' : 'repo_doc';
 
   let markdown = resolved.markdown?.trim() ?? '';
-  if (targetKind === 'live_web' && markdown.length < 180 && chosen.publicUrl) {
-    const liveMd = await fetchLiveWebPageMarkdown(projectId, chosen.publicUrl, { signal });
-    if (liveMd.length > markdown.length) {
-      markdown = liveMd;
-    }
+  let contentSource: 'live' | 'snapshot' | 'repo' = localRepoPath ? 'repo' : 'snapshot';
+  if (targetKind === 'live_web' && chosen.publicUrl) {
+    // Audit what is online now when it reads as a real page; otherwise keep the stored copy.
+    const liveMd = await fetchLiveWebPageMarkdown(projectId, chosen.publicUrl, { signal }).catch(() => '');
+    const picked = chooseAuditContent(liveMd, markdown);
+    markdown = picked.markdown;
+    contentSource = picked.source;
   }
 
   if (!markdown) {
@@ -1079,6 +1098,7 @@ async function selectTargetOwnedAssetAsync(
     localRepoPath,
     targetKind,
     targetLabel: formatAssetLabel(chosen, localRepoPath),
+    contentSource,
   };
 }
 
@@ -1154,195 +1174,6 @@ function loadFullMeasuredAnswers(projectId: string, targetLanguage: 'en' | 'zh')
   });
 }
 
-/**
- * Best-effort live DOM section screenshot capture for BOTH public websites (`siteUrl`)
- * AND rendered GitHub repo / README pages (`github.com/...`).
- * Highlights the exact matched DOM block with a crisp forest-green frame and crops cleanly.
- * Never throws or fails an audit if Playwright/network is unavailable.
- */
-export async function captureLiveWebSectionScreenshots(
-  projectId: string,
-  auditId: string,
-  targetUrl: string,
-  findings: PageAuditFinding[],
-  onProgress?: (step: HumanProgressStep) => void,
-): Promise<void> {
-  if (!isPublicRenderableUrl(targetUrl) || !findings.length) return;
-  let browser: { close: () => Promise<void> } | null = null;
-  try {
-    onProgress?.({
-      at: new Date().toISOString(),
-      agentId: 'page-section-auditor',
-      kind: 'tool',
-      message: `正在打开线上页面定位对应区块并截取局部高亮图…`,
-    });
-    const pw = await import('playwright');
-    let launched: Awaited<ReturnType<typeof pw.chromium.launch>> | null = null;
-    for (const launchOpts of [
-      { headless: true },
-      { headless: true, channel: 'chrome' as const },
-      { headless: true, channel: 'msedge' as const },
-    ]) {
-      try {
-        launched = await pw.chromium.launch(launchOpts);
-        break;
-      } catch {
-        // Try next available system Chromium channel
-      }
-    }
-    if (!launched) return;
-    browser = launched;
-    const context = await launched.newContext({
-      viewport: { width: 1280, height: 900 },
-      deviceScaleFactor: 2,
-    });
-    const page = await context.newPage();
-
-    const isGitHub = /(?:^|\.)github\.com$/i.test(new URL(targetUrl).hostname);
-    // For GitHub root README.md blob URLs, the repo homepage renders the README cleanly in context
-    const renderUrl = isGitHub
-      ? targetUrl.replace(/\/blob\/[^/]+\/README\.md$/i, '')
-      : targetUrl;
-
-    await page.goto(renderUrl, { waitUntil: 'domcontentloaded', timeout: 18_000 });
-    if (isGitHub) {
-      await page.waitForSelector('article.markdown-body', { timeout: 10_000 }).catch(() => {});
-    }
-    await page.waitForTimeout(800);
-
-    const outDir = auditShotsDirectory(projectId);
-    fs.mkdirSync(outDir, { recursive: true });
-
-    for (const finding of findings) {
-      // Strip markdown formatting and HTML tags so anchorQuote matches rendered innerText cleanly
-      const cleanQuote = finding.anchorQuote
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-        .replace(/[`*_#>|]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 96);
-      const cleanHeading = finding.sectionHeading
-        .replace(/^Opening\s*\/\s*|^顶部介绍\s*·\s*/i, '')
-        .trim();
-
-      const box = await page.evaluate(
-        ({ quote, headingText, ghMode }) => {
-          document.querySelectorAll('[data-opengeo-audit-ring]').forEach((el) => {
-            const htmlEl = el as HTMLElement;
-            htmlEl.style.outline = '';
-            htmlEl.style.outlineOffset = '';
-            htmlEl.style.boxShadow = '';
-            htmlEl.style.backgroundColor = '';
-            htmlEl.style.borderRadius = '';
-            htmlEl.removeAttribute('data-opengeo-audit-ring');
-          });
-
-          const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
-          const qNorm = norm(quote);
-          const hNorm = norm(headingText);
-          const root: ParentNode =
-            ghMode && document.querySelector('article.markdown-body')
-              ? document.querySelector('article.markdown-body')!
-              : document;
-
-          const selector = ghMode
-            ? 'p, table, li, pre, blockquote, div[align], h1, h2, h3'
-            : 'section, header, main > div, article, table, ul, ol, h1, h2, h3, p';
-          const candidates = Array.from(root.querySelectorAll(selector));
-
-          const findTightest = (needle: string): HTMLElement | null => {
-            if (needle.length < 4) return null;
-            let best: HTMLElement | null = null;
-            let bestArea = Infinity;
-            for (const el of candidates) {
-              const htmlEl = el as HTMLElement;
-              const rect = htmlEl.getBoundingClientRect();
-              if (rect.width < 100 || rect.height < 18 || rect.height > 1200) continue;
-              const txt = norm(htmlEl.innerText || '');
-              if (!txt || !txt.includes(needle)) continue;
-              const area = rect.width * rect.height;
-              if (area < bestArea) {
-                bestArea = area;
-                best = htmlEl;
-              }
-            }
-            return best;
-          };
-
-          // Prefer matching the exact anchor quote first (try 40-char, then 24-char prefix), fallback to heading
-          let best =
-            (qNorm.length >= 24 ? findTightest(qNorm.slice(0, 40)) : null) ??
-            (qNorm.length >= 12 ? findTightest(qNorm.slice(0, Math.min(24, qNorm.length))) : null) ??
-            findTightest(hNorm);
-
-          if (!best) return null;
-
-          // On non-GitHub sites, step up to immediate card/section wrapper when matching a short heading
-          const target =
-            !ghMode &&
-            best.tagName.match(/^H[1-3]$/) &&
-            best.parentElement &&
-            best.parentElement.getBoundingClientRect().height < 520
-              ? best.parentElement
-              : best;
-
-          target.scrollIntoView({ behavior: 'instant', block: 'center' });
-          target.setAttribute('data-opengeo-audit-ring', '1');
-          // Calm amber dashed highlight for existing page gap (distinct from forest-green suggested edit!)
-          target.style.outline = '2px dashed #d97706';
-          target.style.outlineOffset = '5px';
-          target.style.borderRadius = '8px';
-          target.style.backgroundColor = 'rgba(254, 243, 199, 0.36)';
-          target.style.boxShadow = '0 0 0 6px rgba(217, 119, 6, 0.11)';
-
-          const r = target.getBoundingClientRect();
-          const rootRect =
-            ghMode && root instanceof HTMLElement ? root.getBoundingClientRect() : null;
-          // Generous wide surrounding context so users immediately recognize where on the real page this lives
-          const padTop = best.tagName.match(/^H[1-3]$/) ? 110 : 145;
-          const padBottom = best.tagName.match(/^H[1-3]$/) ? 220 : 145;
-          const left = rootRect
-            ? Math.max(0, Math.floor(rootRect.left - 36))
-            : 20;
-          const right = rootRect
-            ? Math.min(1280, Math.ceil(rootRect.right + 36))
-            : 1260;
-          // Near the top of page, include the top chrome / hero header naturally
-          const top = r.top < 240 && window.scrollY < 180 ? 0 : Math.max(0, Math.floor(r.top - padTop));
-          const idealHeight = Math.ceil(r.height + padTop + padBottom);
-          const height = Math.min(540, Math.max(300, idealHeight));
-          return {
-            x: left,
-            y: top,
-            width: Math.max(480, right - left),
-            height: Math.min(height, 900 - top),
-          };
-        },
-        { quote: cleanQuote, headingText: cleanHeading, ghMode: isGitHub },
-      );
-
-      if (box && box.width >= 200 && box.height >= 120) {
-        const filename = `${auditId}-${finding.id}.png`;
-        await page.screenshot({
-          path: path.join(outDir, filename),
-          clip: {
-            x: box.x,
-            y: box.y,
-            width: Math.min(box.width, 1280 - box.x),
-            height: Math.min(box.height, 900 - box.y),
-          },
-        });
-        finding.screenshotFile = filename;
-      }
-    }
-  } catch {
-    // Best-effort visual enhancement: silently fall back to highlighted text anchor preview
-  } finally {
-    await browser?.close().catch(() => {});
-  }
-}
-
 /** Captures/refreshes highlighted live-page section screenshots for the latest saved audit (0 LLM cost). */
 export async function refreshPageAuditScreenshots(projectId: string): Promise<PageAuditRecord | null> {
   const existing = readLatestPageAudit(projectId);
@@ -1393,13 +1224,23 @@ export async function runPageContentAudit(
   const target = await selectTargetOwnedAssetAsync(projectId, options.assetId, options.signal);
   const sections = parsePageSections(target.markdown);
   if (!sections.length) {
-    throw new Error(`「${target.targetLabel}」正文为空，请先补充基础文档后再体检。`);
+    throw new Error(isEn
+      ? `"${target.targetLabel}" has no text to check yet. Add the page content first, then run the check again.`
+      : `「${target.targetLabel}」正文为空，请先补充基础文档后再体检。`);
   }
 
   const allAnswers = loadFullMeasuredAnswers(projectId, targetLanguage);
   if (!allAnswers.length) {
-    throw new Error('当前项目还没有可用的 ChatGPT 或 Google AI 实测回答原文，请先运行一次浏览器实测。');
+    throw new Error(isEn
+      ? 'There are no saved ChatGPT or Google AI answers for this project yet. Run one browser check first.'
+      : '当前项目还没有可用的 ChatGPT 或 Google AI 实测回答原文，请先运行一次浏览器实测。');
   }
+
+  // Other pages of the same site, read while the answers are being mapped.
+  const siteFactsPromise: Promise<SiteFactsPage[]> =
+    target.targetKind === 'live_web' && target.asset.publicUrl
+      ? buildSiteFacts(projectId, { targetUrl: target.asset.publicUrl, signal: options.signal })
+      : Promise.resolve([]);
 
   const shards = buildEngineAnswerShards(allAnswers, {
     maxPerShard: 4,
@@ -1421,20 +1262,33 @@ export async function runPageContentAudit(
     mapSpec: answerSignalMapperAgent,
     mapInputs: shards,
     reduceSpec: answerSignalReducerAgent,
+    // Quotes are checked in code below; the reducer keeps reading the same signals as before.
     buildReduceInput: (mapped) => ({
       projectName: seed.project.name,
       uiLanguage,
-      shards: mapped,
+      shards: mapped.map((shard) => ({
+        ...shard,
+        competitorAngles: shard.competitorAngles.map(({ competitor, praisedFor }) => ({ competitor, praisedFor })),
+      })),
     }),
     concurrency: options.concurrency ?? 4,
     shardLabel: (shard) =>
       `${shard.engine === 'chatgpt' ? 'ChatGPT' : 'Google'} ${shard.shardIndex}/${shard.shardTotal}`,
+    // One unreadable shard should not sink the audit; the record says how many were left out.
+    allowPartial: { minSuccess: 1 },
     projectId,
     transport: options.transport,
     preferredProvider: options.preferredProvider,
     signal: options.signal,
+    uiLanguage,
     onProgress: emit,
   });
+
+  const verifiedQuotes = verifyCompetitorQuotes(
+    mrResult.mapped.map((res, i) => ({ shard: shards[mrResult.mapIndices[i]], output: res.output })),
+    12,
+  );
+  const siteFacts = await siteFactsPromise.catch(() => [] as SiteFactsPage[]);
 
   // Pass 2: Section-level Page Auditor with local codebase tools
   const auditRes = await defaultAgentHub.run(
@@ -1446,12 +1300,15 @@ export async function runPageContentAudit(
       uiLanguage,
       signalSheet: mrResult.output,
       sections,
+      siteFacts,
+      aiAnswerEvidence: verifiedQuotes,
     },
     {
       projectId,
       transport: options.transport,
       preferredProvider: options.preferredProvider,
       signal: options.signal,
+      uiLanguage,
       onProgress: emit,
     },
   );
@@ -1459,8 +1316,12 @@ export async function runPageContentAudit(
   const sectionMap = new Map(sections.map((s) => [s.id, s]));
   const auditId = `pa-${randomUUID().slice(0, 8)}`;
 
-  const findings: PageAuditFinding[] = auditRes.output.findings.map((raw, idx) => {
-    const section = sectionMap.get(raw.sectionId) ?? sections[0];
+  // The auditor's checks guarantee known sections; anything else is dropped, never moved to S0.
+  const anchored = auditRes.output.findings.flatMap((raw) => {
+    const section = sectionMap.get(raw.sectionId);
+    return section ? [{ raw, section }] : [];
+  });
+  const findings: PageAuditFinding[] = anchored.map(({ raw, section }, idx) => {
     const { excerpt, anchor } = buildSectionExcerpt(section, raw.anchorQuote);
     return {
       id: `f-${idx + 1}`,
@@ -1495,6 +1356,10 @@ export async function runPageContentAudit(
     );
   }
 
+  // A live page changes; keep the exact copy that was audited so previews line up with it.
+  const contentSnapshotFile =
+    target.contentSource === 'live' ? writeAuditContentSnapshot(projectId, auditId, target.markdown) : null;
+
   const nowIso = new Date().toISOString();
   const previousShipped = readLatestPageAudit(projectId)?.shippedRecords ?? [];
   const record: PageAuditRecord = {
@@ -1514,8 +1379,12 @@ export async function runPageContentAudit(
       chatgptAnswers: allAnswers.filter((a) => a.engine === 'chatgpt').length,
       googleAnswers: allAnswers.filter((a) => a.engine === 'google').length,
       shardCount: shards.length,
+      ...(mrResult.mapFailures.length ? { failedShards: mrResult.mapFailures.length } : {}),
     },
-    signalSheet: mrResult.output,
+    signalSheet: verifiedQuotes.length ? { ...mrResult.output, verifiedQuotes } : mrResult.output,
+    contentSource: target.contentSource,
+    ...(contentSnapshotFile ? { contentSnapshotFile } : {}),
+    ...(siteFacts.length ? { siteFactsPages: siteFacts.map((page) => page.url) } : {}),
     findings,
     progress,
     ...(previousShipped.length > 0 ? { shippedRecords: previousShipped } : {}),
@@ -1531,6 +1400,9 @@ async function resolveAuditTargetMarkdownAsync(
   audit: PageAuditRecord,
   signal?: AbortSignal,
 ): Promise<{ markdown: string; localRepoPath: string | null; sourcePath: string | null }> {
+  // Live pages: use the exact copy the audit read, so section ids and quotes still line up.
+  const saved = readAuditContentSnapshot(projectId, audit.contentSnapshotFile);
+  if (saved) return { markdown: saved, localRepoPath: null, sourcePath: null };
   if (audit.targetAssetId === LIVE_SITE_HOME_ASSET_ID && audit.targetUrl) {
     const md = await fetchLiveWebPageMarkdown(projectId, audit.targetUrl, { signal });
     if (!md) throw new Error('无法读取公开网站页面快照，请重新体检后再试。');
@@ -1549,6 +1421,27 @@ async function resolveAuditTargetMarkdownAsync(
     if (md) return { markdown: md, localRepoPath: null, sourcePath: null };
   }
   throw new Error('无法读取目标页面当前内容，请刷新后重试。');
+}
+
+/**
+ * The section a stored finding belongs to in the current page text: same heading first, then the
+ * same id when it still holds the quote, then any section holding the quote. Null when the page
+ * changed too much; callers must not guess another section.
+ */
+export function resolveFindingSection(
+  sections: PageSection[],
+  finding: Pick<PageAuditFinding, 'sectionId' | 'sectionHeading' | 'anchorQuote'>,
+): PageSection | null {
+  const holdsQuote = (section: PageSection) =>
+    Boolean(finding.anchorQuote?.trim()) && containsSnippet(section.content, finding.anchorQuote);
+  const byHeading = sections.filter((s) => s.heading === finding.sectionHeading);
+  if (byHeading.length === 1) return byHeading[0];
+  if (byHeading.length > 1) {
+    return byHeading.find(holdsQuote) ?? byHeading.find((s) => s.id === finding.sectionId) ?? byHeading[0];
+  }
+  const byId = sections.find((s) => s.id === finding.sectionId);
+  if (byId && holdsQuote(byId)) return byId;
+  return sections.find(holdsQuote) ?? null;
 }
 
 /**
@@ -1571,15 +1464,15 @@ export async function previewPageFindingPatch(
   if (!finding) {
     throw new Error('未找到对应的体检诊断条目。');
   }
+  const isEn = existing.uiLanguage === 'en';
 
   const targetContent = await resolveAuditTargetMarkdownAsync(projectId, existing, options.signal);
   const sections = parsePageSections(targetContent.markdown);
-  const section =
-    sections.find((s) => s.id === finding.sectionId) ??
-    sections.find((s) => s.heading === finding.sectionHeading) ??
-    sections[0];
+  const section = resolveFindingSection(sections, finding);
   if (!section) {
-    throw new Error('未定位到对应页面区块。');
+    throw new Error(isEn
+      ? 'This part of the page has changed since the check, so it can no longer be found. Run the page check again.'
+      : '页面这一块在体检后已变化，已找不到对应位置，请重新运行页面体检。');
   }
 
   const patchRes = await defaultAgentHub.run(
@@ -1596,6 +1489,7 @@ export async function previewPageFindingPatch(
       transport: options.transport,
       preferredProvider: options.preferredProvider,
       signal: options.signal,
+      uiLanguage: existing.uiLanguage,
     },
   );
 
@@ -1669,19 +1563,24 @@ export async function previewPageFindingBatch(
     throw new Error('未定位到目标页面的可改写区块。');
   }
 
-  const inputs: SectionPatcherInput[] = targets.map((finding) => {
-    const section =
-      sections.find((s) => s.id === finding.sectionId) ??
-      sections.find((s) => s.heading === finding.sectionHeading) ??
-      sections[0];
-    return {
-      targetLabel: existing.targetLabel,
-      targetLanguage: existing.targetLanguage,
-      uiLanguage: existing.uiLanguage,
-      finding,
-      section,
-    };
+  // Findings whose section can no longer be found are skipped instead of being drafted against another block.
+  const resolvable = targets.flatMap((finding) => {
+    const section = resolveFindingSection(sections, finding);
+    return section ? [{ finding, section }] : [];
   });
+  if (!resolvable.length) {
+    const isEn = existing.uiLanguage === 'en';
+    throw new Error(isEn
+      ? 'The page has changed since the check, so these parts can no longer be found. Run the page check again.'
+      : '页面在体检后已变化，这些位置都已找不到，请重新运行页面体检。');
+  }
+  const inputs: SectionPatcherInput[] = resolvable.map(({ finding, section }) => ({
+    targetLabel: existing.targetLabel,
+    targetLanguage: existing.targetLanguage,
+    uiLanguage: existing.uiLanguage,
+    finding,
+    section,
+  }));
 
   const batchResults = await defaultAgentHub.runBatch(sectionSurgicalPatcherAgent, inputs, {
     projectId,
@@ -1689,12 +1588,13 @@ export async function previewPageFindingBatch(
     transport: options.transport,
     preferredProvider: options.preferredProvider,
     signal: options.signal,
+    uiLanguage: existing.uiLanguage,
   });
 
   const nowIso = new Date().toISOString();
   const previewById = new Map<string, PageAuditFinding['patchPreview']>();
-  for (let i = 0; i < targets.length; i += 1) {
-    const finding = targets[i];
+  for (let i = 0; i < inputs.length; i += 1) {
+    const finding = inputs[i].finding;
     const section = inputs[i].section;
     const res = batchResults.results[i];
     const previewAfterBlock =

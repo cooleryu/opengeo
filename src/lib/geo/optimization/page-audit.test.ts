@@ -15,12 +15,25 @@ import {
   applySurgicalPatchToContent,
   buildEngineAnswerShards,
   buildLiveWebChangeBrief,
+  buildScreenshotNeedles,
+  buildSiteFacts,
+  checkAuditFindings,
+  chooseAuditContent,
+  cleanScreenshotQuote,
   computeCompactUnifiedDiff,
+  computeCompetitorPosition,
+  extractKeySiteLinks,
   extractStructuredMarkdownFromHtml,
   markPageAuditFindingsLive,
+  normalizeScreenshotText,
   parsePageSections,
   publishPageFindingsToGitHub,
+  readAuditContentSnapshot,
   readLatestPageAudit,
+  resolveFindingSection,
+  salvageAuditFindings,
+  summarizePageFacts,
+  verifyCompetitorQuotes,
   type AnswerShardItem,
   type PageAuditRecord,
 } from './page-audit';
@@ -529,5 +542,261 @@ test('publishing a GitHub README pushes the chosen edits onto the remote file an
   } finally {
     fs.rmSync(gitRoot, { recursive: true, force: true });
   }
+});
+
+test('extractStructuredMarkdownFromHtml preserves inline pricing cards and h4 tier headings while dropping chrome', () => {
+  const html = `
+    <!doctype html>
+    <html>
+      <body>
+        <nav><a href="/login">Login</a></nav>
+        <main>
+          <h1>Cloud Database Platform</h1>
+          <h2>Pricing Tiers</h2>
+          <section>
+            <h4>Team Plan</h4>
+            <div><span>$19</span><span>/mo</span></div>
+            <div><strong>20% off</strong><span>annual billing</span></div>
+            <div>+2</div>
+          </section>
+          <h2>Integrations</h2>
+          <p>Connect directly with GitHub Actions, Vercel, and Terraform in minutes.</p>
+        </main>
+        <footer>All rights reserved</footer>
+      </body>
+    </html>
+  `;
+  const md = extractStructuredMarkdownFromHtml(html, 'https://acme-db.example/');
+  assert.match(md, /#### Team Plan/);
+  assert.match(md, /\$19\/mo/);
+  assert.match(md, /20% off annual billing/);
+  assert.match(md, /\+2/);
+  assert.equal(md.includes('Login'), false);
+  assert.equal(md.includes('All rights reserved'), false);
+});
+
+test('chooseAuditContent prefers structured live markdown and falls back to stored copy when live page is thin', () => {
+  const structured = [
+    '# Acme',
+    '## Features',
+    'Acme automates billing, invoice reconciliation, and multi-currency payouts for modern finance teams across dozens of countries.',
+    '## Pricing',
+    'Starter is free up to 5 users; Growth is $49/month with unlimited seats, priority support, SSO, and full Stripe integration.',
+    '## Security',
+    'SOC 2 Type II certified with audit logging, SAML SSO, role-based access control, and regional data residency options.',
+  ].join('\n\n');
+  const pickedLive = chooseAuditContent(structured, 'Old flat snapshot text.');
+  assert.equal(pickedLive.source, 'live');
+  assert.match(pickedLive.markdown, /## Pricing/);
+
+  const pickedStored = chooseAuditContent('Loading app...', 'Stored onboarding snapshot text.');
+  assert.equal(pickedStored.source, 'snapshot');
+  assert.equal(pickedStored.markdown, 'Stored onboarding snapshot text.');
+});
+
+test('buildEngineAnswerShards passes full answers over 3200 chars and enforces maxPerShard under skewed lengths', () => {
+  const mk = (idx: number, len: number): AnswerShardItem => ({
+    questionId: `Q${idx}`,
+    engine: 'chatgpt',
+    query: `query ${idx}`,
+    mention: 'no',
+    citation: 'no',
+    answerText: `Answer #${idx} ` + 'x'.repeat(len),
+    sources: Array.from({ length: 15 }, (_, s) => ({ title: `S${s}`, url: `https://example.com/${s}` })),
+  });
+  const skewed = [mk(1, 100), mk(2, 100), mk(3, 100), mk(4, 100), mk(5, 100), mk(6, 10_000)];
+  const shards = buildEngineAnswerShards(skewed, {
+    maxPerShard: 4,
+    charBudget: 6_000,
+    uiLanguage: 'en',
+    projectName: 'Acme',
+  });
+  assert.ok(shards.every((s) => s.items.length <= 4));
+  const longItem = shards.flatMap((s) => s.items).find((i) => i.questionId === 'Q6');
+  assert.ok(longItem && longItem.answerText.length > 9_000);
+  assert.equal(longItem?.sources.length, 12);
+});
+
+test('verifyCompetitorQuotes keeps verbatim quotes with code-computed positions and drops fabricated quotes', () => {
+  const answer =
+    'For knowledge bases, Confluence leads on enterprise permissions while Coda excels at programmable docs and Linear stays fast for issue tracking.';
+  const shard = {
+    engine: 'chatgpt' as const,
+    shardIndex: 1,
+    shardTotal: 1,
+    uiLanguage: 'en' as const,
+    projectName: 'Notion',
+    items: [
+      {
+        questionId: 'Q1',
+        engine: 'chatgpt' as const,
+        query: 'best team wiki',
+        mention: 'no' as const,
+        citation: 'no' as const,
+        answerText: answer,
+        sources: [],
+      },
+    ],
+  };
+  const verified = verifyCompetitorQuotes([
+    {
+      shard,
+      output: {
+        engine: 'chatgpt',
+        categoryLabels: ['team wiki'],
+        competitorAngles: [
+          {
+            competitor: 'Coda',
+            praisedFor: 'programmable docs',
+            quote: 'Coda excels at programmable docs',
+            questionId: 'Q1',
+          },
+          {
+            competitor: 'Confluence',
+            praisedFor: 'enterprise permissions',
+            quote: 'Confluence is the cheapest free tool ever',
+            questionId: 'Q1',
+          },
+          {
+            competitor: 'GhostTool',
+            praisedFor: 'invented',
+            quote: 'Coda excels at programmable docs',
+            questionId: 'Q1',
+          },
+        ],
+        buyerCriteria: ['permissions'],
+        projectPerception: 'not mentioned',
+      },
+    },
+  ]);
+
+  assert.equal(verified.length, 1);
+  assert.equal(verified[0].competitor, 'Coda');
+  assert.equal(verified[0].quote, 'Coda excels at programmable docs');
+  assert.equal(verified[0].position, 2);
+  assert.equal(computeCompetitorPosition(answer, 'UnknownBrand', ['Confluence', 'Coda']), null);
+});
+
+test('checkAuditFindings rejects unanchored quotes and salvageAuditFindings keeps valid anchored findings', () => {
+  const sections = [
+    { id: 'S0', content: '# Acme\n\nAutomate recurring agency billing with Stripe sync.' },
+    { id: 'S1', content: '## Pricing\n\nStarter is free and Studio is $29/mo flat.' },
+  ];
+  const validFinding = {
+    category: 'missing_definition' as const,
+    impact: 'high' as const,
+    sectionId: 'S0',
+    anchorQuote: 'Automate recurring agency billing with Stripe sync.',
+    title: 'Clarify opening',
+    whyAiMissed: 'Needs pricing signal',
+    citedEngines: ['chatgpt' as const],
+    codebaseFact: 'Found on pricing section',
+    suggestedDirection: 'Mention pricing in hero',
+  };
+  const badQuoteFinding = {
+    ...validFinding,
+    sectionId: 'S1',
+    anchorQuote: 'This exact sentence does not exist anywhere on the page.',
+    title: 'Fabricated quote finding',
+  };
+
+  assert.equal(checkAuditFindings([validFinding], sections), null);
+  assert.match(checkAuditFindings([validFinding, badQuoteFinding], sections) ?? '', /anchorQuote/);
+  const salvaged = salvageAuditFindings({ findings: [validFinding, badQuoteFinding] }, sections);
+  assert.equal(salvaged?.findings.length, 1);
+  assert.equal(salvaged?.findings[0].sectionId, 'S0');
+});
+
+test('extractKeySiteLinks and buildSiteFacts read same-origin saved assets regardless of ownership and skip blog posts', async () => {
+  const html = `
+    <html><body>
+      <nav>
+        <a href="/blog/pricing-announcement">Pricing Update</a>
+        <a href="/pricing">Pricing</a>
+        <a href="/integrations">Integrations</a>
+        <a href="https://other-domain.example/pricing">Other</a>
+      </nav>
+    </body></html>
+  `;
+  const links = extractKeySiteLinks(html, 'https://www.acme.example/product/ai', 3);
+  assert.deepEqual(links, ['https://www.acme.example/pricing', 'https://www.acme.example/integrations']);
+
+  const facts = await buildSiteFacts('sample-project', {
+    targetUrl: 'https://www.acme.example/product/ai',
+    assets: [
+      {
+        id: 'sub-1',
+        ownership: 'external',
+        type: 'landing_page',
+        language: 'en',
+        status: 'published',
+        title: 'Acme Enterprise Search',
+        summary: 'Enterprise search across workplace apps',
+        publishedAt: '2026-12-01',
+        evidencePaths: [],
+        publicUrl: 'https://www.acme.example/product/enterprise-search',
+        sourcePath: '',
+        markdown: '## Enterprise Search\n- Connects Slack, Jira, and Google Drive with role-based permissions.\n- Included in Business plans starting at $20/user/mo.',
+      },
+    ],
+    reader: async (url) => {
+      if (url.endsWith('/product/ai')) {
+        return { url, text: html };
+      }
+      if (url.endsWith('/pricing')) {
+        return {
+          url,
+          text: '<main><h1>Pricing</h1><h2>Plans</h2><p>Free plan available. Plus plan costs $10/member/mo.</p></main>',
+        };
+      }
+      return {
+        url,
+        text: '<main><h1>Integrations</h1><p>Native connectors for Slack, GitHub, Jira, and Salesforce.</p></main>',
+      };
+    },
+  });
+
+  assert.equal(facts.length, 3);
+  assert.ok(facts.some((p) => p.url.endsWith('/product/enterprise-search')));
+  assert.ok(facts.some((p) => p.url.endsWith('/pricing') && p.facts.some((f) => f.includes('$10/member/mo'))));
+  assert.ok(facts.some((p) => p.url.endsWith('/integrations')));
+  assert.equal(summarizePageFacts('## H\n- $19/mo\n').facts[0], '$19/mo');
+});
+
+test('resolveFindingSection never silently falls back to S0 and readAuditContentSnapshot blocks path traversal', () => {
+  const sections = parsePageSections('# Acme\n\nIntro line.\n\n## Pricing\n\nStarter is $19/mo.\n');
+  assert.equal(
+    resolveFindingSection(sections, {
+      sectionId: 'S9',
+      sectionHeading: 'Pricing',
+      anchorQuote: 'Starter is $19/mo.',
+    })?.id,
+    'S1',
+  );
+  assert.equal(
+    resolveFindingSection(sections, {
+      sectionId: 'S1',
+      sectionHeading: 'Deleted Heading',
+      anchorQuote: 'Completely removed text that no longer exists.',
+    }),
+    null,
+  );
+  assert.equal(readAuditContentSnapshot('sample-project', '../page-audit.json'), null);
+});
+
+test('screenshot pure helpers fold typographic punctuation and build ordered quote-then-heading needles', () => {
+  assert.equal(normalizeScreenshotText('“AI\u00A0agents”\u200B — built\u2019s fast'), '"ai agents" - built\'s fast');
+  assert.equal(cleanScreenshotQuote('- **[Notion AI](https://notion.com/ai)** works with `Slack`'), 'Notion AI works with Slack');
+  const needles = buildScreenshotNeedles(
+    'Automate every recurring invoice and reconcile Stripe payouts automatically across global teams.',
+    'Opening / Hero',
+  );
+  assert.equal(needles[0].kind, 'quote');
+  assert.equal(needles[0].text.length, 40);
+  assert.equal(needles[1].kind, 'quote');
+  assert.equal(needles[1].text.length, 24);
+  assert.equal(needles[2].kind, 'quote');
+  assert.equal(needles[3].kind, 'heading');
+  assert.equal(needles[3].text, 'hero');
 });
 

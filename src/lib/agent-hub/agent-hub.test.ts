@@ -393,3 +393,241 @@ test('model transport enables DeepSeek thinking when req.thinking is true in jso
   assert.equal((seenBody as { temperature?: unknown } | null)?.temperature, undefined);
   assert.equal((seenBody as { max_tokens?: number } | null)?.max_tokens, 16384);
 });
+
+test('AgentHub turns bad tool arguments and tool runtime errors into tool results so the model can recover', async () => {
+  const hub = new AgentHub();
+  let calls = 0;
+  let seenToolErrors: string[] = [];
+  const spec: AgentSpec<Record<string, never>, { recovered: boolean }> = {
+    id: 'tool-recovery',
+    title: '工具容错测试',
+    titleEn: 'Tool recovery',
+    maxTurns: 4,
+    outputSchema: z.object({ recovered: z.boolean() }),
+    tools: () => [
+      {
+        name: 'lookup_item',
+        description: 'Lookup by positive id',
+        parameters: z.object({ id: z.number().int().positive() }),
+        readOnly: true,
+        humanLabel: () => 'lookup item',
+        execute: ({ id }) => {
+          if (id === 2) throw new Error('disk busy');
+          return { ok: true, id };
+        },
+      },
+    ],
+    buildPrompt: () => ({ system: 'use lookup_item', user: 'find item' }),
+  };
+
+  const transport = {
+    provider: 'test',
+    async complete(req: { messages: Array<{ role: string; content: string | null }> }) {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          model: 'test-model',
+          latencyMs: 1,
+          message: {
+            role: 'assistant' as const,
+            content: null,
+            tool_calls: [
+              { id: 'bad-arg', type: 'function' as const, function: { name: 'lookup_item', arguments: '{"id": -5}' } },
+              { id: 'boom', type: 'function' as const, function: { name: 'lookup_item', arguments: '{"id": 2}' } },
+            ],
+          },
+        };
+      }
+      seenToolErrors = req.messages.filter((m) => m.role === 'tool').map((m) => m.content ?? '');
+      return {
+        model: 'test-model',
+        latencyMs: 1,
+        message: { role: 'assistant' as const, content: JSON.stringify({ recovered: true }) },
+      };
+    },
+  };
+
+  const res = await hub.run(spec, {}, { projectId: 'sample-project', transport, uiLanguage: 'en' });
+  assert.equal(res.output.recovered, true);
+  assert.equal(calls, 2);
+  assert.equal(seenToolErrors.length, 2);
+  assert.match(seenToolErrors[0], /Invalid arguments for lookup_item/);
+  assert.match(seenToolErrors[1], /lookup_item failed: disk busy/);
+  assert.ok(res.progress.some((step) => step.message.includes('Tool recovery')));
+});
+
+test('AgentHub forces a final JSON-only turn on maxTurns when tools are still active', async () => {
+  const hub = new AgentHub();
+  const seenToolCounts: number[] = [];
+  const spec: AgentSpec<Record<string, never>, { done: string }> = {
+    id: 'forced-final',
+    title: '末轮收口测试',
+    maxTurns: 2,
+    outputSchema: z.object({ done: z.string() }),
+    tools: () => [
+      {
+        name: 'ping',
+        description: 'Ping',
+        parameters: z.object({}),
+        readOnly: true,
+        humanLabel: () => 'ping',
+        execute: () => ({ pong: true }),
+      },
+    ],
+    buildPrompt: () => ({ system: 'ping then answer', user: 'go' }),
+  };
+
+  const transport = {
+    provider: 'test',
+    async complete(req: { tools?: unknown[]; jsonMode?: boolean }) {
+      seenToolCounts.push(req.tools?.length ?? 0);
+      if (seenToolCounts.length === 1) {
+        return {
+          model: 'test-model',
+          latencyMs: 1,
+          message: {
+            role: 'assistant' as const,
+            content: null,
+            tool_calls: [{ id: 'p1', type: 'function' as const, function: { name: 'ping', arguments: '{}' } }],
+          },
+        };
+      }
+      assert.equal(req.jsonMode, true);
+      return {
+        model: 'test-model',
+        latencyMs: 1,
+        message: { role: 'assistant' as const, content: JSON.stringify({ done: 'converged' }) },
+      };
+    },
+  };
+
+  const res = await hub.run(spec, {}, { projectId: 'sample-project', transport });
+  assert.deepEqual(seenToolCounts, [1, 0]);
+  assert.equal(res.output.done, 'converged');
+});
+
+test('AgentHub retries length cut-offs with higher maxTokens instead of silently repairing partial JSON', async () => {
+  const hub = new AgentHub();
+  const spec: AgentSpec<Record<string, never>, { items: string[] }> = {
+    id: 'cutoff-check',
+    title: '截断重试测试',
+    maxTokens: 2048,
+    outputSchema: z.object({ items: z.array(z.string()) }),
+    buildPrompt: () => ({ system: 'return items', user: 'go' }),
+  };
+
+  const seenBudgets: Array<number | undefined> = [];
+  const recoveringTransport = {
+    provider: 'test',
+    async complete(req: { maxTokens?: number }) {
+      seenBudgets.push(req.maxTokens);
+      if (seenBudgets.length === 1) {
+        return {
+          model: 'test-model',
+          latencyMs: 1,
+          finishReason: 'length',
+          message: { role: 'assistant' as const, content: '{"items":["one"' },
+        };
+      }
+      return {
+        model: 'test-model',
+        latencyMs: 1,
+        finishReason: 'stop',
+        message: { role: 'assistant' as const, content: JSON.stringify({ items: ['one', 'two'] }) },
+      };
+    },
+  };
+
+  const ok = await hub.run(spec, {}, { projectId: 'sample-project', transport: recoveringTransport });
+  assert.deepEqual(ok.output.items, ['one', 'two']);
+  assert.equal(seenBudgets[0], 2048);
+  assert.ok((seenBudgets[1] ?? 0) > 2048);
+
+  const alwaysTruncated = {
+    provider: 'test',
+    async complete() {
+      return {
+        model: 'test-model',
+        latencyMs: 1,
+        finishReason: 'length',
+        message: { role: 'assistant' as const, content: '{"items":["partial"' },
+      };
+    },
+  };
+
+  await assert.rejects(
+    () => hub.run(spec, {}, { projectId: 'sample-project', transport: alwaysTruncated, uiLanguage: 'en' }),
+    /cut off by its token limit/,
+  );
+});
+
+test('AgentHub.mapReduce supports allowPartial to keep surviving shards and throws when below minSuccess', async () => {
+  const hub = new AgentHub();
+  const mapSpec: AgentSpec<{ shard: string; fail?: boolean }, { shard: string }> = {
+    id: 'partial-mapper',
+    title: '部分容错映射',
+    titleEn: 'Partial mapper',
+    outputSchema: z.object({ shard: z.string() }),
+    buildPrompt: (input) => ({ system: 'map', user: JSON.stringify(input) }),
+  };
+  const reduceSpec: AgentSpec<{ shards: string[] }, { count: number; shards: string[] }> = {
+    id: 'partial-reducer',
+    title: '部分容错汇总',
+    titleEn: 'Partial reducer',
+    outputSchema: z.object({ count: z.number(), shards: z.array(z.string()) }),
+    buildPrompt: (input) => ({ system: 'reduce', user: JSON.stringify(input) }),
+  };
+
+  const transport = {
+    provider: 'test',
+    async complete(req: { messages: Array<{ role: string; content: string | null }> }) {
+      const payload = JSON.parse(req.messages.filter((m) => m.role === 'user').at(-1)?.content ?? '{}');
+      if ('shard' in payload) {
+        if (payload.fail) throw new Error('shard boom');
+        return {
+          model: 'test-model',
+          latencyMs: 1,
+          message: { role: 'assistant' as const, content: JSON.stringify({ shard: payload.shard }) },
+        };
+      }
+      return {
+        model: 'test-model',
+        latencyMs: 1,
+        message: {
+          role: 'assistant' as const,
+          content: JSON.stringify({ count: payload.shards.length, shards: payload.shards }),
+        },
+      };
+    },
+  };
+
+  const partial = await hub.mapReduce({
+    mapSpec,
+    mapInputs: [{ shard: 'a' }, { shard: 'b', fail: true }, { shard: 'c' }],
+    reduceSpec,
+    buildReduceInput: (mapped) => ({ shards: mapped.map((m) => m.shard) }),
+    allowPartial: { minSuccess: 1 },
+    projectId: 'sample-project',
+    transport,
+    uiLanguage: 'en',
+  });
+  assert.deepEqual(partial.mapIndices, [0, 2]);
+  assert.equal(partial.mapFailures.length, 1);
+  assert.equal(partial.mapFailures[0].index, 1);
+  assert.deepEqual(partial.output.shards, ['a', 'c']);
+
+  await assert.rejects(
+    () =>
+      hub.mapReduce({
+        mapSpec,
+        mapInputs: [{ shard: 'x', fail: true }],
+        reduceSpec,
+        buildReduceInput: (mapped) => ({ shards: mapped.map((m) => m.shard) }),
+        allowPartial: { minSuccess: 1 },
+        projectId: 'sample-project',
+        transport,
+        uiLanguage: 'en',
+      }),
+    /Only 0 of 1 "Partial mapper" tasks succeeded/,
+  );
+});

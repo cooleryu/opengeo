@@ -19,6 +19,15 @@ export interface ModelTransportConfig {
 
 const FALLBACK_CODES = new Set([400, 404, 408, 429, 500, 502, 503, 504]);
 const cleanEnv = (v?: string) => (v ? v.trim().replace(/^["']|["']$/g, '') : '');
+/** Highest output budget a cut-off retry asks for; larger requests risk an HTTP 400 on some providers. */
+export const BOOSTED_TOKEN_CAP = 16_384;
+
+/** One larger output budget after a token-limit cut-off, or null when there is no headroom left. */
+export function boostedTokenBudget(current?: number): number | null {
+  if (current === undefined) return BOOSTED_TOKEN_CAP;
+  if (current >= BOOSTED_TOKEN_CAP) return null;
+  return Math.min(BOOSTED_TOKEN_CAP, Math.max(current * 2, current + 1024));
+}
 /** Assistant turns carry the AI SDK's own copy so reasoning and provider signatures (e.g. Gemini) round-trip. */
 const SDK_MESSAGES = 'sdkMessages';
 
@@ -56,6 +65,7 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
   return {
     provider: config.provider,
     async complete(req: LLMCompletionRequest): Promise<LLMCompletionResult> {
+      const isEn = req.uiLanguage === 'en';
       // The hub validates tool arguments itself, so the SDK only forwards the JSON Schema.
       const tools: ToolSet | undefined = req.tools?.length
         ? Object.fromEntries(req.tools.map((t) => [t.name, { description: t.description, inputSchema: jsonSchema(z.toJSONSchema(t.parameters, { unrepresentable: 'any' }) as JSONSchema7) }]))
@@ -78,7 +88,7 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
                 ? { deepseek: { thinking: { type: 'enabled' as const } } }
                 : structuredProviderOptions[config.provider as keyof typeof structuredProviderOptions]
               : undefined;
-          const maxOutputTokens = useDeepSeekThinking ? Math.max(req.maxTokens ?? 16384, 16384) : req.maxTokens;
+          let maxOutputTokens = useDeepSeekThinking ? Math.max(req.maxTokens ?? 16384, 16384) : req.maxTokens;
           const call = () => generateText({
             model: languageModel,
             messages: toSdkMessages(req.messages),
@@ -92,6 +102,7 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
             abortSignal: controller.signal,
           });
           let result: Awaited<ReturnType<typeof call>> | undefined;
+          let budgetBoosted = false;
           for (let netAttempt = 0; netAttempt < 2 && !result; netAttempt += 1) {
             try {
               result = await call();
@@ -99,16 +110,25 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
               // Truncated JSON is a token-limit cut-off, not a formatting slip; invalid JSON goes back to the hub for repair.
               if (NoObjectGeneratedError.isInstance(callError)) {
                 if (callError.finishReason === 'length') {
+                  // Retry the same model once with more room before giving up on it.
+                  const boosted = budgetBoosted ? null : boostedTokenBudget(maxOutputTokens);
+                  if (boosted !== null) {
+                    budgetBoosted = true;
+                    maxOutputTokens = boosted;
+                    netAttempt -= 1; // a budget retry is not a network retry
+                    continue;
+                  }
                   throw new Error(`Model JSON was cut off (${config.provider}/${model}); no partial result was accepted.`);
                 }
                 return { message: { role: 'assistant', content: callError.text ?? '' }, model: callError.response?.modelId || model,
-                  latencyMs: Date.now() - start, promptTokens: callError.usage?.inputTokens, completionTokens: callError.usage?.outputTokens };
+                  latencyMs: Date.now() - start, promptTokens: callError.usage?.inputTokens, completionTokens: callError.usage?.outputTokens,
+                  ...(callError.finishReason ? { finishReason: callError.finishReason } : {}) };
               }
               const isNetworkError = !APICallError.isInstance(callError) || callError.statusCode === undefined;
               if (controller.signal.aborted || netAttempt === 1 || !isNetworkError) throw callError;
             }
           }
-          if (!result) throw new Error('模型调用失败。');
+          if (!result) throw new Error(isEn ? 'The model call failed.' : '模型调用失败。');
           const toolCalls: ToolCallRequest[] = result.toolCalls.map((c) => ({ id: c.toolCallId, type: 'function', function: { name: c.toolName, arguments: JSON.stringify(c.input ?? {}) } }));
           return {
             message: { role: 'assistant', content: result.text || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}), [SDK_MESSAGES]: result.response.messages },
@@ -116,13 +136,16 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
             latencyMs: Date.now() - start,
             promptTokens: result.usage.inputTokens,
             completionTokens: result.usage.outputTokens,
+            ...(result.finishReason ? { finishReason: result.finishReason } : {}),
           };
         } catch (error) {
-          if (req.signal?.aborted) throw new Error('模型请求已取消。');
+          if (req.signal?.aborted) throw new Error(isEn ? 'The model request was cancelled.' : '模型请求已取消。');
           const status = APICallError.isInstance(error) ? error.statusCode : undefined;
           if (status !== undefined) {
             if (hasFallback && FALLBACK_CODES.has(status)) continue;
-            throw new Error(`模型服务返回 HTTP ${status}（${config.provider}/${model}）。`);
+            throw new Error(isEn
+              ? `The model service returned HTTP ${status} (${config.provider}/${model}).`
+              : `模型服务返回 HTTP ${status}（${config.provider}/${model}）。`);
           }
           if (hasFallback) continue;
           if (error instanceof Error) {
@@ -130,13 +153,13 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
             const detail = cause?.code || cause?.message;
             throw new Error(detail ? `${error.message} (${detail})` : error.message);
           }
-          throw new Error('模型调用失败。');
+          throw new Error(isEn ? 'The model call failed.' : '模型调用失败。');
         } finally {
           clearTimeout(timer);
           req.signal?.removeEventListener('abort', onAbort);
         }
       }
-      throw new Error('所有候选模型均暂不可用，请稍后重试。');
+      throw new Error(isEn ? 'No candidate model is available right now. Please try again later.' : '所有候选模型均暂不可用，请稍后重试。');
     },
   };
 }

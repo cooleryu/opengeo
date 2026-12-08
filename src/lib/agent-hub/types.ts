@@ -32,6 +32,8 @@ export interface LLMCompletionRequest {
   /** When true, allows provider reasoning/thinking (e.g. DeepSeek thinking) in jsonMode. */
   thinking?: boolean;
   signal?: AbortSignal;
+  /** Language for user-visible transport errors; omitted keeps the original Chinese messages. */
+  uiLanguage?: 'en' | 'zh';
 }
 
 export interface LLMCompletionResult {
@@ -40,6 +42,8 @@ export interface LLMCompletionResult {
   latencyMs: number;
   promptTokens?: number;
   completionTokens?: number;
+  /** Provider finish reason when known (`length` means the token limit cut the reply off). */
+  finishReason?: string;
 }
 
 export interface LLMTransport {
@@ -51,6 +55,8 @@ export interface LLMTransport {
 export interface AgentSpec<TInput, TOutput> {
   id: string;
   title: string;
+  /** English display name for progress lines when the run's uiLanguage is English. */
+  titleEn?: string;
   role?: 'default' | 'fast';
   /** Enables DeepSeek thinking mode for deep creative/comparison writing (pair with >= 6000 maxTokens). */
   thinking?: boolean;
@@ -61,6 +67,11 @@ export interface AgentSpec<TInput, TOutput> {
   buildPrompt: (input: TInput, ctx: AgentRunContext) => { system: string; user: string };
   tools?: (input: TInput, ctx: AgentRunContext) => AgentTool<any>[];
   validate?: (output: TOutput, input: TInput, ctx: AgentRunContext) => string | null;
+  /**
+   * Last resort once corrections are used up: return a reduced output that passes `validate`
+   * (for example, drop the items that failed), or null to fail the run as before.
+   */
+  salvage?: (output: TOutput, input: TInput, ctx: AgentRunContext) => TOutput | null;
 }
 
 export interface HumanProgressStep { at: string; agentId: string; kind: 'start' | 'tool' | 'done' | 'retry' | 'error'; message: string }
