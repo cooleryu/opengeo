@@ -93,8 +93,14 @@ function documentFromPage(source: PublicSource, fallbackTitle: string): ReadDocu
       doc.querySelector('#challenge-form, #cf-challenge-running, .g-recaptcha')) {
       throw new PublicSourceError('page_unreadable', { reason: 'login_or_blocked' });
     }
-    // Preserve real navigation links for the discovery step, without executing page code.
-    const navigationLinks: string[] = [];
+    // Preserve unique navigation & footer links, prioritizing buyer-evaluation pages before capping.
+    const navigationLinks = new Map<string, { link: string; priority: number }>();
+    const navPriority = (u: URL, text: string): number => {
+      const hay = `${u.pathname} ${text}`.toLowerCase();
+      if (/(?:^|\/)(?:pricing|plans?)(?:\/|$)|\bpricing\b|\bplans?\b/.test(hay)) return 0;
+      if (/(?:^|\/)(?:integrations?|features?|docs?|documentation|use-cases?|customers?|solutions?)(?:\/|$)/.test(hay)) return 1;
+      return 2;
+    };
     doc.querySelectorAll('a[href]').forEach(node => {
       try {
         const url = new URL(node.getAttribute('href')!, source.url);
@@ -102,7 +108,11 @@ function documentFromPage(source: PublicSource, fallbackTitle: string): ReadDocu
         const label = (node.textContent ?? '').trim().slice(0, 160);
         if (!label) return;
         const link = `[${label}](${url.href})`;
-        if (node.closest('nav, header, footer') && navigationLinks.length < 20) navigationLinks.push(link);
+        if (node.closest('nav, header, footer')) {
+          const priority = navPriority(url, label);
+          const prev = navigationLinks.get(url.href);
+          if (!prev || priority < prev.priority) navigationLinks.set(url.href, { link, priority });
+        }
         node.textContent = link;
       } catch { /* Invalid links cannot be read. */ }
     });
@@ -113,7 +123,13 @@ function documentFromPage(source: PublicSource, fallbackTitle: string): ReadDocu
     if (markdown.length < 120 || (/sign in|log in|登录|登陆|验证码/i.test(title) && markdown.length < 800)) {
       throw new PublicSourceError('not_enough_public_text');
     }
-    if (navigationLinks.length) markdown += '\n\n' + [...new Set(navigationLinks)].join('\n');
+    if (navigationLinks.size) {
+      const pickedLinks = [...navigationLinks.values()]
+        .sort((a, b) => a.priority - b.priority)
+        .slice(0, 30)
+        .map(item => item.link);
+      markdown += '\n\n' + pickedLinks.join('\n');
+    }
     return { title: title.slice(0, 200), url: source.url, markdown, readAt: source.readAt, type: 'website' };
   } finally { dom.window.close(); }
 }

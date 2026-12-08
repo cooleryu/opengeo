@@ -1,4 +1,11 @@
+import {
+  fetchCompetitorSitemapTopics,
+  sanitizeCompetitorDomain,
+  slugToTopic,
+} from './demand-signals-sitemap';
 import type { QuestionDemandSignal, QuestionDemandSignalSource } from './question-types';
+
+export { sanitizeCompetitorDomain, slugToTopic };
 
 export interface CompetitorSeed { name: string; domain?: string; }
 
@@ -30,34 +37,6 @@ const cleanKeyword = (raw: string) => raw.replace(/\s+/g, ' ').trim().slice(0, 2
 const normalizeKey = (raw: string) =>
   raw.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 
-export function sanitizeCompetitorDomain(raw: string | undefined): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed || /\s/.test(trimmed)) return null;
-  let host = trimmed;
-  try {
-    const url = trimmed.includes('://') ? new URL(trimmed) : new URL(`https://${trimmed}`);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
-    host = url.hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-  host = host.replace(/^www\./, '');
-  // Basic SSRF guard: require a public-looking multi-label hostname, never IPs or local hosts.
-  if (
-    !host.includes('.') ||
-    host === 'localhost' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ||
-    host.includes(':') ||
-    !/^[a-z0-9.-]+$/.test(host)
-  ) {
-    return null;
-  }
-  return host;
-}
-
 async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
@@ -82,19 +61,6 @@ async function safeFetchJson(fetcher: typeof fetch, url: string, init: RequestIn
     return { ok: true, data: await res.json() };
   } catch {
     return { ok: false, data: null };
-  }
-}
-
-async function safeFetchText(fetcher: typeof fetch, url: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{ ok: boolean; text: string | null }> {
-  try {
-    const res = await fetcher(url, {
-      headers: { 'User-Agent': USER_AGENT, Accept: 'text/plain, application/xml, text/xml;q=0.9, */*;q=0.1' },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) return { ok: false, text: null };
-    return { ok: true, text: (await res.text()).slice(0, 600_000) };
-  } catch {
-    return { ok: false, text: null };
   }
 }
 
@@ -189,97 +155,6 @@ function extractCompetitorCandidatesFromSuggestions(suggestions: string[], known
     .slice(0, 4);
 }
 
-export function slugToTopic(rawUrl: string): string | null {
-  try {
-    const url = new URL(rawUrl);
-    const segments = url.pathname.split('/').filter(Boolean);
-    if (!segments.length) return null;
-    const last = decodeURIComponent(segments[segments.length - 1])
-      .replace(/\.(html?|php|aspx?|md)$/i, '')
-      .replace(/[-_]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (last.length < 4 || last.length > 120) return null;
-    if (/^(index|home|page|blog|posts|category|tag|author|privacy|terms|contact|about|login|signup)$/i.test(last)) return null;
-    if (/^\d+$/.test(last)) return null;
-    return last;
-  } catch {
-    return null;
-  }
-}
-
-async function fetchCompetitorSitemapTopics(fetcher: typeof fetch, domain: string): Promise<{ ok: boolean; topics: { topic: string; url: string }[] }> {
-  const sitemapCandidates: string[] = [];
-  const robotsRes = await safeFetchText(fetcher, `https://${domain}/robots.txt`, 5000);
-  let anyFetchOk = robotsRes.ok;
-  if (robotsRes.text) {
-    for (const match of robotsRes.text.matchAll(/^\s*sitemap:\s*(https?:\/\/\S+)/gim)) {
-      const candidate = match[1].trim();
-      if (!sitemapCandidates.includes(candidate)) sitemapCandidates.push(candidate);
-    }
-  }
-  for (const fallback of [`https://${domain}/sitemap.xml`, `https://${domain}/sitemap_index.xml`, `https://www.${domain}/sitemap.xml`]) {
-    if (!sitemapCandidates.includes(fallback)) sitemapCandidates.push(fallback);
-  }
-
-  let pageUrls: string[] = [];
-  for (const smUrl of sitemapCandidates.slice(0, 4)) {
-    const xmlRes = await safeFetchText(fetcher, smUrl, 6000);
-    if (xmlRes.ok) anyFetchOk = true;
-    const xml = xmlRes.text;
-    if (!xml || !xml.includes('<loc>')) continue;
-    const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map(m => m[1].trim());
-    if (!locs.length) continue;
-    const subSitemaps = locs.filter(l => /\.xml(?:\?.*)?$/i.test(l));
-    if (subSitemaps.length > 0 && subSitemaps.length >= locs.length * 0.6) {
-      const prioritized = [
-        ...subSitemaps.filter(s => /compare|vs|alt|pricing|product|post|blog|tool|guide|page/i.test(s)),
-        ...subSitemaps.filter(s => !/compare|vs|alt|pricing|product|post|blog|tool|guide|page/i.test(s)),
-      ].slice(0, 3);
-      for (const sub of prioritized) {
-        const subRes = await safeFetchText(fetcher, sub, 5000);
-        if (subRes.ok) anyFetchOk = true;
-        if (!subRes.text) continue;
-        for (const m of subRes.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) pageUrls.push(m[1].trim());
-      }
-    } else {
-      pageUrls = locs;
-    }
-    if (pageUrls.length) break;
-  }
-
-  // Prioritize comparison/alternative/pricing pages clearly above generic blog posts, dedupe by slug topic
-  const highIntent = pageUrls.filter(u =>
-    /\/(vs|compare|comparison|alternative|alternatives|pricing|plans|integrations|tools|guides?|blog|use-cases?|solutions?)(?:\/|$)/i.test(u)
-  );
-  const pool = highIntent.length >= 5 ? highIntent : pageUrls;
-  const seen = new Set<string>();
-  const out: { topic: string; url: string }[] = [];
-  const scored = pool
-    .map(url => {
-      const topic = slugToTopic(url);
-      if (!topic) return null;
-      let rank = 1;
-      if (/\/(vs|compare|comparison|alternative|alternatives|pricing)(?:\/|$)/i.test(url)) rank += 6;
-      else if (/\b(vs|alternative|alternatives|best|pricing|how to)\b/i.test(topic)) rank += 4;
-      if (/\/(tools|guides?|integrations|use-cases?|solutions?)(?:\/|$)/i.test(url)) rank += 2;
-      if (/\/blog\//i.test(url)) rank -= 2;
-      if (/\.(md|xml|json)$/i.test(url)) rank -= 2;
-      return { topic, url, rank };
-    })
-    .filter((x): x is { topic: string; url: string; rank: number } => Boolean(x))
-    .sort((a, b) => b.rank - a.rank);
-
-  for (const item of scored) {
-    const key = normalizeKey(item.topic);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push({ topic: item.topic, url: item.url });
-    if (out.length >= 15) break;
-  }
-  return { ok: anyFetchOk, topics: out };
-}
-
 async function fetchHnTopics(fetcher: typeof fetch, query: string): Promise<{ ok: boolean; stories: { title: string; url: string; points: number }[] }> {
   const url = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(query)}&tags=story&hitsPerPage=6`;
   const res = await safeFetchJson(fetcher, url);
@@ -361,8 +236,9 @@ function computeSignalScore(sig: {
   kd?: number;
   intent?: string;
   competitorRank?: number;
+  urlIntentBonus?: number;
 }): number {
-  let score = SOURCE_PRIORITY[sig.source] * 10 + (sig.sources.length - 1) * 18;
+  let score = SOURCE_PRIORITY[sig.source] * 10 + (sig.sources.length - 1) * 18 + (sig.urlIntentBonus ?? 0) * 2;
   const lower = sig.keyword.toLowerCase();
 
   // High-intent commercial & problem patterns
@@ -428,6 +304,7 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
     competitorDomain?: string;
     competitorRank?: number;
     url?: string;
+    urlIntentBonus?: number;
   };
 
   const pool = new Map<string, MutableSignal>();
@@ -456,6 +333,9 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
       existing.competitorRank = entry.competitorRank;
     }
     if (entry.url && !existing.url) existing.url = entry.url;
+    if (entry.urlIntentBonus !== undefined && (existing.urlIntentBonus === undefined || entry.urlIntentBonus > existing.urlIntentBonus)) {
+      existing.urlIntentBonus = entry.urlIntentBonus;
+    }
   };
 
   const competitors = (input.competitors ?? []).slice(0, 4);
@@ -473,14 +353,15 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
   for (const suggestion of allAutocomplete) upsert({ source: 'google_autocomplete', keyword: suggestion });
   const discoveredCompetitors = extractCompetitorCandidatesFromSuggestions(allAutocomplete, knownCompetitorKeys);
 
-  // Track A2: Competitor robots.txt / Sitemap topics
-  const sitemapResults = await mapWithConcurrency(validDomains, 3, async domain => ({ domain, ...(await fetchCompetitorSitemapTopics(fetcher, domain)) }));
+  // Track A2: Competitor robots.txt / Sitemap topics (production uses SSRF-guarded readPublicSource)
+  const sitemapFetcher = input.fetcher ?? null;
+  const sitemapResults = await mapWithConcurrency(validDomains, 3, async domain => ({ domain, ...(await fetchCompetitorSitemapTopics(sitemapFetcher, domain)) }));
   const failedDomains = sitemapResults.filter(r => !r.ok).map(r => r.domain);
   if (failedDomains.length > 0) warnings.push(`Competitor sitemap fetch failed for: ${failedDomains.join(', ')}.`);
   let competitorSignalsFound = 0;
   for (const { domain, topics } of sitemapResults) {
     for (const item of topics) {
-      upsert({ source: 'competitor_sitemap', keyword: item.topic, competitorDomain: domain, url: item.url });
+      upsert({ source: 'competitor_sitemap', keyword: item.topic, competitorDomain: domain, url: item.url, urlIntentBonus: item.urlIntentBonus });
       competitorSignalsFound++;
     }
   }
@@ -617,6 +498,7 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
         kd: entry.kd,
         intent: entry.intent,
         competitorRank: entry.competitorRank,
+        urlIntentBonus: entry.urlIntentBonus,
       });
       return {
         id: '',

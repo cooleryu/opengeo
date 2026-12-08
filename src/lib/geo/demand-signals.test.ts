@@ -338,3 +338,45 @@ test('collectDemandSignals records warnings on free-track fetch failures and ran
   assert.ok(compareIdx >= 0 && (blogIdx < 0 || compareIdx < blogIdx));
   assert.ok(pricingIdx >= 0 && (blogIdx < 0 || pricingIdx < blogIdx));
 });
+
+test('competitor sitemap blocks private/loopback SSRF URLs, warns when robots 200 masks failed sitemaps, and keeps URL intent bonus in final ranking', async () => {
+  const seenUrls: string[] = [];
+  const ssrfFetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    seenUrls.push(url);
+    if (url.startsWith('https://suggestqueries.google.com/')) return jsonResponse(['q', []]);
+    if (url === 'https://evil.example/robots.txt') {
+      return textResponse('User-agent: *\nSitemap: http://127.0.0.1:8080/internal.xml\nSitemap: https://evil.example/sitemap.xml\n');
+    }
+    return textResponse('not found', 404);
+  };
+  const ssrfRes = await collectDemandSignals({
+    seeds: ['team wiki'],
+    competitors: [{ name: 'Evil', domain: 'evil.example' }],
+    includeHn: false,
+    fetcher: ssrfFetcher,
+  });
+  assert.equal(seenUrls.some((u) => u.includes('127.0.0.1')), false, 'must never fetch private sitemap URL from robots.txt');
+  assert.ok(ssrfRes.warnings.some((w) => /sitemap/i.test(w) && w.includes('evil.example')), 'robots 200 must not mask failed sitemaps');
+
+  const tieFetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith('https://suggestqueries.google.com/')) return jsonResponse(['q', []]);
+    if (url === 'https://acme.example/robots.txt') return textResponse('Sitemap: https://acme.example/sitemap.xml\n');
+    if (url === 'https://acme.example/sitemap.xml') {
+      return textResponse(
+        '<urlset><url><loc>https://acme.example/blog/annual-update</loc></url><url><loc>https://acme.example/compare/zebra-suite</loc></url></urlset>',
+      );
+    }
+    return textResponse('', 404);
+  };
+  const tieRes = await collectDemandSignals({
+    seeds: ['workspace'],
+    competitors: [{ name: 'Acme', domain: 'acme.example' }],
+    includeHn: false,
+    fetcher: tieFetcher,
+  });
+  const cmpIdx = tieRes.signals.findIndex((s) => s.keyword === 'zebra suite');
+  const blogIdx = tieRes.signals.findIndex((s) => s.keyword === 'annual update');
+  assert.ok(cmpIdx >= 0 && blogIdx >= 0 && cmpIdx < blogIdx, '/compare URL intent bonus must outrank /blog/ even when blog sorts earlier alphabetically');
+});

@@ -233,3 +233,32 @@ test('long website homepages retain footer pricing and integration links and rea
   assert.equal(result.documents[0].url, 'https://acme-saas.example/');
   assert.equal(result.documents.length, 3);
 });
+
+test('search results matching a linked /pricing URL never downgrade its linked provenance before the deterministic pricing read', async () => {
+  const initial = document('Homepage body text.\n\n[Pricing](/pricing)\n', { url: 'https://beta-saas.example/' });
+  const reads: string[] = [];
+  let round = 0;
+  const model: GeoStructuredModel = {
+    async generateObject(input) {
+      const ctx = contextOf(input);
+      if (ctx.allowedReadUrls) {
+        round += 1;
+        if (round === 1) return { readUrls: [], searchQueries: ['beta-saas pricing'], done: false };
+        return { readUrls: [], searchQueries: [], done: true };
+      }
+      return { relations: [] };
+    },
+  };
+  await discoverProjectResearch({
+    documents: [initial],
+    notes: '',
+    maxReads: 4,
+    model,
+    search: async () => [{ url: 'https://beta-saas.example/pricing', title: 'Beta Pricing' }],
+    readDocument: async (url) => {
+      reads.push(url);
+      return { title: 'Pricing', url, markdown: 'Starter $12/mo, Team $29/mo.', readAt, type: 'website' };
+    },
+  });
+  assert.deepEqual(reads, ['https://beta-saas.example/pricing']);
+});

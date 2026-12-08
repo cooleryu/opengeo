@@ -3,7 +3,12 @@ import path from 'node:path';
 import type { HumanProgressStep } from '../../agent-hub';
 import { resolveProjectUiLanguage } from '../i18n';
 import { loadProjectSeed } from '../project-data';
-import { auditShotsDirectory, isPublicRenderableUrl } from './page-audit-web';
+import {
+  assertPublicPlaywrightUrl,
+  auditShotsDirectory,
+  installPublicEgressRoute,
+  isPublicRenderableUrl,
+} from './page-audit-web';
 
 export interface ScreenshotTargetFinding {
   id: string;
@@ -74,8 +79,16 @@ export async function captureLiveWebSectionScreenshots(
   targetUrl: string,
   findings: ScreenshotTargetFinding[],
   onProgress?: (step: HumanProgressStep) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
-  if (!isPublicRenderableUrl(targetUrl) || !findings.length) return;
+  if (!isPublicRenderableUrl(targetUrl) || !findings.length || signal?.aborted) return;
+  const isGitHub = /(?:^|\.)github\.com$/i.test(new URL(targetUrl).hostname);
+  const renderUrl = isGitHub
+    ? targetUrl.replace(/\/blob\/[^/]+\/README\.md$/i, '')
+    : targetUrl;
+  const safeUrl = await assertPublicPlaywrightUrl(renderUrl);
+  if (!safeUrl || signal?.aborted) return;
+
   let browser: { close: () => Promise<void> } | null = null;
   try {
     let uiLanguage: 'en' | 'zh' = 'zh';
@@ -99,6 +112,7 @@ export async function captureLiveWebSectionScreenshots(
       { headless: true, channel: 'chrome' as const },
       { headless: true, channel: 'msedge' as const },
     ]) {
+      if (signal?.aborted) return;
       try {
         launched = await pw.chromium.launch(launchOpts);
         break;
@@ -106,25 +120,22 @@ export async function captureLiveWebSectionScreenshots(
         // Try next available system Chromium channel
       }
     }
-    if (!launched) return;
+    if (!launched || signal?.aborted) return;
     browser = launched;
     const context = await launched.newContext({
       viewport: { width: 1280, height: 900 },
       deviceScaleFactor: 2,
     });
     const page = await context.newPage();
+    await installPublicEgressRoute(page);
 
-    const isGitHub = /(?:^|\.)github\.com$/i.test(new URL(targetUrl).hostname);
-    // For GitHub root README.md blob URLs, the repo homepage renders the README cleanly in context
-    const renderUrl = isGitHub
-      ? targetUrl.replace(/\/blob\/[^/]+\/README\.md$/i, '')
-      : targetUrl;
-
-    await page.goto(renderUrl, { waitUntil: 'domcontentloaded', timeout: 18_000 });
+    await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 18_000 });
+    if (signal?.aborted) return;
     if (isGitHub) {
       await page.waitForSelector('article.markdown-body', { timeout: 10_000 }).catch(() => {});
     }
     await page.waitForTimeout(800);
+    if (signal?.aborted) return;
     // Scroll once through the page so lazily rendered sections exist before we search for text.
     await page
       .evaluate(async () => {
@@ -143,12 +154,16 @@ export async function captureLiveWebSectionScreenshots(
     fs.mkdirSync(outDir, { recursive: true });
 
     for (const finding of findings) {
+      if (signal?.aborted) return;
       // Ordered search texts: quote prefix(40) -> prefix(24) -> suffix(40) -> section heading.
       const needles = buildScreenshotNeedles(finding.anchorQuote, finding.sectionHeading);
       if (!needles.length) continue;
+      const headingHint = normalizeScreenshotText(
+        finding.sectionHeading.replace(/^Opening\s*\/\s*|^顶部介绍\s*·\s*/i, '').replace(/^#+\s*/, ''),
+      );
 
       const box = await page.evaluate(
-        ({ needles: searchTexts, ghMode }) => {
+        ({ needles: searchTexts, ghMode, headingText }) => {
           document.querySelectorAll('[data-opengeo-audit-ring]').forEach((el) => {
             const htmlEl = el as HTMLElement;
             htmlEl.style.outline = '';
@@ -169,13 +184,37 @@ export async function captureLiveWebSectionScreenshots(
             : 'section, header, main > div, article, table, ul, ol, h1, h2, h3, h4, p';
           const candidates = Array.from(root.querySelectorAll(selector));
 
+          // Locate the finding's heading Y position (if present) so repeated quotes prefer the right section.
+          let headingTop: number | null = null;
+          let headingContainer: Element | null = null;
+          if (headingText && headingText.length >= 4) {
+            for (const h of Array.from(root.querySelectorAll('h1, h2, h3, h4'))) {
+              const hTxt = (h.textContent || '')
+                .replace(/[\u200B-\u200D\uFEFF]/g, '')
+                .replace(/\u00A0/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toLowerCase();
+              if (hTxt && hTxt.includes(headingText)) {
+                const hr = h.getBoundingClientRect();
+                if (hr.width > 20 && hr.height > 8) {
+                  headingTop = hr.top + window.scrollY;
+                  headingContainer = h.closest('section, article, main > div');
+                  break;
+                }
+              }
+            }
+          }
+
           // Avoid named inner functions inside page.evaluate so tsx/esbuild keepNames never injects __name().
           let best: HTMLElement | null = null;
           let matchedBy: 'quote' | 'heading' = 'quote';
           for (const needle of searchTexts) {
             if (needle.text.length < 4) continue;
             let tightest: HTMLElement | null = null;
+            let bestInSection = false;
             let bestArea = Infinity;
+            let bestDist = Infinity;
             for (const el of candidates) {
               const htmlEl = el as HTMLElement;
               const rect = htmlEl.getBoundingClientRect();
@@ -191,8 +230,20 @@ export async function captureLiveWebSectionScreenshots(
                 .toLowerCase();
               if (!txt || !txt.includes(needle.text)) continue;
               const area = rect.width * rect.height;
-              if (area < bestArea) {
+              const elTop = rect.top + window.scrollY;
+              const inSection = Boolean(
+                (headingContainer && headingContainer.contains(htmlEl)) ||
+                  (headingTop !== null && elTop >= headingTop - 40 && elTop <= headingTop + 1400),
+              );
+              const dist = headingTop !== null ? Math.abs(elTop - headingTop) : 0;
+              const betterScope = inSection && !bestInSection;
+              const sameScope = inSection === bestInSection;
+              const betterFit =
+                sameScope && (area < bestArea || (Math.abs(area - bestArea) < 400 && dist < bestDist));
+              if (betterScope || betterFit) {
+                bestInSection = inSection;
                 bestArea = area;
+                bestDist = dist;
                 tightest = htmlEl;
               }
             }
@@ -248,7 +299,7 @@ export async function captureLiveWebSectionScreenshots(
             matchedBy,
           };
         },
-        { needles, ghMode: isGitHub },
+        { needles, ghMode: isGitHub, headingText: headingHint },
       ).catch(() => null);
 
       // Keep the crop inside the 1280x900 viewport; skip slivers rather than saving a broken image.

@@ -179,10 +179,18 @@ export class AgentHub {
       return { output, model: activeModel, progress: progressAspect.steps, telemetry: telemetryAspect.records[0] };
     };
 
+    const checkAborted = () => {
+      if (ctx.signal?.aborted) {
+        throw new Error(isEn ? 'The task was cancelled.' : '任务已取消。');
+      }
+    };
+
     try {
+      checkAborted();
       for (const a of aspects) await a.beforeRun?.({ agentId: spec.id, title, projectId: ctx.projectId });
 
       for (let turn = 1; turn <= maxTurns; turn += 1) {
+        checkAborted();
         // The last turn of a multi-turn tool agent is a forced final answer: no more tools, JSON only.
         const finalForcedTurn = turn === maxTurns && maxTurns > 1 && tools.length > 0 && !forceJsonOnly;
         if (finalForcedTurn) {
@@ -214,6 +222,7 @@ export class AgentHub {
         if (res.message.tool_calls?.length) {
           messages.push(res.message);
           for (const call of res.message.tool_calls) {
+            checkAborted();
             const tool = toolMap.get(call.function.name);
             if (!tool) {
               messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: '未知工具' }) });

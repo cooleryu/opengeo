@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import { answerAuditorAgent } from '../geo/agents/auditor-agent';
 import { createProjectInspectionTools } from '../geo/agents/project-tools';
-import { AgentHub, createModelTransport, type AgentSpec } from './index';
+import { AgentHub, createModelTransport, resolveAgentTransport, type AgentSpec } from './index';
 
 test('model transport falls back to the next model on HTTP 503 and keeps the SDK turn for round trips', async () => {
   const attemptedModels: string[] = [];
@@ -630,4 +630,167 @@ test('AgentHub.mapReduce supports allowPartial to keep surviving shards and thro
       }),
     /Only 0 of 1 "Partial mapper" tasks succeeded/,
   );
+});
+
+test('resolveAgentTransport never leaks OPENGEO_LLM_API_KEY to DeepSeek and rejects missing explicit provider', () => {
+  const prev = {
+    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    OPENGEO_LLM_API_KEY: process.env.OPENGEO_LLM_API_KEY,
+    OPENGEO_LLM_BASE_URL: process.env.OPENGEO_LLM_BASE_URL,
+    OPENGEO_LLM_MODEL: process.env.OPENGEO_LLM_MODEL,
+  };
+  try {
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    process.env.OPENGEO_LLM_API_KEY = 'sk-third-party-secret';
+    process.env.OPENGEO_LLM_BASE_URL = 'https://proxy.example.com/v1';
+    delete process.env.OPENGEO_LLM_MODEL;
+
+    // Explicit deepseek request must fail locally rather than sending OPENGEO_LLM_API_KEY to api.deepseek.com
+    assert.throws(
+      () => resolveAgentTransport('default', 'deepseek'),
+      (err: unknown) => /DeepSeek/.test(String((err as { code?: string })?.code ?? (err as Error)?.message ?? '')),
+    );
+    // Unconfigured OPENGEO_LLM_MODEL must NOT fall through to DeepSeek either
+    assert.throws(
+      () => resolveAgentTransport('default'),
+      (err: unknown) => /尚未配置/.test(String((err as { code?: string })?.code ?? (err as Error)?.message ?? '')),
+    );
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('createModelTransport strips SDK-synthesized tool-error messages on invalid tool calls, honors pre-aborted signals, and sums cut-off retry usage', async () => {
+  // 1. Pre-aborted signal must fail immediately without calling fetchImpl
+  let abortedCalls = 0;
+  const abortTransport = createModelTransport({
+    provider: 'deepseek',
+    baseURL: 'https://api.deepseek.com',
+    apiKey: 'synthetic-key',
+    models: ['deepseek-flash'],
+    fetchImpl: async () => {
+      abortedCalls += 1;
+      throw new Error('should not be called');
+    },
+  });
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    () => abortTransport.complete({ messages: [{ role: 'user', content: 'hi' }], signal: ac.signal, uiLanguage: 'en' }),
+    /cancelled/i,
+  );
+  assert.equal(abortedCalls, 0);
+
+  // 2. Real AI SDK transport recovery after invalid tool call sends strictly ONE tool message per tool_call_id
+  const hub = new AgentHub();
+  const capturedPayloads: Array<{ messages: Array<{ role: string; tool_call_id?: string }> }> = [];
+  let turnNum = 0;
+  const sdkTransport = createModelTransport({
+    provider: 'deepseek',
+    baseURL: 'https://api.deepseek.com',
+    apiKey: 'synthetic-key',
+    models: ['deepseek-flash'],
+    fetchImpl: async (_url: unknown, init?: RequestInit) => {
+      turnNum += 1;
+      const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; tool_call_id?: string }> };
+      capturedPayloads.push(body);
+      if (turnNum === 1) {
+        return new Response(
+          JSON.stringify({
+            model: 'deepseek-flash',
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'tool_calls',
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    { id: 'call_bad_1', type: 'function', function: { name: 'unknown_tool', arguments: '{"x":1}' } },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'deepseek-flash',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"ok":true}' } }],
+          usage: { prompt_tokens: 150, completion_tokens: 15 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+
+  const spec: AgentSpec<Record<string, never>, { ok: boolean }> = {
+    id: 'sdk-tool-dedup',
+    title: 'SDK dedup check',
+    maxTurns: 3,
+    outputSchema: z.object({ ok: z.boolean() }),
+    tools: () => [
+      {
+        name: 'real_tool',
+        description: 'Real tool',
+        parameters: z.object({ q: z.string() }),
+        readOnly: true,
+        humanLabel: () => 'real',
+        execute: () => ({ ok: true }),
+      },
+    ],
+    buildPrompt: () => ({ system: 'test', user: 'go' }),
+  };
+
+  const runRes = await hub.run(spec, {}, { projectId: 'sample-project', transport: sdkTransport, uiLanguage: 'en' });
+  assert.equal(runRes.output.ok, true);
+  assert.equal(capturedPayloads.length, 2);
+  const turn2ToolMsgs = capturedPayloads[1].messages.filter((m) => m.role === 'tool');
+  assert.equal(turn2ToolMsgs.length, 1, 'must send exactly one tool response for call_bad_1');
+  assert.equal(turn2ToolMsgs[0].tool_call_id, 'call_bad_1');
+
+  // 3. Length cut-off retry inside createModelTransport accumulates first attempt token usage
+  let jsonAttempt = 0;
+  const retryTransport = createModelTransport({
+    provider: 'deepseek',
+    baseURL: 'https://api.deepseek.com',
+    apiKey: 'synthetic-key',
+    models: ['deepseek-flash'],
+    fetchImpl: async () => {
+      jsonAttempt += 1;
+      if (jsonAttempt === 1) {
+        return new Response(
+          JSON.stringify({
+            model: 'deepseek-flash',
+            choices: [{ index: 0, finish_reason: 'length', message: { role: 'assistant', content: '{"ok":' } }],
+            usage: { prompt_tokens: 80, completion_tokens: 40 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'deepseek-flash',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"ok":true}' } }],
+          usage: { prompt_tokens: 90, completion_tokens: 25 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+  const retryRes = await retryTransport.complete({
+    messages: [{ role: 'user', content: 'return json' }],
+    jsonMode: true,
+    maxTokens: 1024,
+  });
+  assert.equal(retryRes.promptTokens, 170);
+  assert.equal(retryRes.completionTokens, 65);
 });

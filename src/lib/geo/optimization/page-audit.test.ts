@@ -1060,3 +1060,53 @@ test('computeCompetitorPosition and verifyCompetitorQuotes work on Chinese prose
   assert.equal(verified[1].position, 2);
 });
 
+test('isPublicRenderableUrl blocks private hosts, extractStructuredMarkdownFromHtml keeps repeated tier features, and buildSiteFacts prefers live pricing over stale saved assets', async () => {
+  const { isPublicRenderableUrl } = await import('./page-audit-web');
+  assert.equal(isPublicRenderableUrl('http://127.0.0.1:3000/secret'), false);
+  assert.equal(isPublicRenderableUrl('http://localhost:8080/admin'), false);
+  assert.equal(isPublicRenderableUrl('https://www.acme.example/pricing'), true);
+
+  const pricingHtml = `
+    <main>
+      <h1>Pricing</h1>
+      <h2>Starter</h2>
+      <ul><li>Priority email support</li><li>$10/mo</li></ul>
+      <h2>Business</h2>
+      <ul><li>Priority email support</li><li>$25/mo</li></ul>
+    </main>
+  `;
+  const md = extractStructuredMarkdownFromHtml(pricingHtml, 'https://www.acme.example/pricing');
+  const supportMatches = md.match(/Priority email support/g) ?? [];
+  assert.equal(supportMatches.length, 2, 'repeated features across pricing tiers must not be dropped');
+
+  const facts = await buildSiteFacts('sample-project', {
+    targetUrl: 'https://www.acme.example/',
+    assets: [
+      {
+        id: 'stale-pricing',
+        ownership: 'owned',
+        type: 'landing_page',
+        language: 'en',
+        status: 'published',
+        title: 'Pricing',
+        summary: 'Old pricing',
+        publishedAt: '2025-01-01',
+        evidencePaths: [],
+        publicUrl: 'https://www.acme.example/pricing',
+        sourcePath: '',
+        markdown: '## Pricing\n- Old legacy price $5/mo.',
+      },
+    ],
+    reader: async (url) => {
+      if (url === 'https://www.acme.example/') {
+        return { url, text: '<html><body><nav><a href="/pricing">Pricing</a></nav></body></html>' };
+      }
+      return { url, text: '<main><h1>Pricing</h1><p>Current Pro plan costs $19/mo.</p></main>' };
+    },
+  });
+  const pricingPage = facts.find((p) => p.url.endsWith('/pricing'));
+  assert.ok(pricingPage);
+  assert.ok(pricingPage.facts.some((f) => f.includes('$19/mo')));
+  assert.equal(pricingPage.facts.some((f) => f.includes('$5/mo')), false);
+});
+

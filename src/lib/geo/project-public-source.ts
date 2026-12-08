@@ -153,12 +153,17 @@ function validatePublicFetchUrl(value: string): URL {
 }
 
 export async function readPublicSource(value: string,
-  options: { maxBytes: number; timeoutMs: number; maxRedirects?: number; accept?: string },
+  options: { maxBytes: number; timeoutMs: number; maxRedirects?: number; accept?: string; signal?: AbortSignal },
   runtime: PublicSourceRuntime = defaultRuntime): Promise<PublicSource> {
+  if (options.signal?.aborted) {
+    throw new PublicSourceError('page_unreadable', { reason: 'aborted' });
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  options.signal?.addEventListener('abort', onExternalAbort, { once: true });
   const interrupted = new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () =>
-    reject(new PublicSourceError('page_unreadable', { reason: 'timeout' })), { once: true }));
+    reject(new PublicSourceError('page_unreadable', { reason: options.signal?.aborted ? 'aborted' : 'timeout' })), { once: true }));
   try {
     return await Promise.race([(async () => {
       let url = validatePublicFetchUrl(value);
@@ -183,7 +188,7 @@ export async function readPublicSource(value: string,
         if (response.status < 200 || response.status >= 300) throw new PublicSourceError('page_unreadable', { reason: 'http_status', status: response.status });
         if (Buffer.byteLength(response.body, 'utf8') > options.maxBytes) throw new PublicSourceError('page_unreadable', { reason: 'too_large' });
         const contentType = response.headers['content-type'] ?? '';
-        if (contentType && !/text\/|application\/(?:[\w.+-]*json|xhtml\+xml)/i.test(contentType)) {
+        if (contentType && !/text\/|application\/(?:[\w.+-]*json|[\w.+-]*xml)/i.test(contentType)) {
           throw new PublicSourceError('page_unreadable', { reason: 'non_text' });
         }
         return { url: url.href, text: response.body, contentType, readAt: new Date().toISOString() };
@@ -193,8 +198,12 @@ export async function readPublicSource(value: string,
   } catch (error) {
     if (error instanceof PublicSourceError) throw error;
     if (error instanceof PublicProjectNetworkError) throw new PublicSourceError('page_unreadable', { reason: 'private_address' }, 400, error.message);
+    if (options.signal?.aborted) throw new PublicSourceError('page_unreadable', { reason: 'aborted' });
     if (controller.signal.aborted) throw new PublicSourceError('page_unreadable', { reason: 'timeout' });
     // Network exceptions can include sensitive request details; only safe messages leave this boundary.
     throw new PublicSourceError('page_unreadable');
-  } finally { clearTimeout(timeout); }
+  } finally {
+    clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', onExternalAbort);
+  }
 }

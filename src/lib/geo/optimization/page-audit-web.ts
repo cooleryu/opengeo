@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { JSDOM } from 'jsdom';
 import { loadProjectSeed } from '../project-data';
+import { normalizeProjectEntryUrl } from '../project-onboarding-store';
+import { isPublicProjectAddress, lookupPublicProjectHost } from '../project-public-network';
 import { readPublicSource } from '../project-public-source';
 import { evidenceLocation, projectDataDirectory, withGeoProject } from '../projects';
 import type { GeoAsset } from '../types';
@@ -24,13 +27,65 @@ export function auditShotsDirectory(projectId: string): string {
 export function isPublicRenderableUrl(url?: string | null): boolean {
   if (!url) return false;
   try {
-    const parsed = new URL(url);
-    if (!['http:', 'https:'].includes(parsed.protocol)) return false;
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const normalized = new URL(normalizeProjectEntryUrl(url));
+    if (!['http:', 'https:'].includes(normalized.protocol)) return false;
+    const host = normalized.hostname.toLowerCase().replace(/^www\./, '');
     return host !== 'raw.githubusercontent.com';
   } catch {
     return false;
   }
+}
+
+/** Validates that a URL targets a public, globally routable HTTP(S) host via DNS/IP checks. */
+export async function assertPublicPlaywrightUrl(rawUrl: string): Promise<string | null> {
+  if (!isPublicRenderableUrl(rawUrl)) return null;
+  try {
+    const normalized = normalizeProjectEntryUrl(rawUrl);
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.replace(/^\[|\]$/g, '');
+    const addrs = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookupPublicProjectHost(host);
+    if (!addrs.length || addrs.some((a) => !isPublicProjectAddress(a.address))) return null;
+    return rawUrl.trim();
+  } catch {
+    return null;
+  }
+}
+
+/** Blocks private/loopback/metadata hosts and non-web schemes for all Playwright requests and redirects. */
+export async function installPublicEgressRoute(page: import('playwright').Page): Promise<void> {
+  const hostCache = new Map<string, boolean>();
+  const isHostPublic = async (raw: string): Promise<boolean> => {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'data:' || parsed.protocol === 'blob:') return true;
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      if (parsed.username || parsed.password) return false;
+      const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      if (!host) return false;
+      const cached = hostCache.get(host);
+      if (cached !== undefined) return cached;
+      if (isIP(host)) {
+        const ok = isPublicProjectAddress(host);
+        hostCache.set(host, ok);
+        return ok;
+      }
+      normalizeProjectEntryUrl(raw);
+      const addrs = await lookupPublicProjectHost(host);
+      const ok = addrs.length > 0 && addrs.every((a) => isPublicProjectAddress(a.address));
+      hostCache.set(host, ok);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+  await page.route('**/*', async (route) => {
+    const reqUrl = route.request().url();
+    if (await isHostPublic(reqUrl)) {
+      await route.continue();
+    } else {
+      await route.abort('blockedbyclient');
+    }
+  });
 }
 
 export function isLiveWebUrl(url?: string | null): boolean {
@@ -110,12 +165,11 @@ export function extractStructuredMarkdownFromHtml(html: string, pageUrl: string)
   if (!mainEl) return '';
 
   const blocks: string[] = [];
-  const seen = new Set<string>();
   const pushBlock = (text: string) => {
     const cleaned = text.replace(/\s+/g, ' ').trim();
     if (!cleaned || cleaned.length < 2) return;
-    if (seen.has(cleaned.toLowerCase())) return;
-    seen.add(cleaned.toLowerCase());
+    // Suppress only immediate consecutive duplicates so repeated features across pricing tiers survive.
+    if (blocks.length > 0 && blocks[blocks.length - 1].toLowerCase() === cleaned.toLowerCase()) return;
     blocks.push(cleaned);
   };
 
@@ -274,6 +328,12 @@ export async function fetchLiveWebPageMarkdown(
   url: string,
   options?: { forceRefresh?: boolean; signal?: AbortSignal },
 ): Promise<string> {
+  if (options?.signal?.aborted) {
+    throw new Error('Aborted');
+  }
+  if (!isPublicRenderableUrl(url)) {
+    return '';
+  }
   const cacheFile = liveSnapshotCachePath(projectId, url);
   if (!options?.forceRefresh && fs.existsSync(cacheFile)) {
     const stat = fs.statSync(cacheFile);
@@ -285,34 +345,30 @@ export async function fetchLiveWebPageMarkdown(
 
   let extracted = '';
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    const onAbort = () => controller.abort();
-    options?.signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      const res = await fetch(url, {
-        signal: controller.signal,
-        redirect: 'follow',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-        },
-      });
-      if (res.ok) {
-        const html = await res.text();
-        extracted = extractStructuredMarkdownFromHtml(html, res.url || url);
-      }
-    } finally {
-      clearTimeout(timer);
-      options?.signal?.removeEventListener('abort', onAbort);
-    }
-  } catch {
-    // Fall through to Playwright fallback for JS-rendered SPAs or strict endpoints
+    const source = await readPublicSource(url, {
+      maxBytes: 2_500_000,
+      timeoutMs: 12_000,
+      maxRedirects: 3,
+      accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+      signal: options?.signal,
+    });
+    extracted = extractStructuredMarkdownFromHtml(source.text, source.url || url);
+  } catch (err) {
+    if (options?.signal?.aborted) throw err;
+    // Fall through to guarded Playwright fallback for JS-rendered SPAs or strict endpoints
   }
 
-  // Thin or heading-less HTML usually means a JS-rendered page: render it once in a real browser.
+  if (options?.signal?.aborted) {
+    throw new Error('Aborted');
+  }
+
+  // Thin or heading-less HTML usually means a JS-rendered page: render it once in a guarded browser.
   if (extracted.length < 1_500 || !/^##\s+\S/m.test(extracted)) {
+    const safeUrl = await assertPublicPlaywrightUrl(url);
+    if (!safeUrl || options?.signal?.aborted) {
+      if (options?.signal?.aborted) throw new Error('Aborted');
+      return extracted.trim();
+    }
     let browser: { close: () => Promise<void> } | null = null;
     try {
       const pw = await import('playwright');
@@ -322,6 +378,7 @@ export async function fetchLiveWebPageMarkdown(
         { headless: true, channel: 'chrome' as const },
         { headless: true, channel: 'msedge' as const },
       ]) {
+        if (options?.signal?.aborted) break;
         try {
           launched = await pw.chromium.launch(launchOpts);
           break;
@@ -329,25 +386,32 @@ export async function fetchLiveWebPageMarkdown(
           // Try next channel
         }
       }
-      if (launched) {
+      if (launched && !options?.signal?.aborted) {
         browser = launched;
         const page = await launched.newPage({ viewport: { width: 1280, height: 900 } });
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 18_000 });
+        await installPublicEgressRoute(page);
+        await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 18_000 });
+        if (options?.signal?.aborted) throw new Error('Aborted');
         await page.waitForTimeout(1000);
+        if (options?.signal?.aborted) throw new Error('Aborted');
         const renderedHtml = await page.content();
-        const pwExtracted = extractStructuredMarkdownFromHtml(renderedHtml, page.url() || url);
+        const pwExtracted = extractStructuredMarkdownFromHtml(renderedHtml, page.url() || safeUrl);
         const gainsStructure = isStructuredLiveMarkdown(pwExtracted) && !isStructuredLiveMarkdown(extracted);
         if (gainsStructure || pwExtracted.length > extracted.length) {
           extracted = pwExtracted;
         }
       }
-    } catch {
+    } catch (err) {
+      if (options?.signal?.aborted) throw err;
       // Keep best-effort extracted content
     } finally {
       await browser?.close().catch(() => {});
     }
   }
 
+  if (options?.signal?.aborted) {
+    throw new Error('Aborted');
+  }
   if (extracted.trim()) {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
     fs.writeFileSync(cacheFile, `${extracted.trim()}\n`, 'utf8');
@@ -480,46 +544,56 @@ export async function buildSiteFacts(
   const pages: SiteFactsPage[] = [];
   const covered = new Set<string>([normalizeUrlStem(options.targetUrl)]);
 
+  // Fetch linked high-priority pages live FIRST so stale onboarding snapshots never shadow current pricing/plans.
+  const maxLinked = options.maxLinkedPages ?? 3;
+  if (maxLinked > 0 && !options.signal?.aborted) {
+    const reader = options.reader ?? defaultSiteFactsReader;
+    try {
+      const home = await reader(options.targetUrl);
+      const links = extractKeySiteLinks(home.text, home.url || options.targetUrl, 10)
+        .filter((link) => !covered.has(normalizeUrlStem(link)))
+        .slice(0, maxLinked);
+      const settled = await Promise.allSettled(
+        links.map(async (link) => {
+          const page = await reader(link);
+          if (siteHost(page.url || link) !== host) return null;
+          const markdown = /<(?:html|body|main|div|p)\b/i.test(page.text)
+            ? extractStructuredMarkdownFromHtml(page.text, page.url || link)
+            : page.text;
+          const title = markdown.match(/^#\s+(.+)$/m)?.[1]?.trim() || formatPublicUrlLabel(link);
+          return { url: link, title: title.slice(0, 160), ...summarizePageFacts(markdown) };
+        }),
+      );
+      for (const result of settled) {
+        if (result.status === 'fulfilled' && result.value?.facts.length) {
+          covered.add(normalizeUrlStem(result.value.url));
+          pages.push(result.value);
+        }
+      }
+    } catch {
+      // Fall back cleanly to saved assets below.
+    }
+  }
+
+  // Supplement with saved same-site assets for pages not fetched live above.
   try {
     const assets = options.assets ?? loadProjectSeed(projectId).assets;
+    let savedAdded = 0;
     for (const asset of assets) {
-      if (pages.length >= (options.maxSavedPages ?? 6)) break;
+      if (savedAdded >= (options.maxSavedPages ?? 6)) break;
       if (!asset.publicUrl || siteHost(asset.publicUrl) !== host) continue;
       const stem = normalizeUrlStem(asset.publicUrl);
       if (covered.has(stem)) continue;
       const summary = summarizePageFacts(readStoredAssetText(projectId, asset));
       if (!summary.facts.length) continue;
       covered.add(stem);
-      pages.push({ url: asset.publicUrl, title: asset.title.slice(0, 160), ...summary });
+      savedAdded += 1;
+      const dateNote = asset.publishedAt ? ` (saved ${asset.publishedAt.slice(0, 10)})` : '';
+      pages.push({ url: asset.publicUrl, title: `${asset.title.slice(0, 140)}${dateNote}`, ...summary });
     }
   } catch {
     // Saved pages are a bonus; keep going without them.
   }
 
-  const maxLinked = options.maxLinkedPages ?? 3;
-  if (maxLinked <= 0 || options.signal?.aborted) return pages;
-  const reader = options.reader ?? defaultSiteFactsReader;
-  try {
-    const home = await reader(options.targetUrl);
-    const links = extractKeySiteLinks(home.text, home.url || options.targetUrl, 10)
-      .filter((link) => !covered.has(normalizeUrlStem(link)))
-      .slice(0, maxLinked);
-    const settled = await Promise.allSettled(
-      links.map(async (link) => {
-        const page = await reader(link);
-        if (siteHost(page.url || link) !== host) return null;
-        const markdown = /<(?:html|body|main|div|p)\b/i.test(page.text)
-          ? extractStructuredMarkdownFromHtml(page.text, page.url || link)
-          : page.text;
-        const title = markdown.match(/^#\s+(.+)$/m)?.[1]?.trim() || formatPublicUrlLabel(link);
-        return { url: link, title: title.slice(0, 160), ...summarizePageFacts(markdown) };
-      }),
-    );
-    for (const result of settled) {
-      if (result.status === 'fulfilled' && result.value?.facts.length) pages.push(result.value);
-    }
-  } catch {
-    // The target page could not be read again; saved pages above still count.
-  }
   return pages;
 }

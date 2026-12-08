@@ -147,7 +147,7 @@ export async function discoverProjectResearch(input: ProjectResearchDiscoveryInp
       }
     }
     for (const url of searchedUrls.keys()) {
-      if (!seen.has(url) && !seen.has(readUrl(url))) raw.set(url, 'external');
+      if (!seen.has(url) && !seen.has(readUrl(url)) && !raw.has(url)) raw.set(url, 'external');
     }
     const ordered = [...raw.entries()]
       .sort(([aUrl, aOrigin], [bUrl, bOrigin]) => {

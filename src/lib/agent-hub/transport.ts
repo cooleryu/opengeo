@@ -44,7 +44,10 @@ function toSdkMessages(messages: ChatMessage[]): ModelMessage[] {
     } else if (message.role === 'assistant') {
       for (const call of message.tool_calls ?? []) toolNames.set(call.id, call.function.name);
       const saved = message[SDK_MESSAGES];
-      if (Array.isArray(saved)) { out.push(...(saved as ModelMessage[])); continue; }
+      if (Array.isArray(saved)) {
+        out.push(...(saved as ModelMessage[]).filter((m) => m.role === 'assistant'));
+        continue;
+      }
       out.push({ role: 'assistant', content: [
         ...(message.content ? [{ type: 'text' as const, text: message.content }] : []),
         ...(message.tool_calls ?? []).map((call) => ({ type: 'tool-call' as const, toolCallId: call.id, toolName: call.function.name, input: parseArguments(call.function.arguments) })),
@@ -66,19 +69,28 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
     provider: config.provider,
     async complete(req: LLMCompletionRequest): Promise<LLMCompletionResult> {
       const isEn = req.uiLanguage === 'en';
+      if (req.signal?.aborted) {
+        throw new Error(isEn ? 'The model request was cancelled.' : '模型请求已取消。');
+      }
       // The hub validates tool arguments itself, so the SDK only forwards the JSON Schema.
       const tools: ToolSet | undefined = req.tools?.length
         ? Object.fromEntries(req.tools.map((t) => [t.name, { description: t.description, inputSchema: jsonSchema(z.toJSONSchema(t.parameters, { unrepresentable: 'any' }) as JSONSchema7) }]))
         : undefined;
 
       for (let idx = 0; idx < models.length; idx += 1) {
+        if (req.signal?.aborted) {
+          throw new Error(isEn ? 'The model request was cancelled.' : '模型请求已取消。');
+        }
         const model = models[idx];
         const hasFallback = idx < models.length - 1;
         const controller = new AbortController();
+        if (req.signal?.aborted) controller.abort();
         const timer = setTimeout(() => controller.abort(), hasFallback ? Math.min(timeoutMs, 90_000) : timeoutMs);
         const onAbort = () => controller.abort();
         req.signal?.addEventListener('abort', onAbort, { once: true });
         const start = Date.now();
+        let retryPromptTokens = 0;
+        let retryCompletionTokens = 0;
         try {
           const languageModel = createLanguageModel({ provider: config.provider, baseURL: config.baseURL, apiKey: config.apiKey, model }, config.fetchImpl);
           const useDeepSeekThinking = Boolean(req.jsonMode && !tools && req.thinking && config.provider === 'deepseek');
@@ -113,6 +125,8 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
                   // Retry the same model once with more room before giving up on it.
                   const boosted = budgetBoosted ? null : boostedTokenBudget(maxOutputTokens);
                   if (boosted !== null) {
+                    retryPromptTokens += callError.usage?.inputTokens ?? 0;
+                    retryCompletionTokens += callError.usage?.outputTokens ?? 0;
                     budgetBoosted = true;
                     maxOutputTokens = boosted;
                     netAttempt -= 1; // a budget retry is not a network retry
@@ -120,8 +134,10 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
                   }
                   throw new Error(`Model JSON was cut off (${config.provider}/${model}); no partial result was accepted.`);
                 }
+                const promptTokens = (callError.usage?.inputTokens ?? 0) + retryPromptTokens || undefined;
+                const completionTokens = (callError.usage?.outputTokens ?? 0) + retryCompletionTokens || undefined;
                 return { message: { role: 'assistant', content: callError.text ?? '' }, model: callError.response?.modelId || model,
-                  latencyMs: Date.now() - start, promptTokens: callError.usage?.inputTokens, completionTokens: callError.usage?.outputTokens,
+                  latencyMs: Date.now() - start, promptTokens, completionTokens,
                   ...(callError.finishReason ? { finishReason: callError.finishReason } : {}) };
               }
               const isNetworkError = !APICallError.isInstance(callError) || callError.statusCode === undefined;
@@ -130,12 +146,22 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
           }
           if (!result) throw new Error(isEn ? 'The model call failed.' : '模型调用失败。');
           const toolCalls: ToolCallRequest[] = result.toolCalls.map((c) => ({ id: c.toolCallId, type: 'function', function: { name: c.toolName, arguments: JSON.stringify(c.input ?? {}) } }));
+          // Keep only assistant messages in [SDK_MESSAGES] so SDK-synthesized tool-error messages on invalid calls never duplicate hub tool responses.
+          const assistantSdkMessages = result.response.messages.filter((m) => m.role === 'assistant');
+          const promptTokens =
+            result.usage.inputTokens !== undefined || retryPromptTokens > 0
+              ? (result.usage.inputTokens ?? 0) + retryPromptTokens
+              : undefined;
+          const completionTokens =
+            result.usage.outputTokens !== undefined || retryCompletionTokens > 0
+              ? (result.usage.outputTokens ?? 0) + retryCompletionTokens
+              : undefined;
           return {
-            message: { role: 'assistant', content: result.text || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}), [SDK_MESSAGES]: result.response.messages },
+            message: { role: 'assistant', content: result.text || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}), [SDK_MESSAGES]: assistantSdkMessages },
             model: result.response.modelId || model,
             latencyMs: Date.now() - start,
-            promptTokens: result.usage.inputTokens,
-            completionTokens: result.usage.outputTokens,
+            promptTokens,
+            completionTokens,
             ...(result.finishReason ? { finishReason: result.finishReason } : {}),
           };
         } catch (error) {
@@ -164,18 +190,43 @@ export function createModelTransport(config: ModelTransportConfig): LLMTransport
   };
 }
 
+function isOfficialProviderHost(baseURL: string, hostSuffix: string): boolean {
+  try {
+    const host = new URL(baseURL).hostname.toLowerCase();
+    return host === hostSuffix || host.endsWith(`.${hostSuffix}`);
+  } catch {
+    return false;
+  }
+}
+
 export function resolveAgentTransport(role: 'default' | 'fast' = 'default', preferredProvider?: 'gemini' | 'deepseek'): LLMTransport {
-  const geminiKey = cleanEnv(process.env.GEMINI_API_KEY);
-  const deepseekKey = cleanEnv(process.env.DEEPSEEK_API_KEY) || cleanEnv(process.env.OPENGEO_LLM_API_KEY);
   const saved = getGeoModelConnection();
-  if (preferredProvider === 'gemini' && geminiKey) {
+  const savedGeminiKey =
+    saved.configured && saved.provider === 'gemini' && saved.apiKey && isOfficialProviderHost(saved.baseURL, 'googleapis.com')
+      ? saved.apiKey
+      : '';
+  const savedDeepseekKey =
+    saved.configured && saved.provider === 'deepseek' && saved.apiKey && isOfficialProviderHost(saved.baseURL, 'deepseek.com')
+      ? saved.apiKey
+      : '';
+  // Never alias generic OPENGEO_LLM_API_KEY to DeepSeek or Gemini; that key belongs strictly to OPENGEO_LLM_BASE_URL.
+  const geminiKey = cleanEnv(process.env.GEMINI_API_KEY) || savedGeminiKey;
+  const deepseekKey = cleanEnv(process.env.DEEPSEEK_API_KEY) || savedDeepseekKey;
+
+  if (preferredProvider === 'gemini') {
+    if (!geminiKey) {
+      throw new GeoSettingsError('尚未配置可用的 Gemini 模型连接或 GEMINI_API_KEY。');
+    }
     const savedGemini = saved.configured && saved.provider === 'gemini' ? saved.model : '';
     const models = role === 'fast'
       ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash']
       : [savedGemini || 'gemini-3.8-flash', 'gemini-3.6-flash'];
     return createModelTransport({ provider: 'gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai', apiKey: geminiKey, models });
   }
-  if (preferredProvider === 'deepseek' && deepseekKey) {
+  if (preferredProvider === 'deepseek') {
+    if (!deepseekKey) {
+      throw new GeoSettingsError('尚未配置可用的 DeepSeek 模型连接或 DEEPSEEK_API_KEY。');
+    }
     const savedDeepseek = saved.configured && saved.provider === 'deepseek' ? saved.model : '';
     const models = role === 'fast'
       ? ['deepseek-flash']
