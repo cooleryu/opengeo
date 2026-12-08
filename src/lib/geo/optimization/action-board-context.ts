@@ -84,7 +84,8 @@ function sliceContextKeepingLiveAddendum(markdown: string, maxChars: number): st
   if (marker < 0) return markdown.slice(0, maxChars);
   const addendum = markdown.slice(marker + 1).slice(0, Math.min(1100, Math.floor(maxChars * 0.45)));
   const headRoom = Math.max(400, maxChars - addendum.length - 2);
-  return `${markdown.slice(0, headRoom).trimEnd()}\n\n${addendum}`;
+  const head = markdown.slice(0, Math.min(marker, headRoom)).trimEnd();
+  return `${head}\n\n${addendum}`;
 }
 
 export function buildProjectIdentityFacts(projectId: string, factsMaxChars = 2600): ProjectFacts {
