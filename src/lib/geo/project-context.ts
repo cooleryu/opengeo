@@ -286,7 +286,7 @@ export function readProjectContextForAgents(projectId: string): {
       if (quotes.length > 0) {
         addendum.push('', '## Verified AI Competitor Quotes (auto-refreshed)');
         for (const q of quotes.slice(0, 6)) {
-          const pos = q.position !== null ? ` #${q.position}` : '';
+          const pos = typeof q.position === 'number' ? ` #${q.position}` : '';
           addendum.push(`- ${q.competitor} (${q.engine}${pos}): "${q.quote}"`);
         }
       }

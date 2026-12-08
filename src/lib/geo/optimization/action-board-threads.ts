@@ -201,12 +201,12 @@ export async function fetchThreadSources(
   if (options.allowBrowser === false || options.runtime) {
     return initial.map((source) => ({ source }));
   }
-  const blockedUrls = urls.filter((_, i) => initial[i].status !== 'fetched');
+  const blockedUrls = urls.filter((_, i) => initial[i].status !== 'fetched' && initial[i].reason !== 'not_found');
   if (!blockedUrls.length) return initial.map((source) => ({ source }));
   const browserMap = await readThreadsWithBrowser(blockedUrls);
   const fetchedAt = new Date().toISOString();
   return urls.map((url, i) => {
-    if (initial[i].status === 'fetched') return { source: initial[i] };
+    if (initial[i].status === 'fetched' || initial[i].reason === 'not_found') return { source: initial[i] };
     const hit = browserMap.get(url);
     if (hit?.ok) {
       return {

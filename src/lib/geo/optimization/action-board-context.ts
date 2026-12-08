@@ -76,6 +76,17 @@ function resolveScreenshotUrl(
   return findPublicProjectScreenshotUrl(repositoryUrl, assets);
 }
 
+function sliceContextKeepingLiveAddendum(markdown: string, maxChars: number): string {
+  if (markdown.length <= maxChars) return markdown;
+  const marker = markdown.search(
+    /\n## (?:Live Observed AI-Cited Competitors & Sources|Latest Audited Same-Site Pages|Verified AI Competitor Quotes) \(auto-refreshed\)/,
+  );
+  if (marker < 0) return markdown.slice(0, maxChars);
+  const addendum = markdown.slice(marker + 1).slice(0, Math.min(1100, Math.floor(maxChars * 0.45)));
+  const headRoom = Math.max(400, maxChars - addendum.length - 2);
+  return `${markdown.slice(0, headRoom).trimEnd()}\n\n${addendum}`;
+}
+
 export function buildProjectIdentityFacts(projectId: string, factsMaxChars = 2600): ProjectFacts {
   const seed = loadProjectSeed(projectId);
   const repositoryUrl = seed.project.repositoryUrl || '';
@@ -84,7 +95,7 @@ export function buildProjectIdentityFacts(projectId: string, factsMaxChars = 260
   const name = resolveCanonicalBrandName(seed.project.name, readme);
   const facts = readme
     ? `${readme.slice(0, factsMaxChars)}\n${readme.slice(-360)}`
-    : readProjectContextForAgents(projectId).markdown.slice(0, factsMaxChars);
+    : sliceContextKeepingLiveAddendum(readProjectContextForAgents(projectId).markdown, factsMaxChars);
   const onboardingSummary = (getProjectOnboarding(projectId)?.analysis?.summary || '').slice(0, 280);
   return {
     name,

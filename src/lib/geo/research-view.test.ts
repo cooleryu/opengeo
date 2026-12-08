@@ -402,4 +402,46 @@ test('extractOverviewGapSources keeps only audited mention=no observations and s
   );
 
   assert.deepEqual(gaps.map((g) => g.subtitle), ['missed-comp.io']);
+
+  // Retested prompt: earlier baseline missed (mention='no'), latest retest recovered (mention='yes') -> must NOT leak stale gap
+  const qRecovered = makeQuestion('Q-rec', 'Recovered prompt', []);
+  qRecovered.observations = [
+    {
+      entryType: 'web_answer',
+      engine: 'chatgpt',
+      language: 'en',
+      query: 'Recovered prompt',
+      recordedAt: '2026-11-10T10:00:00.000Z',
+      status: 'not_observed',
+      summary: 'Old baseline',
+      conditions: '',
+      sources: [{ title: 'Stale Gap Source', url: 'https://stale-gap.io/guide', kind: 'other' }],
+      evidencePath: 'r1.md',
+    },
+    {
+      entryType: 'web_answer',
+      engine: 'chatgpt',
+      language: 'en',
+      query: 'Recovered prompt',
+      recordedAt: '2026-11-18T10:00:00.000Z',
+      status: 'found',
+      summary: 'Retest mentions brand',
+      conditions: '',
+      sources: [{ title: 'Latest Peer', url: 'https://latest-peer.io/guide', kind: 'other' }],
+      evidencePath: 'r2.md',
+    },
+  ];
+  const qIncomplete = makeQuestion('Q-inc', 'Incomplete prompt', [
+    { engine: 'chatgpt', sources: [{ title: 'Incomplete Source', url: 'https://incomplete-comp.io/guide', kind: 'other' }] },
+  ]);
+  const retestGaps = extractOverviewGapSources(
+    makeBatch([qRecovered, qIncomplete], [
+      { ...auditFor('Q-rec', 'no'), recordedAt: '2026-11-10T10:00:00.000Z', evidencePath: 'r1.md' },
+      { ...auditFor('Q-rec', 'yes'), recordedAt: '2026-11-18T10:00:00.000Z', evidencePath: 'r2.md' },
+      { ...auditFor('Q-inc', 'no'), answerComplete: false },
+    ]),
+    { siteUrl: 'https://acme.dev' },
+    { language: 'en', limit: 10 },
+  );
+  assert.deepEqual(retestGaps, []);
 });

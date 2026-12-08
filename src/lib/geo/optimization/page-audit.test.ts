@@ -1025,3 +1025,38 @@ test('previewPageFindingBatch preserves surviving previews when one finding fail
   assert.match(f2.patchPreview.plainSummary, /overlaps another edit/i);
 });
 
+test('computeCompetitorPosition and verifyCompetitorQuotes work on Chinese prose without ASCII spaces', () => {
+  const zhAnswer = '国内团队推荐使用飞书和Peec AI，其次也可以看看Profoundly不同但Profound支持企业监控。';
+  assert.equal(computeCompetitorPosition(zhAnswer, '飞书', ['飞书', 'Peec AI', 'Profound']), 1);
+  assert.equal(computeCompetitorPosition(zhAnswer, 'Peec AI', ['飞书', 'Peec AI', 'Profound']), 2);
+  assert.equal(computeCompetitorPosition(zhAnswer, 'Profound', ['飞书', 'Peec AI', 'Profound']), 3);
+  // ASCII word boundary still prevents partial English word match inside "Profoundly"
+  assert.equal(computeCompetitorPosition('It is profoundly different.', 'Profound', ['Profound']), null);
+
+  const verified = verifyCompetitorQuotes([
+    {
+      shard: {
+        engine: 'chatgpt',
+        shardIndex: 1,
+        shardTotal: 1,
+        uiLanguage: 'zh',
+        projectName: 'Acme',
+        items: [{ questionId: 'Q1', engine: 'chatgpt', query: '推荐工具', mention: 'no', citation: 'no', answerText: zhAnswer, sources: [] }],
+      },
+      output: {
+        engine: 'chatgpt',
+        categoryLabels: ['协同工具'],
+        competitorAngles: [
+          { competitor: '飞书', praisedFor: '团队协作', quote: '国内团队推荐使用飞书和Peec AI', questionId: 'Q1' },
+          { competitor: 'Peec AI', praisedFor: 'AI 监控', quote: '推荐使用飞书和Peec AI', questionId: 'Q1' },
+        ],
+        buyerCriteria: [],
+        projectPerception: '未提及',
+      },
+    },
+  ]);
+  assert.equal(verified.length, 2);
+  assert.equal(verified[0].position, 1);
+  assert.equal(verified[1].position, 2);
+});
+

@@ -461,11 +461,14 @@ export function buildEngineAnswerShards(
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** Where a brand name is first written in a text (case-insensitive, whole word), or -1. */
+/** Where a brand name is first written in a text (CJK-safe, whole-word for ASCII names), or -1. */
 function firstNameOffset(text: string, name: string): number {
   const clean = name.trim();
   if (clean.length < 2) return -1;
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(clean)}(?![\\p{L}\\p{N}])`, 'iu');
+  if (/[^\x00-\x7F]/.test(clean)) {
+    return text.toLowerCase().indexOf(clean.toLowerCase());
+  }
+  const pattern = new RegExp(`(?<![a-z0-9_])${escapeRegExp(clean)}(?![a-z0-9_])`, 'i');
   const match = pattern.exec(text);
   return match ? match.index : -1;
 }

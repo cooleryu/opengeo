@@ -1293,6 +1293,14 @@ test('exports external articles with public GitHub raw image URLs, step cards fo
   assert.ok(siteExport.includes('![Dashboard](https://www.acme.com/images/dashboard.png)'));
   assert.ok(siteExport.includes('[Plans](https://www.acme.com/pricing)'));
 
+  const urlDestExport = buildExternalMarkdown({
+    markdown: '# Guide\n\nSee [Pricing](./pricing) and ![Shot](../assets/hero.png).',
+    destination: 'https://www.acme.com/blog/guide',
+    siteUrl: 'https://www.acme.com',
+  });
+  assert.ok(urlDestExport.includes('[Pricing](https://www.acme.com/blog/pricing)'));
+  assert.ok(urlDestExport.includes('![Shot](https://www.acme.com/assets/hero.png)'));
+
   const saasBrief = buildCodingAgentEvidenceBrief({
     projectName: 'Acme Cloud',
     siteUrl: 'https://www.acme.com',

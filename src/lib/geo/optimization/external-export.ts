@@ -256,6 +256,13 @@ function normalizeSiteOrigin(siteUrl?: string): URL | null {
 }
 
 function resolveAgainstSiteUrl(rawTarget: string, destination: string, siteOrigin: URL): string | null {
+  if (/^https?:\/\//i.test((destination || '').trim())) {
+    try {
+      return new URL(rawTarget, destination.trim()).toString();
+    } catch {
+      return null;
+    }
+  }
   if (rawTarget.startsWith('/')) {
     try {
       return new URL(rawTarget, siteOrigin.origin).toString();

@@ -630,7 +630,7 @@ export function extractOverviewGapSources(
         a.recordedAt === obs.recordedAt &&
         a.evidencePath === evPath,
     );
-    return matched.length === 1 && matched[0].mention === 'no';
+    return matched.length === 1 && matched[0].answerComplete && matched[0].mention === 'no';
   };
 
   const map = new Map<
@@ -655,12 +655,11 @@ export function extractOverviewGapSources(
       const pool = matching.length > 0
         ? matching
         : question.observations.filter((obs) => obs.engine === engine && obs.entryType === 'web_answer');
-      const missedPool = pool.filter((obs) => isMissedObservation(question.id, obs));
-      if (!missedPool.length) continue;
+      const latest = getLatestResearchObservation(pool);
+      if (!latest || !isMissedObservation(question.id, latest)) continue;
 
       const seenInQuestion = new Set<string>();
-      for (const obs of missedPool) {
-        for (const ref of obs.sources ?? []) {
+      for (const ref of latest.sources ?? []) {
         const rawTitle = (ref?.title ?? '').replace(/\s+/g, ' ').trim();
         if (!rawTitle || !isUsefulOutreachTitle(rawTitle)) continue;
         const normalized = normalizeOutreachSourceUrl(ref.url ?? '');
@@ -707,7 +706,6 @@ export function extractOverviewGapSources(
           if (existing.url.includes('google.com/goto') && !normalized.url.includes('google.com/goto')) {
             existing.url = normalized.url;
           }
-        }
         }
       }
     }
