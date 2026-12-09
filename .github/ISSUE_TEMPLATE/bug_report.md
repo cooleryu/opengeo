@@ -6,22 +6,27 @@ labels: bug
 assignees: ''
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+**What happened?**
+<!-- One or two sentences: what you did, what you expected, what you got instead. -->
 
-**To Reproduce**
-Steps to reproduce the behavior:
+**Steps to reproduce**
+1.
+2.
 
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+**Environment**
+- Node.js version (`node -v`):
+- OS and browser (e.g. macOS + Chrome, Windows + Edge):
+- Engine (ChatGPT, Google AI Overview, manual paste, or n/a):
+- Setup (full app via `npm run dev`, or the `npx skills add cooleryu/opengeo` check):
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+**Evidence (optional)**
+<!-- A saved answer, screenshot, or terminal error makes this much easier to reproduce. Remove API keys and private project details first. -->
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
-
-**Additional context**
-Add any other context about the problem here.
+**How did you find OpenGEO? (optional)**
+<!-- GitHub traffic only shows domains, so this helps us see which posts, videos, or lists bring people here. -->
+- [ ] DEV.to
+- [ ] X / Twitter
+- [ ] GitHub search / Awesome list
+- [ ] YouTube
+- [ ] Search engine / AI answer
+- [ ] Other:
