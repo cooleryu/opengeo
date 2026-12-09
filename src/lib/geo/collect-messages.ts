@@ -39,6 +39,10 @@ const MESSAGES = {
     en: 'The site wants to confirm you are not a robot. Finish the check in the browser window, then click Resume.',
     zh: '网站要求确认你不是机器人。请在浏览器窗口完成验证，然后点击继续。',
   },
+  'collect.needsHandoff.personalization': {
+    en: '{engine} Temporary Chat is still set to Personalized. Switch it to Unpersonalized in the browser window, then click Resume.',
+    zh: '{engine} 临时聊天仍处于「个性化」模式。请在打开的浏览器窗口将其切换为「不个性化」，然后点击继续。',
+  },
   'collect.resumed': {
     en: 'Resumed browser collection. Continuing current question…',
     zh: '已恢复浏览器采集，正在继续当前问题…',

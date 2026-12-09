@@ -4,7 +4,20 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { JSDOM } from 'jsdom';
-import { bringPageToFront, capturePage, collectBrowserQuestion, markInputBox, matchesOpenGoogleQuery, matchPagesToEngines } from './browser-collector.mjs';
+import {
+  applyChatgptPersonalizationConditions,
+  bringPageToFront,
+  capturePage,
+  collectBrowserQuestion,
+  ensureUnpersonalizedTemporaryChat,
+  hasChatgptConversationTurns,
+  inspectTempChatPersonalization,
+  markInputBox,
+  markUnpersonalizedTempOption,
+  matchesOpenChatgptTempChat,
+  matchesOpenGoogleQuery,
+  matchPagesToEngines,
+} from './browser-collector.mjs';
 
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 const originalFetch = globalThis.fetch;
@@ -337,4 +350,256 @@ test('matchPagesToEngines matches existing Google/ChatGPT tabs by hostname acros
   const swappedTwo = await matchPagesToEngines([googleTab, chatgptTab], ['chatgpt', 'google']);
   assert.equal(swappedTwo.chatgpt, chatgptTab);
   assert.equal(swappedTwo.google, googleTab);
+});
+
+test('inspectTempChatPersonalization and markUnpersonalizedTempOption handle ZH and EN ChatGPT toggles cleanly', () => {
+  mount(`
+    <nav><button>个性化</button></nav>
+    <main>
+      <header><button>不个性化</button><button aria-label="关闭临时聊天"></button></header>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  assert.equal(inspectTempChatPersonalization(), 'unpersonalized');
+  assert.equal(document.querySelector('[data-opengeo-temp-toggle="1"]'), null);
+
+  mount(`
+    <main>
+      <header><button>个性化</button></header>
+      <div data-radix-popper-content-wrapper>
+        <div role="menu">
+          <div role="menuitemradio">个性化\n会参考记忆、插件和自定义指令</div>
+          <div role="menuitemradio" id="target-opt">不个性化\n不会参考记忆、插件和自定义指令</div>
+        </div>
+      </div>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  assert.equal(inspectTempChatPersonalization(), 'personalized');
+  assert.equal(document.querySelector('[data-opengeo-temp-toggle="1"]')?.textContent, '个性化');
+  assert.equal(markUnpersonalizedTempOption(), true);
+  assert.equal(document.querySelector('[data-opengeo-unpersonalized="1"]')?.id, 'target-opt');
+
+  mount(`
+    <main>
+      <header><button>Personalized</button></header>
+      <div data-radix-popper-content-wrapper>
+        <div role="menu">
+          <div role="menuitem">Personalized\nUses memory and custom instructions</div>
+          <div role="menuitem" id="en-opt">Unpersonalized\nDoes not use memory or custom instructions</div>
+        </div>
+      </div>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  assert.equal(inspectTempChatPersonalization(), 'personalized');
+  assert.equal(markUnpersonalizedTempOption(), true);
+  assert.equal(document.querySelector('[data-opengeo-unpersonalized="1"]')?.id, 'en-opt');
+});
+
+test('ChatGPT switches Personalized temporary chat to Unpersonalized before typing the question', async () => {
+  mount(`
+    <main>
+      <header><button id="temp-toggle">个性化</button></header>
+      <div id="temp-menu" data-radix-popper-content-wrapper hidden>
+        <div role="menu">
+          <div role="menuitemradio">个性化\n会参考记忆、插件和自定义指令</div>
+          <div role="menuitemradio">不个性化\n不会参考记忆、插件和自定义指令</div>
+        </div>
+      </div>
+      <div contenteditable="true"></div>
+      <p>SampleProject is a local tool.</p>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  const chatgptObservation = {
+    ...observation,
+    conditions: { ...observation.conditions, mode: 'temporary_chat', loginState: 'signed_in', searchMode: 'ChatGPT web answer', notes: 'Temporary chat: yes.' },
+  };
+  const { input, submitted } = await setup([
+    { state: 'answer', observation: chatgptObservation, reader: { pageState: 'answer', temporaryChat: 'yes' }, resolvedLinks: [] },
+  ]);
+  const page = fakePage();
+  page.click = async (selector) => {
+    page.calls.push(['click', selector]);
+    if (selector === '[data-opengeo-temp-toggle="1"]') {
+      document.getElementById('temp-menu').removeAttribute('hidden');
+    } else if (selector === '[data-opengeo-unpersonalized="1"]') {
+      document.getElementById('temp-toggle').textContent = '不个性化';
+      document.getElementById('temp-menu').setAttribute('hidden', '');
+    }
+  };
+  await collectBrowserQuestion(page, { ...input, engine: 'chatgpt' }, fast);
+  assert.deepEqual(
+    page.calls.map(([kind, arg]) => (kind === 'click' ? `${kind}:${arg}` : kind)),
+    [
+      'goto',
+      'click:[data-opengeo-temp-toggle="1"]',
+      'click:[data-opengeo-unpersonalized="1"]',
+      'click:[data-opengeo-input="1"]',
+      'type',
+      'press',
+    ],
+  );
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].conditions.mode, 'temporary_chat_unpersonalized');
+  assert.match(submitted[0].conditions.notes, /Personalization toggle: switched\./);
+  assert.equal(submitted[0].raw.tempChatPersonalization, 'switched');
+});
+
+test('ChatGPT records mode as unknown when the personalization toggle is absent instead of pretending it is verified', async () => {
+  mount('<main><header><button>Share</button></header><div contenteditable="true"></div><p>SampleProject is a local tool.</p></main>', 'https://chatgpt.com/?temporary-chat=true');
+  const chatgptObservation = {
+    ...observation,
+    conditions: { ...observation.conditions, mode: 'temporary_chat', loginState: 'signed_in', searchMode: 'ChatGPT web answer', notes: 'Temporary chat: yes.' },
+  };
+  const { input, submitted } = await setup([
+    { state: 'answer', observation: chatgptObservation, reader: { pageState: 'answer', temporaryChat: 'yes' }, resolvedLinks: [] },
+  ]);
+  await collectBrowserQuestion(fakePage(), { ...input, engine: 'chatgpt' }, fast);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].conditions.mode, 'unknown');
+  assert.match(submitted[0].conditions.notes, /Personalization toggle: absent \(unverified\)\./);
+  assert.equal(submitted[0].raw.tempChatPersonalization, 'absent');
+
+  const contaminated = applyChatgptPersonalizationConditions(chatgptObservation.conditions, 'personalized');
+  assert.equal(contaminated.mode, 'temporary_chat_personalized');
+  assert.match(contaminated.notes, /contaminated/);
+});
+
+test('ChatGPT hands off to human without typing if Personalized temporary chat cannot be switched off', async () => {
+  mount(`
+    <main>
+      <header><button id="temp-toggle">Personalized</button></header>
+      <div contenteditable="true"></div>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  const { input, submitted } = await setup([]);
+  const page = fakePage();
+  await assert.rejects(
+    collectBrowserQuestion(page, { ...input, engine: 'chatgpt' }, fast),
+    (error) => error.code === 'NEEDS_HUMAN_HANDOFF' && error.handoffReason === 'personalization',
+  );
+  assert.equal(page.calls.some(([kind]) => kind === 'type'), false);
+  assert.equal(submitted.length, 0);
+  await assert.rejects(
+    ensureUnpersonalizedTemporaryChat(fakePage(), { maxAttempts: 0 }),
+    (error) => error.code === 'NEEDS_HUMAN_HANDOFF' && error.handoffReason === 'personalization',
+  );
+});
+
+test('inspectTempChatPersonalization ignores dropdown buttons and prefers header Personalized over open menu options', () => {
+  mount(`
+    <header><button id="hdr">个性化</button></header>
+    <main>
+      <div data-radix-popper-content-wrapper>
+        <button>不个性化</button>
+      </div>
+      <div role="menu">
+        <button>不个性化</button>
+      </div>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  assert.equal(inspectTempChatPersonalization(), 'personalized');
+  assert.equal(document.querySelector('[data-opengeo-temp-toggle="1"]')?.id, 'hdr');
+
+  // Even an inline menu inside header showing both labels fails safe to personalized.
+  mount(`
+    <header>
+      <button>不个性化</button>
+      <button id="still-on">个性化</button>
+    </header>`, 'https://chatgpt.com/?temporary-chat=true');
+  assert.equal(inspectTempChatPersonalization(), 'personalized');
+  assert.equal(document.querySelector('[data-opengeo-temp-toggle="1"]')?.id, 'still-on');
+});
+
+test('ensureUnpersonalizedTemporaryChat never returns switched when toggle disappears on retry after Personalized', async () => {
+  mount(`
+    <main>
+      <header><button id="temp-toggle">个性化</button></header>
+      <div contenteditable="true"></div>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  const page = fakePage();
+  page.click = async (selector) => {
+    page.calls.push(['click', selector]);
+    if (selector === '[data-opengeo-temp-toggle="1"]') {
+      // Simulate the toggle vanishing without confirming switch to Unpersonalized.
+      document.getElementById('temp-toggle')?.remove();
+    }
+  };
+  await assert.rejects(
+    ensureUnpersonalizedTemporaryChat(page, { maxAttempts: 2, waitMs: 0 }),
+    (error) => error.code === 'NEEDS_HUMAN_HANDOFF' && error.handoffReason === 'personalization',
+  );
+});
+
+test('ChatGPT resume never stamps temporary_chat_unpersonalized from post-answer toggle state', async () => {
+  mount(`
+    <main>
+      <header><button>不个性化</button></header>
+      <article data-message-author-role="assistant"><p>SampleProject is a local tool.</p></article>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  const chatgptObservation = {
+    ...observation,
+    conditions: { ...observation.conditions, mode: 'temporary_chat', loginState: 'signed_in', searchMode: 'ChatGPT web answer', notes: 'Temporary chat: yes.' },
+  };
+  const { input, submitted } = await setup([
+    { state: 'answer', observation: chatgptObservation, reader: { pageState: 'answer', temporaryChat: 'yes' }, resolvedLinks: [] },
+  ]);
+  await collectBrowserQuestion(fakePage(), { ...input, engine: 'chatgpt', resume: true }, fast);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].conditions.mode, 'unknown');
+  assert.match(submitted[0].conditions.notes, /resumed_unverified \(unverified\)/);
+  assert.equal(submitted[0].raw.tempChatPersonalization, 'resumed_unverified');
+
+  // If the post-answer page is still visibly Personalized, preserve contamination explicitly.
+  mount(`
+    <main>
+      <header><button>个性化</button></header>
+      <article data-message-author-role="assistant"><p>SampleProject is a local tool.</p></article>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  const contaminatedRun = await setup([
+    { state: 'answer', observation: chatgptObservation, reader: { pageState: 'answer', temporaryChat: 'yes' }, resolvedLinks: [] },
+  ]);
+  await collectBrowserQuestion(fakePage(), { ...contaminatedRun.input, engine: 'chatgpt', resume: true }, fast);
+  assert.equal(contaminatedRun.submitted[0].conditions.mode, 'temporary_chat_personalized');
+  assert.equal(contaminatedRun.submitted[0].raw.tempChatPersonalization, 'personalized');
+});
+
+test('ChatGPT handoff retry preserves an unasked blank Temporary Chat tab instead of reloading away manual Unpersonalized switch', async () => {
+  assert.equal(matchesOpenChatgptTempChat('https://chatgpt.com/?temporary-chat=true'), true);
+  assert.equal(matchesOpenChatgptTempChat('https://chatgpt.com/'), false);
+  assert.equal(matchesOpenChatgptTempChat('https://evil.example/?temporary-chat=true'), false);
+
+  // Blank temp chat manually switched to Unpersonalized: must NOT call goto.
+  mount(`
+    <main>
+      <header><button>不个性化</button></header>
+      <div contenteditable="true"></div>
+      <p>SampleProject is a local tool.</p>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  assert.equal(hasChatgptConversationTurns(), false);
+  const chatgptObservation = {
+    ...observation,
+    conditions: { ...observation.conditions, mode: 'temporary_chat', loginState: 'signed_in', searchMode: 'ChatGPT web answer', notes: 'Temporary chat: yes.' },
+  };
+  const blankRun = await setup([
+    { state: 'answer', observation: chatgptObservation, reader: { pageState: 'answer', temporaryChat: 'yes' }, resolvedLinks: [] },
+  ]);
+  const blankPage = {
+    ...fakePage(),
+    url: async () => 'https://chatgpt.com/?temporary-chat=true',
+  };
+  await collectBrowserQuestion(blankPage, { ...blankRun.input, engine: 'chatgpt', reuseMatchingPage: true }, fast);
+  assert.equal(blankPage.calls.some(([kind]) => kind === 'goto'), false, 'must keep the user-switched blank Temporary Chat tab');
+  assert.equal(blankRun.submitted[0].conditions.mode, 'temporary_chat_unpersonalized');
+  assert.equal(blankRun.submitted[0].raw.tempChatPersonalization, 'unpersonalized');
+
+  // Existing conversation turns on temp chat: MUST navigate to start a clean thread.
+  mount(`
+    <main>
+      <header><button>不个性化</button></header>
+      <article data-message-author-role="assistant"><p>Previous question answer</p></article>
+      <div contenteditable="true"></div>
+    </main>`, 'https://chatgpt.com/?temporary-chat=true');
+  assert.equal(hasChatgptConversationTurns(), true);
+  const dirtyRun = await setup([
+    { state: 'answer', observation: chatgptObservation, reader: { pageState: 'answer', temporaryChat: 'yes' }, resolvedLinks: [] },
+  ]);
+  const dirtyPage = {
+    ...fakePage(),
+    url: async () => 'https://chatgpt.com/?temporary-chat=true',
+  };
+  await collectBrowserQuestion(dirtyPage, { ...dirtyRun.input, engine: 'chatgpt', reuseMatchingPage: true }, fast);
+  assert.equal(dirtyPage.calls.some(([kind]) => kind === 'goto'), true, 'must navigate to a fresh Temporary Chat when prior turns exist');
 });

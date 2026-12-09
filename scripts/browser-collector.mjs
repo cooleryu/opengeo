@@ -156,6 +156,185 @@ export function signInShown() {
     visible(el) && /^(log in|sign in|登录)$/i.test((el.innerText || el.textContent || '').trim()));
 }
 
+/**
+ * Runs in the page. Inspects ChatGPT's Temporary Chat header switch ("Personalized" / "Unpersonalized",
+ * or "个性化" / "不个性化"). Marks the button with data-opengeo-temp-toggle="1" when it is currently
+ * personalized so the collector can switch it to unpersonalized without touching account settings.
+ */
+export function inspectTempChatPersonalization() {
+  const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
+  for (const el of document.querySelectorAll('[data-opengeo-temp-toggle]')) {
+    el.removeAttribute('data-opengeo-temp-toggle');
+  }
+  const menuContainerSelector = '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
+  const menuItemRoleRe = /^(?:menuitem|menuitemradio|menuitemcheckbox|option)$/i;
+  const headerScopes = [...document.querySelectorAll('header')].filter((el) => !el.closest('nav, aside'));
+  const mainScope = document.querySelector('main');
+  const scopeGroups = [
+    headerScopes,
+    mainScope ? [mainScope] : [],
+  ];
+  const seen = new Set();
+
+  for (const scopes of scopeGroups) {
+    const buttons = [];
+    for (const scope of scopes) {
+      for (const el of scope.querySelectorAll('button, [role="button"]')) {
+        if (seen.has(el) || !visible(el) || el.disabled) continue;
+        if (el.closest('nav, aside') || el.closest(menuContainerSelector)) continue;
+        if (menuItemRoleRe.test(el.getAttribute('role') || '')) continue;
+        seen.add(el);
+        buttons.push(el);
+      }
+    }
+    // Fail-safe: within a scope, check Personalized before Unpersonalized so an open menu or
+    // ambiguous toggle never masks an active Personalized state.
+    for (const el of buttons) {
+      const label = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (/^(?:personalized|个性化)$/i.test(label)) {
+        el.setAttribute('data-opengeo-temp-toggle', '1');
+        return 'personalized';
+      }
+    }
+    for (const el of buttons) {
+      const label = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (/^(?:unpersonalized|不个性化|非个性化)$/i.test(label)) return 'unpersonalized';
+    }
+  }
+  return 'absent';
+}
+
+/** True when a ChatGPT tab is already open on a Temporary Chat URL. */
+export function matchesOpenChatgptTempChat(rawUrl) {
+  try {
+    const url = new URL(String(rawUrl || ''));
+    if (url.protocol !== 'https:') return false;
+    if (!/^(?:www\.)?(?:chatgpt\.com|chat\.openai\.com)$/i.test(url.hostname)) return false;
+    return url.searchParams.get('temporary-chat') === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** Runs in the page. Detects whether a ChatGPT Temporary Chat already contains prior message turns. */
+export function hasChatgptConversationTurns() {
+  const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
+  const root = document.querySelector('main') || document.body;
+  return [...root.querySelectorAll('[data-message-author-role], article')].some((el) => visible(el));
+}
+
+/**
+ * Runs in the page. Tags the visible "Unpersonalized" / "不个性化" menu option inside ChatGPT's
+ * Temporary Chat personalization dropdown.
+ */
+export function markUnpersonalizedTempOption() {
+  const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
+  for (const el of document.querySelectorAll('[data-opengeo-unpersonalized]')) {
+    el.removeAttribute('data-opengeo-unpersonalized');
+  }
+  const matchesOption = (el) => {
+    const raw = el.innerText || el.textContent || '';
+    const compact = raw.replace(/\s+/g, ' ').trim();
+    if (!compact || compact.length > 200) return false;
+    const firstLine = raw.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || '';
+    if (!/^(?:unpersonalized|不个性化|非个性化)$/i.test(firstLine)) return false;
+    // Reject outer menu wrappers that contain both Personalized and Unpersonalized items.
+    if (/(?:^|[\s\n])(?:personalized|个性化)(?:$|[\s\n])/i.test(raw)) return false;
+    return true;
+  };
+  const prioritizedSelectors = [
+    '[role="menuitem"]',
+    '[role="menuitemradio"]',
+    '[role="option"]',
+    '[data-radix-popper-content-wrapper] button',
+    '[data-radix-popper-content-wrapper] div',
+  ];
+  for (const selector of prioritizedSelectors) {
+    const hits = [...document.querySelectorAll(selector)].filter((el) => visible(el) && !el.disabled && matchesOption(el));
+    if (!hits.length) continue;
+    // Prefer the most specific (smallest text length) element so we click the actual item, not a wrapper.
+    hits.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
+    hits[0].setAttribute('data-opengeo-unpersonalized', '1');
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Ensures ChatGPT's Temporary Chat header mode is "Unpersonalized" ("不个性化") so the answer does
+ * not read account memory or Custom Instructions. Leaves global account settings untouched.
+ */
+export async function ensureUnpersonalizedTemporaryChat(
+  page,
+  { maxAttempts = 2, waitMs = 450, signal } = {},
+) {
+  const initial = await page.evaluate(inspectTempChatPersonalization);
+  if (initial === 'unpersonalized' || initial === 'absent') return initial;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (signal?.aborted) throw taggedError('本轮采集已中止。', 'COLLECT_ABORTED');
+    const state = attempt === 1 ? initial : await page.evaluate(inspectTempChatPersonalization);
+    if (state === 'unpersonalized') {
+      console.log('已自动将 ChatGPT 临时聊天切为「不个性化」（零记忆/零自定义指令）…');
+      return 'switched';
+    }
+    if (state === 'personalized') {
+      try {
+        await page.click('[data-opengeo-temp-toggle="1"]', { timeout: 5000 });
+        if (waitMs > 0) await sleepWithSignal(waitMs, signal);
+        if (signal?.aborted) throw taggedError('本轮采集已中止。', 'COLLECT_ABORTED');
+        if (await page.evaluate(markUnpersonalizedTempOption)) {
+          await page.click('[data-opengeo-unpersonalized="1"]', { timeout: 5000 });
+          if (waitMs > 0) await sleepWithSignal(waitMs, signal);
+        }
+      } catch (error) {
+        if (error?.code === 'COLLECT_ABORTED') throw error;
+      }
+      const after = await page.evaluate(inspectTempChatPersonalization);
+      if (after === 'unpersonalized') {
+        console.log('已自动将 ChatGPT 临时聊天切为「不个性化」（零记忆/零自定义指令）…');
+        return 'switched';
+      }
+    }
+    await page.keyboard?.press?.('Escape').catch(() => {});
+    if (waitMs > 0 && attempt < maxAttempts) await sleepWithSignal(waitMs, signal);
+  }
+
+  throw taggedError(
+    'ChatGPT 临时聊天当前处于「个性化」模式，未能自动切为「不个性化」。请在打开的浏览器窗口把临时聊天右上角切换为「不个性化」后点击继续（不会影响你正常聊天的账号设置）。',
+    'NEEDS_HUMAN_HANDOFF',
+    { handoffReason: 'personalization' },
+  );
+}
+
+/**
+ * Records the observed ChatGPT Temporary Chat personalization state into structured capture
+ * conditions without altering DB schema. If the toggle is absent or unknown, degrades mode
+ * to 'unknown' so unverified captures are never mistaken for clean zero-context runs.
+ */
+export function applyChatgptPersonalizationConditions(conditions, personalizationState) {
+  if (!conditions || typeof conditions !== 'object') return conditions;
+  const state = personalizationState ?? 'unknown';
+  const existingNotes = typeof conditions.notes === 'string' ? conditions.notes.trim() : '';
+  let mode = conditions.mode;
+  let noteSuffix;
+  if (state === 'unpersonalized' || state === 'switched') {
+    mode = conditions.mode === 'temporary_chat' ? 'temporary_chat_unpersonalized' : conditions.mode;
+    noteSuffix = `Personalization toggle: ${state}.`;
+  } else if (state === 'personalized') {
+    mode = 'temporary_chat_personalized';
+    noteSuffix = 'Personalization toggle: personalized (contaminated).';
+  } else {
+    mode = 'unknown';
+    noteSuffix = `Personalization toggle: ${state} (unverified).`;
+  }
+  return {
+    ...conditions,
+    mode,
+    notes: existingNotes ? `${existingNotes} ${noteSuffix}` : noteSuffix,
+  };
+}
+
 /** Runs in the page. How much main text there is, and whether a Stop/Generating control is showing. */
 export function pageActivity() {
   const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
@@ -271,6 +450,7 @@ export async function collectBrowserQuestion(
   console.log('正在浏览器采集这一题…');
   checkAborted();
   let reusedOpenPage = false;
+  let tempChatPersonalization = null;
   if (!input.resume && input.reuseMatchingPage && input.engine === 'google') {
     const currentUrl = await safePageUrl(page);
     if (matchesOpenGoogleQuery(currentUrl, input.query)) {
@@ -283,17 +463,36 @@ export async function collectBrowserQuestion(
     await runInput(async () => {
       checkAborted();
       if (!skipBringToFront) await bringPageToFront(page);
-      await page.goto(engine.start(input.language));
-      await sleep(quiet.settleMs ?? (input.humanPause ? 2500 : 1500));
-      checkAborted();
+      let reusedChatgptTempPage = false;
+      if (input.reuseMatchingPage && input.engine === 'chatgpt') {
+        const currentUrl = await safePageUrl(page);
+        if (matchesOpenChatgptTempChat(currentUrl) && !(await page.evaluate(hasChatgptConversationTurns))) {
+          reusedChatgptTempPage = true;
+          console.log('检测到 ChatGPT 临时聊天空标签页已就绪，保留当前页面状态继续提问…');
+        }
+      }
+      if (!reusedChatgptTempPage) {
+        await page.goto(engine.start(input.language));
+        await sleep(quiet.settleMs ?? (input.humanPause ? 2500 : 1500));
+        checkAborted();
+      }
       if (engine.requireSignIn && (await page.evaluate(signInShown))) {
         throw taggedError(`${engine.label} 需要先登录账号，请在打开的浏览器窗口登录后点击继续。`, 'NEEDS_HUMAN_HANDOFF', { handoffReason: 'sign_in' });
+      }
+      if (input.engine === 'chatgpt') {
+        const toggleWaitMs = quiet.toggleWaitMs ?? (quiet.settleMs === 0 ? 0 : (input.humanPause ? 500 : 350));
+        tempChatPersonalization = await ensureUnpersonalizedTemporaryChat(page, { waitMs: toggleWaitMs, signal });
       }
       if (!(await askQuestion(page, input.query, input.humanPause, { retryMs: quiet.inputRetryMs ?? quiet.retryMs ?? 1200 }))) {
         console.log('页面上没有可点击的输入框，交给 AI 判断页面状态…');
       }
       onQuestionAsked?.();
     });
+  } else if (input.engine === 'chatgpt') {
+    // Resuming an already-generated ChatGPT answer cannot prove the prompt was sent unpersonalized;
+    // preserve confirmed contamination if still visible, otherwise mark unverified.
+    const postAnswerState = await page.evaluate(inspectTempChatPersonalization);
+    tempChatPersonalization = postAnswerState === 'personalized' ? 'personalized' : 'resumed_unverified';
   }
   checkAborted();
 
@@ -324,13 +523,24 @@ export async function collectBrowserQuestion(
     if (reading.state !== 'answer' && reading.state !== 'no_ai_answer') {
       throw taggedError(`没有取得可用回答：${reading.message ?? reading.error ?? '页面状态未知'}`, 'NO_ANSWER');
     }
+    const observationConditions =
+      input.engine === 'chatgpt'
+        ? applyChatgptPersonalizationConditions(reading.observation?.conditions, tempChatPersonalization)
+        : reading.observation?.conditions;
     const payload = {
       projectId: input.projectId, batchId: input.batchId, questionId: input.questionId,
       ...(input.optimizationRunId ? { optimizationRunId: input.optimizationRunId } : {}),
       query: input.query, language: input.language, engine: input.engine, captureId: input.captureId,
       recordedAt: new Date().toISOString(), pageUrl: snapshot.pageUrl,
       ...reading.observation,
-      raw: { collector: 'ai-page-reader', attempt, reader: reading.reader, resolvedLinks: reading.resolvedLinks ?? [] },
+      ...(observationConditions ? { conditions: observationConditions } : {}),
+      raw: {
+        collector: 'ai-page-reader',
+        attempt,
+        reader: reading.reader,
+        resolvedLinks: reading.resolvedLinks ?? [],
+        ...(input.engine === 'chatgpt' ? { tempChatPersonalization: tempChatPersonalization ?? 'unknown' } : {}),
+      },
     };
     if (payload.entryType === 'web_answer' && !payload.answerText?.trim()) throw taggedError('没有取得完整的可读回答，未提交空结果。', 'NO_ANSWER');
     // Recoverable local copy first; the app then stores it as immutable evidence.

@@ -257,6 +257,25 @@ test('a sign-in handoff pauses with a specific message, and resume clears it', a
   assert.equal(en().error, null);
 });
 
+test('a personalization handoff surfaces a dedicated EN/ZH message instead of generic sign-in copy', async () => {
+  const { child } = start();
+  await say(
+    child.stdout,
+    { type: 'queue', total: 2 },
+    item(1, 2, 'chatgpt'),
+    {
+      type: 'handoff',
+      reason: 'personalization',
+      engine: 'chatgpt',
+      detail: 'ChatGPT 临时聊天当前处于「个性化」模式。',
+    },
+  );
+  assert.equal(status().status, 'needs_handoff');
+  assert.equal(status().errorCode, 'collect.needsHandoff.personalization');
+  assert.match(en().error ?? '', /Temporary Chat is still set to Personalized/i);
+  assert.match(zh().error ?? '', /临时聊天仍处于「个性化」模式/);
+});
+
 test('a robot check that ends the collector leaves the job waiting for the person', async () => {
   const { child } = start();
   await say(child.stdout, { type: 'queue', total: 3 }, item(1, 3), { type: 'handoff', reason: 'robot_check', spaceId: 7, detail: 'Google 需要人工验证' });

@@ -26,7 +26,7 @@ export const COLLECT_FAILURE_REASONS = [
 ] as const;
 export type CollectFailureReason = (typeof COLLECT_FAILURE_REASONS)[number];
 
-const HANDOFF_REASONS = ['sign_in', 'robot_check', 'unknown'] as const;
+const HANDOFF_REASONS = ['sign_in', 'robot_check', 'personalization', 'unknown'] as const;
 type CollectHandoffReason = (typeof HANDOFF_REASONS)[number];
 
 const ENGINE_LABELS = { chatgpt: 'ChatGPT', google: 'Google' } as const;
