@@ -6,6 +6,7 @@ import {
   updateCompetitorCandidate,
 } from '@/lib/geo/competitor-candidates';
 import { CompetitorError } from '@/lib/geo/competitors';
+import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { GeoProjectError, withGeoProject } from '@/lib/geo/projects';
 import { isResearchEngine } from '@/lib/geo/research-engines';
 
@@ -28,7 +29,9 @@ function failure(error: unknown) {
     { error: error instanceof Error ? error.message : '候选读取失败。' },
     {
       status:
-        error instanceof CompetitorError || error instanceof GeoProjectError
+        error instanceof LocalRequestError ||
+        error instanceof CompetitorError ||
+        error instanceof GeoProjectError
           ? error.status
           : error instanceof SyntaxError
             ? 400
@@ -57,11 +60,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const origin = request.headers.get('origin');
-    const url = new URL(request.url);
-    const authority = request.headers.get('host') || url.host;
-    if (origin && origin !== `${url.protocol}//${authority}`)
-      throw new CompetitorError('只接受当前应用页面发起的操作。', 403);
+    requireLocalRequest(request, true);
     const body = await request.json();
     if (
       !body ||

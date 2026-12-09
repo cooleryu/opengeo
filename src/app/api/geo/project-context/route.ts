@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { resolveRequestUiLanguage, serverErrorResponse } from '@/lib/geo/i18n-server';
+import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import {
   readProjectContext,
   synthesizeProjectContextMarkdown,
@@ -43,6 +45,7 @@ export async function GET(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
+    requireLocalRequest(request, true);
     const body = (await request.json().catch(() => null)) as {
       project?: unknown;
       markdown?: unknown;
@@ -84,6 +87,9 @@ export async function PUT(request: NextRequest) {
       { headers: HEADERS },
     );
   } catch (error) {
+    if (error instanceof LocalRequestError) {
+      return serverErrorResponse(error, resolveRequestUiLanguage(request));
+    }
     const known = error instanceof GeoProjectError;
     return NextResponse.json(
       { error: known ? error.message : '保存项目事实档案失败。' },

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { getGeoState, GeoError } from '@/lib/geo/store';
 import { GeoProjectError, withGeoProject, currentGeoProject } from '@/lib/geo/projects';
 import { getResearchBatch, listResearchRuns } from '@/lib/geo/research';
@@ -32,9 +33,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const origin = request.headers.get('origin');
-    const url = new URL(request.url);
-    if (origin && origin !== `${url.protocol}//${request.headers.get('host') || url.host}`) throw new GeoError('只接受当前应用页面发起的操作。', 403);
+    requireLocalRequest(request, true);
     const body = await request.json();
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new GeoError('请求格式无效。');
     if (body.action === 'stop') {
@@ -46,5 +45,8 @@ export async function POST(request: NextRequest) {
 }
 
 function failure(error: unknown) {
-  return NextResponse.json({ error: error instanceof Error ? error.message : '操作失败，未自动重试。' }, { status: error instanceof GeoError || error instanceof GeoProjectError || error instanceof ResearchStoreError ? error.status : error instanceof SyntaxError ? 400 : 500 });
+  return NextResponse.json(
+    { error: error instanceof Error ? error.message : '操作失败，未自动重试。' },
+    { status: error instanceof LocalRequestError || error instanceof GeoError || error instanceof GeoProjectError || error instanceof ResearchStoreError ? error.status : error instanceof SyntaxError ? 400 : 500 },
+  );
 }

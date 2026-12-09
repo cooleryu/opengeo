@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GeoSettingsError } from '@/lib/geo/connection-settings';
 import { resolveRequestUiLanguage, serverErrorResponse } from '@/lib/geo/i18n-server';
+import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { getGeoModelSettings } from '@/lib/geo/planner';
 import {
   applyOptimizationDeliverables,
@@ -102,12 +103,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   let requestBody: Record<string, unknown> | null = null;
   try {
-    const origin = request.headers.get('origin');
-    const requestUrl = new URL(request.url);
-    const authority = request.headers.get('host') || requestUrl.host;
-    if (origin && origin !== `${requestUrl.protocol}//${authority}`) {
-      return NextResponse.json({ error: '只接受当前应用页面发起的操作。' }, { status: 403 });
-    }
+    requireLocalRequest(request, true);
 
     const body = (await request.json()) as Record<string, unknown>;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -498,7 +494,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ error: '不支持的优化操作。' }, { status: 400 });
   } catch (error) {
-    if ((error instanceof OptimizationStateError || error instanceof GeoSettingsError) && error.code) {
+    if ((error instanceof OptimizationStateError || error instanceof GeoSettingsError || error instanceof LocalRequestError) && error.code) {
       return serverErrorResponse(error, resolveRequestUiLanguage(request, requestBody));
     }
     return errorResponse(error);

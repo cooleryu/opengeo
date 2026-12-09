@@ -90,13 +90,19 @@ test('invalid settings and endpoint changes without a new key leave the previous
   }
   const request = new NextRequest('http://localhost/api/geo/settings', {
     method: 'PUT',
-    headers: { origin: 'http://unrelated.example', 'content-type': 'application/json' },
+    headers: { host: '127.0.0.1:4327', origin: 'http://unrelated.example', 'content-type': 'application/json' },
     body: JSON.stringify({ section: 'model', values: { apiKey: 'synthetic-rejected' } }),
   });
   assert.equal((await PUT(request)).status, 403);
-  const malformed = new NextRequest('http://localhost/api/geo/settings', {
+  const rebind = new NextRequest('http://evil.test/api/geo/settings', {
     method: 'PUT',
-    headers: { 'content-type': 'application/json' },
+    headers: { host: 'evil.test', origin: 'http://evil.test', 'content-type': 'application/json' },
+    body: JSON.stringify({ section: 'model', values: { apiKey: 'synthetic-rejected' } }),
+  });
+  assert.equal((await PUT(rebind)).status, 403);
+  const malformed = new NextRequest('http://127.0.0.1:4327/api/geo/settings', {
+    method: 'PUT',
+    headers: { host: '127.0.0.1:4327', origin: 'http://127.0.0.1:4327', 'content-type': 'application/json' },
     body: '{"apiKey":"synthetic-private',
   });
   const response = await PUT(malformed);

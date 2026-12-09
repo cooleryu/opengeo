@@ -5,6 +5,7 @@ import {
   serverErrorResponse,
   translateServerCode,
 } from '@/lib/geo/i18n-server';
+import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { projectResearchContext } from '@/lib/geo/project-research-context';
 import { loadProjectSeed } from '@/lib/geo/project-data';
 import { listGeoProjects, resolveGeoProject, withGeoProject } from '@/lib/geo/projects';
@@ -65,13 +66,15 @@ function start(projectId: string): void {
 export async function POST(request: NextRequest) {
   let lang = resolveRequestUiLanguage(request);
   try {
+    try {
+      requireLocalRequest(request, false);
+    } catch (err) {
+      if (err instanceof LocalRequestError) throw new ProjectOnboardingError('forbidden_origin', 403);
+      throw err;
+    }
     const url = new URL(request.url);
     const authority = request.headers.get('host') || url.host;
-    const site = request.headers.get('sec-fetch-site');
-    if (
-      request.headers.get('origin') !== `${url.protocol}//${authority}` ||
-      (site && site !== 'same-origin' && site !== 'none')
-    ) {
+    if (request.headers.get('origin') !== `${url.protocol}//${authority}`) {
       throw new ProjectOnboardingError('forbidden_origin', 403);
     }
     if (!request.headers.get('content-type')?.startsWith('application/json')) {

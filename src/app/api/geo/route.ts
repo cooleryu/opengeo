@@ -6,6 +6,7 @@ import {
   translateServerCode,
 } from '@/lib/geo/i18n-server';
 import type { GeoLanguage } from '@/lib/geo/i18n';
+import { requireLocalRequest } from '@/lib/geo/local-request';
 import { GeoError, getGeoState, handleGeoAction } from '@/lib/geo/store';
 import { GeoProjectError, withGeoProject } from '@/lib/geo/projects';
 
@@ -26,14 +27,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   let lang = resolveRequestUiLanguage(request);
   try {
-    const origin = request.headers.get('origin');
-    // Next may normalize request.url to localhost even when the browser uses
-    // 127.0.0.1. Compare the Origin to the actual request authority instead.
-    const requestUrl = new URL(request.url);
-    const authority = request.headers.get('host') || requestUrl.host;
-    if (origin && origin !== `${requestUrl.protocol}//${authority}`) {
-      throw GeoError.coded('forbidden_origin', 403);
-    }
+    requireLocalRequest(request, true);
     const body = (await request.json()) as Record<string, unknown>;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw GeoError.coded('invalid_request', 400);

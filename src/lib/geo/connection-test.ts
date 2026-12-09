@@ -3,6 +3,7 @@ import { createStructuredModel, type ModelConnection } from '@/lib/models/ai-sdk
 import type { GenerateObjectInput } from '@/lib/models/types';
 import { getGeoModelConnection } from './connection-settings';
 import type { GeoLanguage } from './i18n';
+import { LocalRequestError, requireLocalRequest } from './local-request';
 import {
   buildServerErrorPayload,
   resolveRequestUiLanguage,
@@ -117,10 +118,12 @@ export async function testGeoConnection(
 export async function handleConnectionTestRequest(request: Request, runtime?: ConnectionTestRuntime): Promise<Response> {
   const lang = resolveRequestUiLanguage(request);
   try {
-    const url = new URL(request.url);
-    const authority = request.headers.get('host') || url.host;
-    const origin = request.headers.get('origin');
-    if (origin && origin !== `${url.protocol}//${authority}`) throw new ConnectionTestError('forbidden_origin', 403);
+    try {
+      requireLocalRequest(request, true);
+    } catch (err) {
+      if (err instanceof LocalRequestError) throw new ConnectionTestError('forbidden_origin', 403);
+      throw err;
+    }
     let body: unknown;
     try { body = await request.json(); }
     catch { throw new ConnectionTestError('invalid_request', 400); }

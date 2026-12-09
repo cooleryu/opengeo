@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveRequestUiLanguage, serverErrorResponse } from '@/lib/geo/i18n-server';
+import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { getGeoModelSettings } from '@/lib/geo/planner';
 import {
   ActionBoardBusyError,
@@ -34,12 +35,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const origin = request.headers.get('origin');
-    const requestUrl = new URL(request.url);
-    const authority = request.headers.get('host') || requestUrl.host;
-    if (origin && origin !== `${requestUrl.protocol}//${authority}`) {
-      return NextResponse.json({ error: 'Only same-origin requests are allowed.' }, { status: 403 });
-    }
+    requireLocalRequest(request, true);
 
     const body = (await request.json()) as Record<string, unknown>;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -108,6 +104,9 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ error: 'Unsupported action.' }, { status: 400 });
   } catch (error) {
+    if (error instanceof LocalRequestError) {
+      return serverErrorResponse(error, resolveRequestUiLanguage(request));
+    }
     return errorResponse(error);
   }
 }
