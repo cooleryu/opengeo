@@ -30,7 +30,7 @@ import {
   type CapturedRetestAnswer,
   type DeliverableDecisionInput,
 } from '@/lib/geo/optimization';
-import { listOutreachActionsAsync } from '@/lib/geo/outreach/outreach-actions';
+import { readOutreachRecords } from '@/lib/geo/outreach/outreach-store';
 import { GeoProjectError, resolveGeoProject, withGeoProject } from '@/lib/geo/projects';
 
 export const runtime = 'nodejs';
@@ -40,26 +40,9 @@ export async function GET(request: NextRequest) {
   try {
     const projectId = resolveGeoProject(request.nextUrl.searchParams.get('project'));
     const runId = request.nextUrl.searchParams.get('runId') || undefined;
-    const langParam = request.nextUrl.searchParams.get('lang') === 'en' ? 'en' : 'zh';
     return await withGeoProject(projectId, async () => {
       const viewModel = buildOptimizationRunViewModel(projectId, runId);
       const runs = listOptimizationRuns(projectId);
-      const outreachActions = await listOutreachActionsAsync(projectId, langParam);
-      const nextOutreach = outreachActions.find(
-        (item) => item.status === 'suggested' || item.status === 'prepared',
-      );
-      const topNextOutreach = nextOutreach
-        ? {
-            id: nextOutreach.id,
-            kind: nextOutreach.kind,
-            title: nextOutreach.title,
-            citedCount: nextOutreach.citedCount ?? 0,
-            targetUrl: nextOutreach.targetUrl,
-            ...(nextOutreach.listingDraft?.listingType
-              ? { listingType: nextOutreach.listingDraft.listingType }
-              : {}),
-          }
-        : null;
       const pageAudit = readLatestPageAudit(projectId);
       const auditTargets = listAuditableTargets(projectId);
       const actionBoard = readLatestActionBoard(projectId);
@@ -71,9 +54,12 @@ export async function GET(request: NextRequest) {
                 .filter((d) => d.status === 'applied' && d.appliedRecord?.mode !== 'local_file')
                 .map((d) => d.appliedRecord?.appliedAt || d.updatedAt),
         ),
-        ...outreachActions
+        ...readOutreachRecords(projectId)
           .filter((a) => a.status === 'completed')
           .map((a) => a.completedAt || a.updatedAt),
+        ...(actionBoard?.cards ?? [])
+          .filter((c) => Boolean(c.completedAt && c.publishedUrl?.trim()))
+          .map((c) => c.completedAt),
         ...(pageAudit?.shippedRecords ?? []).map((rec) => rec.shippedAt),
       ]
         .filter((iso): iso is string => Boolean(iso && Number.isFinite(Date.parse(iso))))
@@ -85,8 +71,6 @@ export async function GET(request: NextRequest) {
           projectId,
           viewModel,
           runs,
-          outreachActions,
-          topNextOutreach,
           latestShippedAt,
           pageAudit,
           auditTargets,

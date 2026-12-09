@@ -2,22 +2,11 @@ import type { GeoLanguage } from './i18n';
 import type { ActionBoardRecord } from './optimization/action-board-catalog';
 import type { PageAuditRecord, PageAuditTargetOption } from './optimization/page-audit';
 import type { OptimizationRun, OptimizationRunViewModel } from './optimization/types';
-import type { OutreachActionRecord } from './outreach/outreach-store';
-import type { ExternalListingType } from './outreach/external-page-meta';
 
 export interface OptimizationApiSnapshot {
   projectId: string;
   viewModel?: OptimizationRunViewModel;
   runs?: OptimizationRun[];
-  outreachActions?: OutreachActionRecord[];
-  topNextOutreach?: {
-    id: string;
-    kind: 'awesome_pr' | 'repo_meta' | 'directory_listing' | 'community_post';
-    title: string;
-    citedCount: number;
-    targetUrl: string;
-    listingType?: ExternalListingType;
-  } | null;
   latestShippedAt?: string | null;
   pageAudit?: PageAuditRecord | null;
   auditTargets?: PageAuditTargetOption[];

@@ -31,14 +31,7 @@ import {
   getDeliverableRoleLabel,
 } from './DeliverableArticleView';
 import { useChineseCompanionPreference, useUiLanguage } from './UiLanguageContext';
-import {
-  formatNextOutreachCta,
-  formatNextOutreachHeadline,
-  type HeroNextOutreach,
-} from './optimization-hero-copy';
 import './optimization-hero-card.css';
-
-export type { HeroNextOutreach };
 
 export interface HeroCitedSource {
   key: string;
@@ -163,9 +156,6 @@ export default function OptimizationHeroCard({
   const [viewModel, setViewModel] = useState<OptimizationRunViewModel | null>(
     cachedHero?.viewModel ?? null,
   );
-  const [topNextOutreach, setTopNextOutreach] = useState<HeroNextOutreach | null>(
-    cachedHero?.topNextOutreach ?? null,
-  );
   const [latestShippedAt, setLatestShippedAt] = useState<string | null>(
     cachedHero?.latestShippedAt ?? null,
   );
@@ -192,9 +182,6 @@ export default function OptimizationHeroCard({
         if (!payload || isCancelled?.()) return;
         const nextVm = payload.viewModel ?? null;
         setViewModel(nextVm);
-        if (payload.topNextOutreach !== undefined) {
-          setTopNextOutreach(payload.topNextOutreach);
-        }
         if (payload.latestShippedAt !== undefined) {
           setLatestShippedAt(payload.latestShippedAt);
         }
@@ -210,7 +197,6 @@ export default function OptimizationHeroCard({
     const cached = readCachedOptimizationSnapshot(projectId, uiLanguage);
     if (cached?.viewModel) {
       setViewModel(cached.viewModel);
-      if (cached.topNextOutreach !== undefined) setTopNextOutreach(cached.topNextOutreach);
       if (cached.latestShippedAt !== undefined) setLatestShippedAt(cached.latestShippedAt);
       setLoading(false);
     } else {
@@ -724,11 +710,9 @@ export default function OptimizationHeroCard({
                 ? isEn
                   ? `${unpushedLocalCount} local draft(s) ready to push to GitHub`
                   : `已采用 ${unpushedLocalCount} 套本地文档，尚未推送到 GitHub 线上仓库`
-                : topNextOutreach
-                  ? formatNextOutreachHeadline(topNextOutreach, 'awaiting', isEn)
-                  : isEn
-                    ? 'Updates are live — wait 3–7 days for indexing before retesting'
-                    : '新内容已上线，建议等待 3～7 天收录后再按原题复测'}
+                : isEn
+                  ? 'Updates are live — wait 3–7 days for indexing before retesting'
+                  : '新内容已上线，建议等待 3～7 天收录后再按原题复测'}
             </h2>
             <p className="ohc-why">
               {needsGitHubPushFirst
@@ -736,8 +720,8 @@ export default function OptimizationHeroCard({
                   ? 'Local edits are not visible to AI search yet. Open Action Plan to push them cleanly to your default branch.'
                   : '目前改动只保存在本机电脑上，AI 搜索还抓取不到。点击右侧即可一键推送到 GitHub。'
                 : isEn
-                  ? 'Search engines typically take 3–7 days to re-index new pages. Tackle external AI-cited lists while indexing settles.'
-                  : '搜索引擎建立网页索引通常需要 3～7 天；等待期间可以先拿下已经被 AI 直接引用的外部榜单或社区渠道。'}
+                  ? 'Search engines typically take 3–7 days to re-index new pages. Open Action Plan to review shipped items and next steps while indexing settles.'
+                  : '搜索引擎建立网页索引通常需要 3～7 天；等待期间可在行动计划中查看已上线记录与下一步安排。'}
             </p>
             {renderTopCitedStrip(visibleCitedSources, isEn)}
           </div>
@@ -751,7 +735,9 @@ export default function OptimizationHeroCard({
                 ? isEn
                   ? 'Push docs to GitHub'
                   : '前往行动计划推送'
-                : formatNextOutreachCta(topNextOutreach, isEn)}
+                : isEn
+                  ? 'Open Action Plan'
+                  : '查看行动计划'}
             </span>
             <ArrowRight size={16} />
           </button>
@@ -798,16 +784,14 @@ export default function OptimizationHeroCard({
                 </span>
               </div>
               <h2 className="ohc-headline">
-                {topNextOutreach
-                  ? formatNextOutreachHeadline(topNextOutreach, 'indexing', isEn)
-                  : isEn
-                    ? 'Updates are still inside the 3–7 day search indexing window'
-                    : '新内容仍在搜索引擎收录观察期内，满 3～7 天后再重测更有意义'}
+                {isEn
+                  ? 'Updates are still inside the 3–7 day search indexing window'
+                  : '新内容仍在搜索引擎收录观察期内，满 3～7 天后再重测更有意义'}
               </h2>
               <p className="ohc-why">
                 {isEn
-                  ? `This early re-check (mentions ${beforeM} → ${afterM} across ${compared} answers) ran before search engines indexed the change, and single runs move on their own. Up or flat, treat it as unconfirmed until a retest after indexing.${topNextOutreach ? ' Tackle the top AI-cited outreach channel next while indexing settles.' : ''}`
-                  : `这次复测（提及 ${beforeM} → ${afterM}，共 ${compared} 条）在搜索引擎收录前就跑了，单次回答本身也会上下浮动。无论升还是没变，都先不算数，收录后再复测确认。${topNextOutreach ? '等待期间建议先推进排名第一的外链/榜单曝光渠道。' : ''}`}
+                  ? `This early re-check (mentions ${beforeM} → ${afterM} across ${compared} answers) ran before search engines indexed the change, and single runs move on their own. Up or flat, treat it as unconfirmed until a retest after indexing.`
+                  : `这次复测（提及 ${beforeM} → ${afterM}，共 ${compared} 条）在搜索引擎收录前就跑了，单次回答本身也会上下浮动。无论升还是没变，都先不算数，收录后再复测确认。`}
               </p>
               {renderTopCitedStrip(visibleCitedSources, isEn)}
             </div>
@@ -816,7 +800,7 @@ export default function OptimizationHeroCard({
               className="ohc-cta-primary"
               onClick={() => onOpenStudio(run.id)}
             >
-              <span>{formatNextOutreachCta(topNextOutreach, isEn)}</span>
+              <span>{isEn ? 'Open Action Plan' : '查看行动计划'}</span>
               <ArrowRight size={16} />
             </button>
           </div>
@@ -922,11 +906,9 @@ export default function OptimizationHeroCard({
                   ? isEn
                     ? 'Up by one answer: within normal run-to-run variation'
                     : '只多了 1 条，仍在回答正常波动范围内'
-                  : topNextOutreach
-                    ? formatNextOutreachHeadline(topNextOutreach, 'post_window', isEn)
-                    : isEn
-                      ? 'No mention or citation lift yet'
-                      : '本轮上线并复测后，暂未出现新增提及或引用'}
+                  : isEn
+                    ? 'No mention or citation lift yet'
+                    : '本轮上线并复测后，暂未出现新增提及或引用'}
             </h2>
             <p className="ohc-why">
               {retestSummary
@@ -935,12 +917,12 @@ export default function OptimizationHeroCard({
                     ? `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}.`
                     : tooSmall
                       ? `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. A single answer can change between runs on its own, so let your next round confirm it before counting it as a win.`
-                      : `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. Open Action Plan to tackle the highest-impact cited lists next.`
+                      : `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. Open Action Plan to review shipped items and pick the next move.`
                   : hasImprovement
                     ? `共复测 ${compared} 条问答：AI 提及从 ${beforeM} 条变为 ${afterM} 条，官网被引用从 ${beforeC} 条变为 ${afterC} 条。`
                     : tooSmall
                       ? `共复测 ${compared} 条问答：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。单条回答在两次运行之间本来就可能变化，等下一轮确认后再算成效。`
-                      : `共复测 ${compared} 条问答：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。打开「行动计划」按推荐顺序逐项拿下外部高引用渠道。`
+                      : `共复测 ${compared} 条问答：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。打开「行动计划」查看已上线记录并决定下一步动作。`
                 : run.statusMessage ||
                   (isEn
                     ? 'Inspect answer-by-answer comparisons or start a new round.'
@@ -953,13 +935,7 @@ export default function OptimizationHeroCard({
             className="ohc-cta-primary"
             onClick={() => onOpenStudio(run.id)}
           >
-            <span>
-              {hasImprovement
-                ? isEn
-                  ? 'Open Action Plan'
-                  : '查看行动计划'
-                : formatNextOutreachCta(topNextOutreach, isEn)}
-            </span>
+            <span>{isEn ? 'Open Action Plan' : '查看行动计划'}</span>
             <ArrowRight size={16} />
           </button>
         </div>
