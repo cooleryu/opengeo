@@ -10,7 +10,7 @@
 把客户真会打出来的问法在 AI 搜索里跑一遍，完整存下回答原文和挂出来的参考网页，<br>
 拆解赢家页面怎么写的，对照原稿直接写出配套改稿，上线后再回原题复测变化。
 
-OpenGEO 是一个开源、运行在你自己电脑上的 AI 搜索可见性工具（MIT 协议，基于 Node.js 24）：在你自己的浏览器会话里采集真实的 ChatGPT 与 Google AI Overview 回答，分清「提到品牌」和「引用官网」，再把每处差距写成可以直接审阅采用的改稿。免月费、无云端账号，唯一费用来自你自配模型 API Key 的实际调用。
+OpenGEO 是一个开源、运行在你自己电脑上的 AI 搜索可见性工具（MIT 协议，基于 Node.js 24）：在你自己的浏览器会话里采集真实的 ChatGPT 与 Google AI Overview 回答，分清「提到品牌」和「引用官网」，并对照被引用竞品页面基于真实事实给出针对性改稿策略。免月费、无云端账号，可直接复用现有的 Claude Code、Codex 或 Antigravity 免额外模型 API Key 运行，也支持在设置中按需自配 API Key。
 
 **[在线演示官网](https://getopengeo.com)** · **[90 秒演示视频 (YouTube)](https://youtu.be/Dj8AopJg6SY)** · **[竞品对比（Profound / Otterly / Peec）](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md)** · **[快速开始](#快速开始)** · **[适合你吗](#opengeo-适合你吗)** · **[工作方式](#工作方式)** · **[核心功能](#核心功能)** · **[文档](#文档)** · **[隐私与费用](#隐私与费用)** · **[English](README.md)**
 
@@ -40,7 +40,7 @@ npm install
 npm run dev
 ```
 
-打开 [http://127.0.0.1:4327](http://127.0.0.1:4327)。首次启动会进入新建项目页：选好界面语言（中文或英文）与项目类型，贴入公开首页链接并写几句说明即可开始。模型调用走你自选模型服务商的 API Key（详见[隐私与费用](#隐私与费用)）。
+打开 [http://127.0.0.1:4327](http://127.0.0.1:4327)。可直接通过 Claude Code、Codex 或 Antigravity 免额外模型 API Key 驱动建项、采集与看板更新，也可在设置里按需自配模型 API Key（详见[隐私与费用](#隐私与费用)）。
 
 不想手动敲命令？直接把 `https://github.com/cooleryu/opengeo` 发给 Claude Code、Cursor、Codex 或 Antigravity，让它按仓库说明帮你装好依赖、启动服务并打开页面。想先看清每个界面做什么，直接看 [快速上手指南](docs/getting-started.zh-CN.md)。
 

@@ -10,7 +10,7 @@
 
 OpenGEO runs the questions your customers actually type through ChatGPT and Google AI Overviews in your own browser, saves the full answers and every page they cite, and counts brand mentions and cited pages as two separate numbers. It compares each question against your competitors, finds the gaps, drafts the rewrite, and re-runs the same questions after you ship.
 
-Open source (MIT) and runs on your own machine with Node.js 24. No subscription, no seat pricing, no hosted account. The only cost is what your model provider charges for the queries you run on your own API key.
+Open source (MIT) and runs on your own machine with Node.js 24. No subscription, no seat pricing, no hosted account. Use it directly inside Claude Code, Codex, or Antigravity with no extra LLM API key, or configure an optional provider API key in Settings.
 
 **[Live Demo](https://getopengeo.com)** · **[90s Video (YouTube)](https://youtu.be/Dj8AopJg6SY)** · **[Compare vs Profound / Otterly / Peec](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md)** · **[Quick Start](#quick-start)** · **[Is OpenGEO for you](#is-opengeo-for-you)** · **[How it works](#how-it-works)** · **[Features](#features)** · **[Documentation](#documentation)** · **[Privacy & Cost](#privacy--cost)** · **[简体中文](README.zh-CN.md)**
 
@@ -40,7 +40,7 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:4327. First launch opens the new-project screen: pick a project type, paste your public homepage, and add a couple of notes. Model calls go through an API key for the provider you choose (see [Privacy & Cost](#privacy--cost)).
+Open http://127.0.0.1:4327. You can drive project setup, live capture, and dashboard updates straight from Claude Code, Codex, or Antigravity with no extra LLM API key, or optionally configure a provider API key in Settings (see [Privacy & Cost](#privacy--cost)).
 
 Rather not run the commands yourself? Send `https://github.com/cooleryu/opengeo` to Claude Code, Cursor, Codex, or Antigravity and ask it to follow the repo's instructions, start the app, and open it for you. For a walkthrough of each screen, read [Quick Start](docs/getting-started.md).
 
