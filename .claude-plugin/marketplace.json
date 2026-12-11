@@ -8,7 +8,7 @@
     {
       "name": "opengeo",
       "source": "./plugin",
-      "description": "Zero-dependency local check of ChatGPT and Google AI Overview brand mentions, official site citations, and cited competitor URLs, plus a raw-HTML page audit with an independent critic pass and a fix brief for coding agents (Node.js 22+, no paid scraper APIs or extra LLM keys)."
+      "description": "Zero-dependency local AI search visibility check: 10-second robots.txt AI crawler, static HTML, and hero clarity scan, real-browser ChatGPT and Google AI Overview capture, cited competitor page forensics with an independent 6-check critic, post-deploy verify, re-test diff, and optional zero-API-key local OpenGEO dashboards (Node.js 22+)."
     }
   ]
 }

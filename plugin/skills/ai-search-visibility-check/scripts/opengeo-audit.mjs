@@ -34,14 +34,27 @@ import {
 import { renderAuditBrief, validateAudit } from './audit-report.mjs';
 import { analyzePage } from './page-forensics.mjs';
 import { CdpClient, checkNodeRuntime, sameRealPath, tryReuseProfileCdp } from './quick-check.mjs';
+import {
+  ROBOTS_MAX_BYTES,
+  collectVerifyUrls,
+  diffCaptures,
+  evaluateAuditAssertions,
+  evaluateRobotsTxt,
+  evaluateSiteReadiness,
+  extractAuditRivalNames,
+  renderDiffMarkdown,
+  renderVerifyMarkdown,
+  verifyUrlKey,
+} from './site-check.mjs';
 
-export const AUDIT_CLI_VERSION = '0.4.0';
+export const AUDIT_CLI_VERSION = '0.5.0';
 export const DEFAULT_APP_BASE = 'http://127.0.0.1:4327';
 const USER_AGENT = `OpenGEO-Audit/${AUDIT_CLI_VERSION} (+https://github.com/cooleryu/opengeo)`;
 const CRITIC_FILE = fileURLToPath(new URL('../references/critic.md', import.meta.url));
 const MAX_HTML_BYTES = 3_000_000;
 const MAX_REDIRECTS = 4;
 const FETCH_TIMEOUT_MS = 15_000;
+const ROBOTS_TIMEOUT_MS = 5_000;
 const APP_TIMEOUT_MS = 30_000;
 const RENDER_MAX_WAIT_MS = 20_000;
 const RENDER_QUIET_MS = 1_500;
@@ -49,7 +62,9 @@ const BLOCKED_STATUSES = new Set([401, 403, 429, 503]);
 const LOCAL_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa'];
 
 const COMMANDS = {
-  page: { values: ['url', 'cdp-url', 'out'], repeat: ['rival'], flags: [] },
+  page: { values: ['url', 'cdp-url', 'out'], repeat: ['rival'], flags: ['no-robots'] },
+  verify: { values: ['file', 'cdp-url', 'format', 'out'], repeat: ['rival'], flags: ['no-robots'] },
+  diff: { values: ['before', 'after', 'format', 'out'], repeat: [], flags: [] },
   report: { values: ['file', 'format'], repeat: [], flags: [] },
   critic: { values: ['format'], repeat: [], flags: [] },
   context: { values: ['project', 'asset', 'base', 'out'], repeat: [], flags: [] },
@@ -78,9 +93,13 @@ export function usageText() {
   return [
     'Usage: node opengeo-audit.mjs <command> [subcommand] [options]',
     '',
-    'Commands (standalone + local OpenGEO workbench on http://127.0.0.1):',
-    '  page --url <https://...> [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--out <file>]',
-    '      Page check of one public page. --cdp-url adds the copy a real browser renders.',
+    'Commands (standalone + local OpenGEO dashboard on http://127.0.0.1):',
+    '  page --url <https://...> [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--out <file>]',
+    '      Instant AI crawler check (robots.txt), 10-point readiness scan, and raw-HTML page forensics (--cdp-url adds rendered HTML).',
+    '  verify --file <audit.json> [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--format json|md] [--out <file>]',
+    '      Re-check live pages against every non-dropped assertion in audit.json after you deploy fixes.',
+    '  diff --before <capture-1.json> --after <capture-2.json> [--format json|md] [--out <file>]',
+    '      Compare two quick-check capture files on comparable prompts (brand mention and citation deltas).',
     '  report --file <audit.json> [--format json|md]',
     '      Validate an audit and render the plain-language summary plus the coding-agent fix brief.',
     '  critic [--format json|md]',
@@ -97,10 +116,6 @@ export function usageText() {
     '      Start/poll/resume/stop non-blocking browser collection in agent mode, or submit a verified answer review.',
     `  read <overview|missed|competitors|answer|citations> --project <id> [--capture <id>] [--language en|zh] [--limit N] [--out <file>] [--base ${DEFAULT_APP_BASE}]`,
     '      Read compact, bounded JSON projections or one saved capture and its citations.',
-    `  context --project <id> [--asset <assetId>] [--base ${DEFAULT_APP_BASE}] [--out <file>]`,
-    '      Read full page-audit context (measuredAnswers, target page, baseAuditId) from the local OpenGEO app.',
-    `  submit --project <id> [--asset <assetId>] --file <audit.json> [--base ${DEFAULT_APP_BASE}]`,
-    '      Validate an audit locally, then send it to the local OpenGEO app for the page --asset names.',
     '',
     'Output is JSON on stdout unless --format md is chosen. Exit code 1 means the command failed;',
     '2 means the command line was wrong.',
@@ -258,7 +273,7 @@ function createDecompressor(encodingHeader) {
 }
 
 /** Sends one pinned-DNS GET request with capped raw & decompressed reading; never performs a second DNS lookup. */
-function requestPinnedStatic(url, address, maxBytes, timeoutMs) {
+function requestPinnedStatic(url, address, maxBytes, timeoutMs, { kind = 'html' } = {}) {
   return new Promise((resolve, reject) => {
     const transport = url.protocol === 'https:' ? https : http;
     const pinnedLookup = (_host, options, callback) => {
@@ -280,7 +295,7 @@ function requestPinnedStatic(url, address, maxBytes, timeoutMs) {
         signal: AbortSignal.timeout(timeoutMs),
         headers: {
           'User-Agent': USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+          Accept: kind === 'robots' ? 'text/plain,*/*;q=0.5' : 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
           'Accept-Encoding': 'gzip, deflate, br',
         },
       },
@@ -301,7 +316,12 @@ function requestPinnedStatic(url, address, maxBytes, timeoutMs) {
           return;
         }
         const contentType = headers['content-type'] ?? '';
-        if (contentType && !/html|xml/i.test(contentType)) {
+        if (kind === 'html' && contentType && !/html|xml/i.test(contentType)) {
+          res.resume();
+          done(resolve, { status, headers, text: '', truncated: false });
+          return;
+        }
+        if (kind === 'robots' && contentType && /html|xml|json/i.test(contentType)) {
           res.resume();
           done(resolve, { status, headers, text: '', truncated: false });
           return;
@@ -378,9 +398,53 @@ async function fetchStaticHtml(startUrl) {
     if (contentType && !/html|xml/i.test(contentType)) {
       throw new Error(`Not an HTML page (${contentType}): ${current.url.href}`);
     }
-    return { finalUrl: current.url.href, status: res.status, html: res.text, truncated: res.truncated, blocked };
+    return {
+      finalUrl: current.url.href,
+      status: res.status,
+      html: res.text,
+      truncated: res.truncated,
+      blocked,
+      xRobotsTag: res.headers['x-robots-tag'] || null,
+    };
   }
   throw new Error(`Too many redirects from ${startUrl}`);
+}
+
+/** Fetches <origin>/robots.txt using the same pinned-DNS public-network guard; never throws on upstream failures. */
+async function fetchRobotsOutcome(pageUrl) {
+  let robotsUrl;
+  try {
+    robotsUrl = `${new URL(pageUrl).origin}/robots.txt`;
+  } catch {
+    return { kind: 'error' };
+  }
+  try {
+    let current = await resolvePublicPageUrl(robotsUrl);
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      const res = await requestPinnedStatic(current.url, current.address, ROBOTS_MAX_BYTES, ROBOTS_TIMEOUT_MS, {
+        kind: 'robots',
+      });
+      const location = res.headers.location;
+      if (res.status >= 300 && res.status < 400 && location) {
+        current = await resolvePublicPageUrl(new URL(location, current.url.href).href);
+        continue;
+      }
+      if (res.headers['cf-mitigated']) {
+        return { kind: 'status', status: res.status || 403, blockedByWaf: true };
+      }
+      if (res.status >= 200 && res.status < 300) {
+        const contentType = res.headers['content-type'] ?? '';
+        if (contentType && /html|xml|json/i.test(contentType)) {
+          return { kind: 'unreadable', status: res.status, contentType };
+        }
+        return { kind: 'ok', text: res.text, truncated: res.truncated };
+      }
+      return { kind: 'status', status: res.status };
+    }
+    return { kind: 'error' };
+  } catch {
+    return { kind: 'error' };
+  }
 }
 
 /** "auto" reuses the browser quick-check.mjs --keep-open left running; otherwise a local DevTools address. */
@@ -441,7 +505,7 @@ async function waitForSettledPage(client) {
 }
 
 /** Decides whether a browser navigation or subresource URL is safe to load during a CDP page render. */
-export async function isSafeCdpRequestUrl(reqUrl, hostCache = new Map(), lookup = dns.lookup) {
+export async function isSafeCdpRequestUrl(reqUrl, hostCache = null, lookup = dns.lookup) {
   if (!reqUrl || reqUrl === 'about:blank') return true;
   let parsed;
   try {
@@ -452,18 +516,18 @@ export async function isSafeCdpRequestUrl(reqUrl, hostCache = new Map(), lookup 
   if (parsed.protocol === 'data:' || parsed.protocol === 'blob:') return true;
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
   const cacheKey = `${parsed.protocol}//${parsed.host}`;
-  if (hostCache.has(cacheKey)) return hostCache.get(cacheKey);
+  if (hostCache && hostCache.has(cacheKey)) return hostCache.get(cacheKey);
   try {
     await resolvePublicPageUrl(reqUrl, lookup);
-    hostCache.set(cacheKey, true);
+    if (hostCache) hostCache.set(cacheKey, true);
     return true;
   } catch {
-    hostCache.set(cacheKey, false);
+    if (hostCache) hostCache.set(cacheKey, false);
     return false;
   }
 }
 
-/** The HTML a real browser shows after JavaScript runs, with CDP Fetch egress enforcement on every request & redirect. */
+/** The HTML a real browser shows after JavaScript runs, checking each request URL against public-address rules in Node. */
 async function renderWithCdp(cdpBase, url) {
   await assertPublicPageUrl(url);
   const target = await openCdpTab(cdpBase);
@@ -471,14 +535,13 @@ async function renderWithCdp(cdpBase, url) {
   let offPaused = null;
   try {
     client = await CdpClient.connect(target.webSocketDebuggerUrl);
-    const hostCache = new Map();
     let blockedDocUrl = '';
     offPaused = client.onEvent('Fetch.requestPaused', (params) => {
       const requestId = params?.requestId;
       const reqUrl = params?.request?.url ?? '';
       if (!requestId) return;
       void (async () => {
-        const allowed = await isSafeCdpRequestUrl(reqUrl, hostCache);
+        const allowed = await isSafeCdpRequestUrl(reqUrl, null);
         if (allowed) {
           await client.send('Fetch.continueRequest', { requestId }).catch(() => {});
         } else {
@@ -507,15 +570,20 @@ async function renderWithCdp(cdpBase, url) {
   }
 }
 
-async function commandPage(options) {
-  const url = requireOption(options.url, '--url');
+async function inspectLivePage({ url, rivalNames = [], cdpUrl = '', includeRobots = true }) {
   const fetched = await fetchStaticHtml(url);
+  let robots = null;
+  if (includeRobots) {
+    const parsedFinal = new URL(fetched.finalUrl);
+    const robotsOutcome = await fetchRobotsOutcome(fetched.finalUrl);
+    robots = evaluateRobotsTxt(robotsOutcome, `${parsedFinal.pathname}${parsedFinal.search}`);
+  }
   let renderedHtml = null;
   let renderError = '';
-  if (options.cdpUrl) {
+  if (cdpUrl) {
     // A failed render keeps the static facts; affected flags then report "unknown" instead of guessing.
     try {
-      const cdpBase = await resolveCdpBase(options.cdpUrl);
+      const cdpBase = await resolveCdpBase(cdpUrl);
       const runtimeProblem = checkNodeRuntime();
       if (runtimeProblem) throw new Error(runtimeProblem);
       renderedHtml = await renderWithCdp(cdpBase, fetched.finalUrl);
@@ -524,26 +592,105 @@ async function commandPage(options) {
       renderError = messageOf(error);
     }
   }
-  const result = analyzePage({
+  const page = analyzePage({
     url: fetched.finalUrl,
     staticHtml: fetched.html,
     renderedHtml,
-    rivalNames: options.rival,
+    rivalNames,
     truncated: fetched.truncated,
     blocked: fetched.blocked,
   });
-  const output = {
-    ...result,
+  const readiness = evaluateSiteReadiness({
+    forensics: page,
+    robots,
+    finalUrl: fetched.finalUrl,
+    httpStatus: fetched.status,
+    xRobotsTag: fetched.xRobotsTag,
+    staticHtml: fetched.html,
+  });
+  return {
+    page,
+    robots,
+    readiness,
+    xRobotsTag: fetched.xRobotsTag,
     fetch: {
       requestedUrl: url,
       httpStatus: fetched.status,
       fetchedAt: new Date().toISOString(),
-      rendered: result.coverage.renderedAvailable,
+      rendered: page.coverage.renderedAvailable,
+      ...(fetched.xRobotsTag ? { xRobotsTag: fetched.xRobotsTag } : {}),
       ...(renderError ? { renderError } : {}),
     },
   };
+}
+
+async function commandPage(options) {
+  const url = requireOption(options.url, '--url');
+  const inspected = await inspectLivePage({
+    url,
+    rivalNames: options.rival,
+    cdpUrl: options.cdpUrl,
+    includeRobots: !options.noRobots,
+  });
+  const output = {
+    ...inspected.page,
+    ...(inspected.robots ? { robots: inspected.robots } : {}),
+    readiness: inspected.readiness,
+    fetch: inspected.fetch,
+  };
   if (options.out) await writeJson(options.out, output);
   printJson(output);
+  return 0;
+}
+
+async function commandVerify(options) {
+  const format = formatOption(options.format, 'json');
+  const audit = await readJsonFile(requireOption(options.file, '--file'));
+  if (!audit || typeof audit !== 'object' || !Array.isArray(audit.findings)) {
+    printJson({ ok: false, error: 'Audit file must contain a findings array.' });
+    return 1;
+  }
+  const rivalNames = extractAuditRivalNames(audit, options.rival);
+  const urls = collectVerifyUrls(audit);
+  const pagesByUrl = new Map();
+  for (const url of urls) {
+    const key = verifyUrlKey(url);
+    try {
+      const inspected = await inspectLivePage({
+        url,
+        rivalNames,
+        cdpUrl: options.cdpUrl,
+        includeRobots: !options.noRobots,
+      });
+      pagesByUrl.set(key, {
+        requestedUrl: url,
+        url: inspected.page.url,
+        page: inspected.page,
+        robots: inspected.robots,
+        readiness: inspected.readiness,
+        xRobotsTag: inspected.xRobotsTag,
+        rivalNames,
+      });
+    } catch (error) {
+      if (error instanceof UsageError) throw error;
+      pagesByUrl.set(key, { requestedUrl: url, url, error: messageOf(error) });
+    }
+  }
+  const report = evaluateAuditAssertions(audit, pagesByUrl);
+  if (options.out) await writeJson(options.out, report);
+  if (format === 'md') process.stdout.write(renderVerifyMarkdown(report));
+  else printJson(report);
+  return report.ok ? 0 : 1;
+}
+
+async function commandDiff(options) {
+  const format = formatOption(options.format, 'json');
+  const before = await readJsonFile(requireOption(options.before, '--before'));
+  const after = await readJsonFile(requireOption(options.after, '--after'));
+  const report = diffCaptures(before, after);
+  if (options.out) await writeJson(options.out, report);
+  if (format === 'md') process.stdout.write(renderDiffMarkdown(report));
+  else printJson(report);
   return 0;
 }
 
@@ -666,6 +813,10 @@ export async function runAuditCli(argv) {
   switch (command) {
     case 'page':
       return commandPage(options);
+    case 'verify':
+      return commandVerify(options);
+    case 'diff':
+      return commandDiff(options);
     case 'report':
       return commandReport(options);
     case 'critic':

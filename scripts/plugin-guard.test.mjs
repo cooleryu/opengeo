@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PLUGIN_DIR = path.join(ROOT, 'plugin');
 const SKILLS_DIR = path.join(PLUGIN_DIR, 'skills');
-const PURE_MODULES = ['page-forensics.mjs', 'audit-report.mjs', 'answer-capture.mjs'];
+const PURE_MODULES = ['page-forensics.mjs', 'audit-report.mjs', 'answer-capture.mjs', 'site-check.mjs'];
 
 function listFiles(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -102,7 +102,7 @@ test('nothing under plugin/ contains CJK characters', () => {
 test('plugin manifests, skill metadata, CLI and marketplace listings agree', async () => {
   const claude = readJson('plugin/.claude-plugin/plugin.json');
   const cursor = readJson('plugin/.cursor-plugin/plugin.json');
-  assert.equal(claude.version, '0.4.0');
+  assert.equal(claude.version, '0.5.0');
   assert.equal(cursor.version, claude.version);
 
   const skill = fs.readFileSync(path.join(SKILLS_DIR, 'ai-search-visibility-check', 'SKILL.md'), 'utf8');
