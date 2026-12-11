@@ -3,9 +3,11 @@
 import { useMemo, useState } from 'react';
 import { Check, ExternalLink, GitBranch, Loader2, RefreshCw, ScanSearch, Sparkles } from 'lucide-react';
 import type { ActionBoardCard } from '@/lib/geo/optimization/action-board-catalog';
+import { auditMatchesTarget } from '@/lib/geo/optimization/agent-handoff';
 import type { PageAuditRecord } from '@/lib/geo/optimization/page-audit';
 import { buildResolvedAfterBlock } from '@/lib/geo/optimization/page-audit-patch';
 import { editPlace, editTitle, liveEdits } from './ActionBoardCards';
+import { CopyForCodingAgent, RemovedByReview } from './AgentHandoff';
 import { EditDiffView, Segmented, ShotViewer, type DiffMode } from './EditDiff';
 import { auditShotUrl, CopyButton, postJson, type BoardActions, type BoardText } from './action-board-shared';
 
@@ -24,6 +26,13 @@ export function FileChangeEdits({
 }) {
   const { tk, tn, pick } = text;
   const audit = actions.pageAudit;
+  const auditForCard =
+    audit &&
+    (card.payload?.kind === 'page_diff' && card.payload.auditId
+      ? card.payload.auditId === audit.id
+      : auditMatchesTarget(card.target, audit))
+      ? audit
+      : null;
   const edits = liveEdits(card, audit);
   const labels = useMemo(
     () => new Map((card.payload?.kind === 'page_diff' ? card.payload.edits : []).map((e) => [e.findingId, e])),
@@ -47,6 +56,8 @@ export function FileChangeEdits({
           {actions.auditRunning ? <Loader2 size={14} className="ost-spin" /> : <ScanSearch size={14} />}
           <span>{tk(actions.auditRunning ? 'fc.auditing' : 'fc.runAudit')}</span>
         </button>
+        <CopyForCodingAgent projectId={actions.projectId} target={card.target} audit={audit} text={text} />
+        <RemovedByReview audit={auditForCard} text={text} />
       </div>
     );
   }
@@ -131,6 +142,7 @@ export function FileChangeEdits({
           </a>
         )}
         <span className="ab-fc-count">{tk('fc.includedCount', { n: included.length, total: drafted.length })}</span>
+        <CopyForCodingAgent projectId={actions.projectId} target={card.target} audit={audit} text={text} />
       </div>
 
       <div className="ab-fc-grid">
@@ -220,6 +232,8 @@ export function FileChangeEdits({
           )}
         </div>
       </div>
+
+      <RemovedByReview audit={auditForCard} text={text} />
 
       <footer className="ab-fc-foot">
         {canPush ? (

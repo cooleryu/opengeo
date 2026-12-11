@@ -10,7 +10,7 @@
     {
       "name": "opengeo",
       "source": "plugin",
-      "description": "Zero-dependency local browser check for ChatGPT and Google AI Overview brand mentions, official site citations, and cited competitor URLs (Node.js 22+, no paid scraper APIs or extra LLM keys)."
+      "description": "Zero-dependency local check of ChatGPT and Google AI Overview brand mentions, official site citations, and cited competitor URLs, plus a raw-HTML page audit with an independent critic pass and a fix brief for coding agents (Node.js 22+, no paid scraper APIs or extra LLM keys)."
     }
   ]
 }

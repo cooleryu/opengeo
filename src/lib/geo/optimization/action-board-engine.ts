@@ -20,7 +20,8 @@ import { redraftSingleCommunityThread } from './action-board-message-workers';
 import { planActionBoard, summarizeCoverage } from './action-board-planner';
 import { hydrateCard } from './action-board-workers';
 import { buildOptimizationStrategicBrief, isWorkspaceRepoForProject } from './citation-landscape';
-import { listAuditableTargets, readLatestPageAudit } from './page-audit';
+import { listAuditableTargets, readLatestPageAudit, type PageAuditRecord } from './page-audit';
+import { pageUrlKey } from './shared-audit';
 
 const ACTION_BOARD_FILENAME = 'action-board.json';
 const LOCK_ID = 'action-board';
@@ -61,6 +62,46 @@ function saveActionBoard(projectId: string, board: ActionBoardRecord): void {
   const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(temp, `${JSON.stringify(board, null, 2)}\n`, 'utf8');
   fs.renameSync(temp, file);
+}
+
+/** Deterministically rebinds an existing page_diff card after a coding-agent audit import without LLM regeneration. */
+export function rebindActionBoardPageDiff(projectId: string, audit: PageAuditRecord): void {
+  const board = readLatestActionBoard(projectId);
+  if (!board) return;
+  const pageDiffCards = board.cards.filter((c) => c.kind === 'page_diff');
+  if (!pageDiffCards.length) return;
+  const auditUrlKey = pageUrlKey(audit.targetUrl);
+  const match =
+    pageDiffCards.find((c) => c.target.assetId && c.target.assetId === audit.targetAssetId) ??
+    pageDiffCards.find((c) => auditUrlKey && pageUrlKey(c.target.url) === auditUrlKey) ??
+    pageDiffCards.find((c) => c.target.label === audit.targetLabel) ??
+    (pageDiffCards.length === 1 ? pageDiffCards[0] : null);
+  if (!match) return;
+  const open = audit.findings
+    .filter((f) => f.status === 'open')
+    .sort((a, b) => (a.impact === b.impact ? 0 : a.impact === 'high' ? -1 : 1));
+  const nextCards = board.cards.map((card) =>
+    card.id !== match.id
+      ? card
+      : {
+          ...card,
+          status: 'ready' as const,
+          target: { ...card.target, label: audit.targetLabel, url: audit.targetUrl ?? undefined, assetId: audit.targetAssetId },
+          seeds: { ...card.seeds, findingIds: open.slice(0, 5).map((f) => f.id) },
+          payload: {
+            kind: 'page_diff' as const,
+            auditId: audit.id,
+            targetLabel: audit.targetLabel,
+            targetUrl: audit.targetUrl ?? null,
+            edits: open.slice(0, 5).map((f) => ({
+              findingId: f.id,
+              title: { en: f.title, zh: f.title },
+              why: { en: f.whyAiMissed, zh: f.whyAiMissed },
+            })),
+          },
+        },
+  );
+  saveActionBoard(projectId, { ...board, cards: nextCards, updatedAt: new Date().toISOString() });
 }
 
 /** Read-modify-write one card without awaiting in between, so concurrent card saves never clobber each other. */

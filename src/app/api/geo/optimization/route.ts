@@ -4,13 +4,17 @@ import { resolveRequestUiLanguage, serverErrorResponse } from '@/lib/geo/i18n-se
 import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { getGeoModelSettings } from '@/lib/geo/planner';
 import {
+  AGENT_AUDIT_MAX_BODY_BYTES,
+  AgentAuditImportError,
   applyOptimizationDeliverables,
   applyPageFindingBatch,
   applyPageFindingPatch,
+  buildAgentAuditContext,
   buildOptimizationRunViewModel,
   cancelOptimizationRun,
   finalizeOptimizationBrowserRetest,
   generateDeliverableChineseCompanion,
+  importAgentAudit,
   listAuditableTargets,
   listOptimizationRuns,
   markPageAuditFindingsLive,
@@ -36,7 +40,32 @@ import { GeoProjectError, resolveGeoProject, withGeoProject } from '@/lib/geo/pr
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+/** Structured refusal for the coding-agent endpoints: the CLI prints it and the agent fixes `errors`. */
+function agentAuditError(status: number, error: string, code: string, errors: string[] = []) {
+  return NextResponse.json({ ok: false, error, code, errors }, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+function agentAuditFailure(error: unknown) {
+  if (error instanceof AgentAuditImportError) return agentAuditError(error.status, error.message, error.code ?? 'agent_audit', error.errors);
+  if (error instanceof LocalRequestError) return agentAuditError(error.status, error.message, error.code);
+  if (error instanceof GeoProjectError) return agentAuditError(error.status, error.message, 'agent_audit_project');
+  return null;
+}
+
 export async function GET(request: NextRequest) {
+  if (request.nextUrl.searchParams.get('action') === 'agent_audit_context') {
+    try {
+      requireLocalRequest(request, false);
+      const project = request.nextUrl.searchParams.get('project')?.trim();
+      if (!project) return agentAuditError(400, 'The project query parameter is required.', 'agent_audit_project');
+      const projectId = resolveGeoProject(project);
+      const assetId = request.nextUrl.searchParams.get('asset')?.trim() || undefined;
+      const context = withGeoProject(projectId, () => buildAgentAuditContext(projectId, assetId));
+      return NextResponse.json({ ok: true, ...context }, { headers: { 'Cache-Control': 'no-store' } });
+    } catch (error) {
+      return agentAuditFailure(error) ?? errorResponse(error);
+    }
+  }
   try {
     const projectId = resolveGeoProject(request.nextUrl.searchParams.get('project'));
     const runId = request.nextUrl.searchParams.get('runId') || undefined;
@@ -84,16 +113,77 @@ export async function GET(request: NextRequest) {
   }
 }
 
+async function readBoundedBody(
+  request: NextRequest,
+  maxBytes: number,
+): Promise<{ ok: true; rawText: string } | { ok: false }> {
+  const declaredBytes = Number(request.headers.get('content-length') ?? 0);
+  if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) return { ok: false };
+  if (!request.body) {
+    const rawText = await request.text();
+    return Buffer.byteLength(rawText, 'utf8') > maxBytes ? { ok: false } : { ok: true, rawText };
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return { ok: false };
+    }
+    chunks.push(value);
+  }
+  return { ok: true, rawText: Buffer.concat(chunks).toString('utf8') };
+}
+
 export async function POST(request: NextRequest) {
   let requestBody: Record<string, unknown> | null = null;
   try {
     requireLocalRequest(request, true);
 
-    const body = (await request.json()) as Record<string, unknown>;
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      return NextResponse.json({ error: '请求格式无效。' }, { status: 400 });
+    // Stream raw bytes with a hard 2 MiB cap before decoding or JSON.parse.
+    const read = await readBoundedBody(request, AGENT_AUDIT_MAX_BODY_BYTES);
+    if (!read.ok) {
+      return agentAuditError(413, 'The request body is larger than 2 MiB.', 'payload_too_large');
     }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(read.rawText);
+    } catch {
+      return agentAuditError(400, 'Invalid JSON request body.', 'invalid_json_body');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return agentAuditError(400, 'Request body must be a JSON object.', 'invalid_json_body');
+    }
+    const body = parsed as Record<string, unknown>;
     requestBody = body;
+
+    if (body.action === 'import_agent_audit') {
+      // An import names its project explicitly; it never falls back to the default project.
+      const explicitProject = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+      if (!explicitProject) return agentAuditError(400, 'projectId is required.', 'agent_audit_project');
+      let targetAssetId: string | null = null;
+      if ('targetAssetId' in body && body.targetAssetId !== undefined && body.targetAssetId !== null) {
+        if (typeof body.targetAssetId !== 'string' || !body.targetAssetId.trim()) {
+          return agentAuditError(400, 'targetAssetId must be a non-empty string when provided.', 'agent_audit_target');
+        }
+        targetAssetId = body.targetAssetId.trim();
+      }
+      try {
+        const importProjectId = resolveGeoProject(explicitProject);
+        const result = await withGeoProject(importProjectId, () =>
+          importAgentAudit({ projectId: importProjectId, targetAssetId, audit: body.audit }),
+        );
+        return NextResponse.json({ ok: true, projectId: importProjectId, ...result }, { headers: { 'Cache-Control': 'no-store' } });
+      } catch (error) {
+        const refused = agentAuditFailure(error);
+        if (refused) return refused;
+        throw error;
+      }
+    }
 
     const projectId = resolveGeoProject(body.projectId);
     const action = body.action;

@@ -6,3 +6,5 @@ export * from './git-publisher';
 export * from './page-audit';
 export * from './action-board-catalog';
 export * from './action-board-engine';
+export * from './shared-audit';
+export * from './page-audit-import';

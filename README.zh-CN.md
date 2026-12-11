@@ -30,7 +30,7 @@ https://github.com/user-attachments/assets/49595f80-6840-4854-a01b-7c04a91bfe61
 npx skills add cooleryu/opengeo
 ```
 
-该命令安装独立的 `ai-search-visibility-check` 技能（`plugin/skills/ai-search-visibility-check`），直接用你本机 Chrome/Edge（Node.js 22+）跑 1～3 道真实买家问题，核对品牌提及与官网引用。首条 Google 实测约 1 分钟出结果，完整 3 题检查需数分钟。
+该命令安装独立的 `ai-search-visibility-check` 技能（`plugin/skills/ai-search-visibility-check`），直接用你本机 Chrome/Edge（Node.js 22+）跑 1～3 道真实买家问题，核对品牌提及与官网引用，并对你的页面与被引用的赢家页面做确定性源码取证（静态 HTML vs JS 渲染对比、JSON-LD、`hreflang`、对比区块），再按独立复核清单（`references/critic.md`）筛掉误报。如果你同时在本地运行下方的完整应用，行动清单里的「**复制给编程 Agent**」按钮可直接把已保存的实测回答交给该技能深度审计，并将校验通过的结论回写进应用（`context` / `submit`）。首条 Google 实测约 1 分钟出结果，完整 3 题检查需数分钟。
 
 **完整本地应用**（Node.js 24 与 npm；无需 Docker，无需服务器）：
 

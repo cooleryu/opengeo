@@ -21,6 +21,7 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '/api/**': [
       './skills/**',
+      './plugin/skills/ai-search-visibility-check/references/**',
     ],
   },
   env: {

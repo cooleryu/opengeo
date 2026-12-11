@@ -538,8 +538,10 @@ export function cleanCapturedText(raw) {
 
 export function splitGoogleAiOverview(pageText) {
   const text = String(pageText || '');
-  const headingRe = /(?:^|\n)[ \t]*(?:AI Overview|AI 概览)[ \t]*(?:\n|$)/i;
-  const boundaryRe = /(?:^|\n)[ \t]*(?:Web results|Search Results|网页搜索结果|搜索结果)[ \t]*(?:\n|$)/i;
+  // Simplified-Chinese Google UI labels are written as escapes so plugin/ stays free of CJK text.
+  const headingRe = /(?:^|\n)[ \t]*(?:AI Overview|AI \u6982\u89c8)[ \t]*(?:\n|$)/i;
+  const boundaryRe =
+    /(?:^|\n)[ \t]*(?:Web results|Search Results|\u7f51\u9875\u641c\u7d22\u7ed3\u679c|\u641c\u7d22\u7ed3\u679c)[ \t]*(?:\n|$)/i;
 
   const headerMatch = headingRe.exec(text);
   if (!headerMatch) {
@@ -549,7 +551,7 @@ export function splitGoogleAiOverview(pageText) {
   // If an organic results section starts before the heading (e.g. an organic snippet mentioning
   // "AI Overview"), there is no standalone AI Overview above Web results.
   const preText = text.slice(0, headerMatch.index);
-  if (/(?:^|\n)[ \t]*(?:Web results|网页搜索结果)[ \t]*(?:\n|$)/i.test(preText)) {
+  if (/(?:^|\n)[ \t]*(?:Web results|\u7f51\u9875\u641c\u7d22\u7ed3\u679c)[ \t]*(?:\n|$)/i.test(preText)) {
     return { hasAiOverview: false, aiOverviewText: '', organicText: text };
   }
 
@@ -565,7 +567,8 @@ export function splitGoogleAiOverview(pageText) {
       organicText: afterHeader.slice(splitAt).trim(),
     };
   }
-  const disclaimerMatch = /(?:AI responses may include mistakes|AI 回答可能包含错误)[^\n]*/i.exec(afterHeader);
+  const disclaimerMatch =
+    /(?:AI responses may include mistakes|AI \u56de\u7b54\u53ef\u80fd\u5305\u542b\u9519\u8bef)[^\n]*/i.exec(afterHeader);
   if (disclaimerMatch) {
     const endIdx = disclaimerMatch.index + disclaimerMatch[0].length;
     return {
@@ -908,7 +911,7 @@ const CAPTURE_PAGE_EXPR = `(() => {
     for (const mark of marks) mark.remove();
   }
   const signInVisible = [...document.querySelectorAll('a, button, [role="button"]')].some((el) =>
-    visible(el) && /^(log in|sign in|登录)$/i.test((el.innerText || el.textContent || '').trim())
+    visible(el) && /^(log in|sign in|\\u767b\\u5f55)$/i.test((el.innerText || el.textContent || '').trim())
   );
   return {
     pageUrl: cleanUrl(document.location.href),
@@ -942,14 +945,14 @@ const PAGE_ACTIVITY_EXPR = `(() => {
   const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
   const root = document.querySelector('main') || document.querySelector('[role="main"]') || document.body;
   const busy = [...document.querySelectorAll('button[aria-label], [role="button"][aria-label], [role="progressbar"][aria-label]')]
-    .some((el) => visible(el) && /\\bstop\\b|停止|generating|生成中/i.test(el.getAttribute('aria-label') || ''));
+    .some((el) => visible(el) && /\\bstop\\b|\\u505c\\u6b62|generating|\\u751f\\u6210\\u4e2d/i.test(el.getAttribute('aria-label') || ''));
   return { length: (root.innerText || root.textContent || '').length, busy };
 })()`;
 
 const SIGN_IN_EXPR = `(() => {
   const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
   return [...document.querySelectorAll('a, button, [role="button"]')].some((el) =>
-    visible(el) && /^(log in|sign in|登录)$/i.test((el.innerText || el.textContent || '').trim())
+    visible(el) && /^(log in|sign in|\\u767b\\u5f55)$/i.test((el.innerText || el.textContent || '').trim())
   );
 })()`;
 
@@ -979,11 +982,12 @@ function killChildProcess(child) {
   }
 }
 
-class CdpClient {
+export class CdpClient {
   constructor(ws) {
     this.ws = ws;
     this.nextId = 1;
     this.pending = new Map();
+    this.listeners = new Map();
     ws.addEventListener('message', (event) => {
       let msg;
       try {
@@ -997,6 +1001,16 @@ class CdpClient {
         this.pending.delete(msg.id);
         if (msg.error) reject(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
         else resolve(msg.result);
+        return;
+      }
+      if (msg.method && this.listeners.has(msg.method)) {
+        for (const fn of [...this.listeners.get(msg.method)]) {
+          try {
+            fn(msg.params ?? {});
+          } catch {
+            // Isolate event listener errors from the CDP message loop.
+          }
+        }
       }
     });
     ws.addEventListener('close', () => {
@@ -1005,7 +1019,21 @@ class CdpClient {
         reject(new Error('CDP WebSocket closed unexpectedly'));
       }
       this.pending.clear();
+      this.listeners.clear();
     });
+  }
+
+  onEvent(method, listener) {
+    let set = this.listeners.get(method);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(method, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.listeners.delete(method);
+    };
   }
 
   static async connect(wsUrl) {

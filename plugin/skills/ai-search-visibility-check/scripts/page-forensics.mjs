@@ -1,0 +1,644 @@
+/**
+ * Page forensics: facts about one public page, read from its raw HTML.
+ *
+ * Shared, pure module. The standalone skill runs it through `opengeo-audit.mjs page`, and the
+ * OpenGEO app imports it through `src/lib/geo/optimization/shared-audit.ts`, so both read pages
+ * the same way. It does no I/O, never touches `process`, has no dependencies and no top-level
+ * side effects: callers fetch the HTML (static, and optionally rendered by a browser) and pass it in.
+ *
+ * Parsing is deliberately small and regex based. Anything it cannot confirm is reported with
+ * status `unknown` instead of being guessed, and nothing here judges whether a fact is good or bad.
+ */
+
+/**
+ * @typedef {'price_blank_in_static' | 'content_only_after_js' | 'no_jsonld' | 'noindex' | 'canonical_elsewhere' | 'table_names_rival'} ForensicsFlagCode
+ * @typedef {{ code: ForensicsFlagCode, status: 'detected' | 'unknown', evidence: string }} ForensicsFlag
+ * @typedef {{ lang: string, href: string }} HreflangLink
+ * @typedef {{ title: string, metaDescription: string, canonical: string, robots: string, hreflang: HreflangLink[] }} PageHead
+ * @typedef {{ renderedAvailable: boolean, truncated: boolean, blocked: boolean, structureSource: 'static' | 'rendered' }} ForensicsCoverage
+ * @typedef {{
+ *   url: string,
+ *   head: PageHead,
+ *   jsonLdTypes: string[],
+ *   h1: string[],
+ *   h2: string[],
+ *   wordCount: { static: number, rendered: number | null },
+ *   firstBlocks: string[],
+ *   priceLines: { static: string[], rendered: string[] | null },
+ *   coverage: ForensicsCoverage,
+ *   flags: ForensicsFlag[],
+ * }} PageForensicsResult
+ * @typedef {{
+ *   url: string,
+ *   staticHtml: string,
+ *   renderedHtml?: string | null,
+ *   rivalNames?: string[],
+ *   truncated?: boolean,
+ *   blocked?: boolean,
+ * }} AnalyzePageInput
+ */
+
+/** @type {readonly ForensicsFlagCode[]} */
+export const FORENSICS_FLAG_CODES = Object.freeze([
+  'price_blank_in_static',
+  'content_only_after_js',
+  'no_jsonld',
+  'noindex',
+  'canonical_elsewhere',
+  'table_names_rival',
+]);
+
+const MAX_HTML_CHARS = 5_000_000;
+const MAX_TEXT = 200;
+const MAX_FIRST_BLOCKS = 8;
+const MAX_H1 = 5;
+const MAX_H2 = 20;
+const MAX_PRICE_LINES = 12;
+const MAX_JSONLD_TYPES = 20;
+const MAX_HREFLANG = 20;
+const MAX_RIVALS = 12;
+const MAX_RIVAL_FLAGS = 5;
+/** A <main> with fewer words than this is likely a shell; fall back to the whole body. */
+const MAIN_MIN_WORDS = 50;
+/** Static HTML this thin, beside a rendered copy at least 3x larger, means content arrives by JavaScript. */
+const THIN_STATIC_WORDS = 200;
+const RICH_RENDERED_WORDS = 300;
+/** Below this, structure (headings, first blocks) is read from the rendered copy when one exists. */
+const EMPTY_STATIC_WORDS = 30;
+
+const INLINE_MARK = '\x01';
+const HEADING_MARK = '\x02';
+
+const NAMED_ENTITIES = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—',
+  hellip: '…', euro: '€', pound: '£', yen: '¥', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“',
+  middot: '·', bull: '•', copy: '©', reg: '®', trade: '™', times: '×',
+};
+
+const RAW_TEXT_ELEMENTS_RE =
+  /<(script|style|noscript|template|svg|iframe|object|textarea|select|title|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const CHROME_ELEMENTS_RE = /<(nav|footer)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const HEADING_RE = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
+const CELL_END_RE = /<\/t[dh]\s*>/gi;
+const BLOCK_TAG_RE =
+  /<\/?(?:address|article|aside|blockquote|br|button|caption|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|header|hr|label|legend|li|main|nav|ol|option|p|pre|section|summary|table|tbody|tfoot|thead|tr|ul)\b[^>]*>/gi;
+const ANY_TAG_RE = /<[^>]*>/g;
+const WORD_RE = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
+
+/** A real amount: "$19", "€ 9.99", "19 USD". */
+const REAL_PRICE_RE = /[$€£¥]\s?\d|\b\d[\d,.]*\s?(?:USD|EUR|GBP)\b/i;
+/** A price slot rendered without its amount: "— / month", "-- / month", "- / mo", "$ / month". */
+const BLANK_PRICE_RE =
+  /(?:^|[^\w$€£¥.,])[$€£¥]?\s?(?:—|–|-{1,3}|…|\.{2,3}|\?{1,3}|x{2,3}|_{2,})\s*(?:\/|per\b)\s*(?:mo|mon|month|yr|year|annum|user|seat|member|license)s?\b|[$€£¥]\s*(?:\/|per\b)\s*(?:mo|mon|month|yr|year|annum|user|seat|member|license)s?\b/i;
+/** A block that is only a billing period ("/ month"); blank unless the block before ends in an amount. */
+const BARE_PERIOD_RE = /^(?:\/|per\b)\s*(?:mo|mon|month|yr|year|annum|user|seat|member)s?\b\.?$/i;
+const ENDS_WITH_AMOUNT_RE = /(?:[$€£¥]\s?\d[\d,.]*|\d)\s*$/;
+const AMOUNT_RE = /[$€£¥]\s?(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s?(?:USD|EUR|GBP)\b/gi;
+
+const BOT_WALL_RE =
+  /\b(?:just a moment|attention required|access denied|verify you are human|are you a robot|checking your browser|enable javascript and cookies|captcha)\b/i;
+const NOINDEX_RE = /\b(?:noindex|none)\b/i;
+const COMPARISON_HEADING_RE =
+  /\bvs\.?(?=\s|$)|\bversus\b|\bcompar|\balternatives?\b|\bside[\s-]by[\s-]side\b|\bhead[\s-]to[\s-]head\b/i;
+/** A class, id, aria-label or data-* value that marks a comparison block: "compare-grid", "plan-vs", "side-by-side". */
+const COMPARISON_ATTR_RE = /(?:^|[^a-z0-9])(?:compar\w*|vs|versus|side-?by-?side|head-?to-?head)(?=$|[^a-z0-9])/i;
+const CONTAINER_OPEN_RE = /<(section|div|article|aside|ul|ol|dl)\b([^>]*)>/gi;
+const MAX_CONTAINER_CHARS = 60_000;
+const MAX_COMPARISON_CONTAINERS = 20;
+
+function oneLine(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function clip(value, max = MAX_TEXT) {
+  const text = oneLine(value);
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+function dedupe(values) {
+  return [...new Set(values)];
+}
+
+function decodeEntities(text) {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);/gi, (match, body) => {
+    if (body[0] === '#') {
+      const hex = body[1] === 'x' || body[1] === 'X';
+      const code = hex ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }
+    return NAMED_ENTITIES[body.toLowerCase()] ?? match;
+  });
+}
+
+function parseAttributes(source) {
+  const attrs = Object.create(null);
+  const re = /([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match;
+  while ((match = re.exec(source))) {
+    const name = match[1].toLowerCase();
+    if (!(name in attrs)) attrs[name] = decodeEntities(match[2] ?? match[3] ?? match[4] ?? '');
+  }
+  return attrs;
+}
+
+function tagsNamed(html, tag) {
+  const re = new RegExp(`<${tag}\\b([^>]*)>`, 'gi');
+  const out = [];
+  let match;
+  while ((match = re.exec(html))) out.push(parseAttributes(match[1]));
+  return out;
+}
+
+function resolveUrl(href, base) {
+  const value = oneLine(href);
+  if (!value) return '';
+  try {
+    return new URL(value, base || undefined).href;
+  } catch {
+    return value;
+  }
+}
+
+/** Host plus path, ignoring scheme, "www.", query, hash and trailing slashes. Empty for non-http(s). */
+export function pageUrlKey(value) {
+  try {
+    const parsed = new URL(String(value ?? ''));
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    return `${parsed.hostname.toLowerCase().replace(/^www\./, '')}${pathname}`;
+  } catch {
+    return '';
+  }
+}
+
+function countWords(text) {
+  return text.match(WORD_RE)?.length ?? 0;
+}
+
+/** Joins text split by inline tags the way a browser shows it: "$19" + "/mo" -> "$19/mo", "Pro" + "$19" -> "Pro $19". */
+function glueInline(text) {
+  return text.replace(/\x01+/g, (run, offset, whole) => {
+    const prev = whole[offset - 1] ?? '';
+    const next = whole[offset + run.length] ?? '';
+    if (run.length < 2 || !prev || !next || /\s/.test(prev) || /\s/.test(next)) return '';
+    if (/[$€£¥([/]/.test(prev) || /[/.,;:!?%)\]]/.test(next)) return '';
+    return ' ';
+  });
+}
+
+/** Visible text as ordered blocks; headings keep their level, table rows become "a | b | c". */
+function toBlocks(fragment) {
+  const marked = fragment
+    .replace(/\s+/g, ' ')
+    .replace(HEADING_RE, (_, level, inner) => {
+      const text = inner.replace(/<br\b[^>]*>/gi, ' ').replace(ANY_TAG_RE, INLINE_MARK);
+      return `\n${HEADING_MARK}${level}${text}\n`;
+    })
+    .replace(CELL_END_RE, ' | ')
+    .replace(BLOCK_TAG_RE, '\n')
+    .replace(ANY_TAG_RE, INLINE_MARK);
+  const blocks = [];
+  for (const rawLine of decodeEntities(marked).split('\n')) {
+    let line = rawLine;
+    let level = 0;
+    if (line.startsWith(HEADING_MARK)) {
+      level = Number(line[1]) || 0;
+      line = line.slice(2);
+    }
+    const text = glueInline(line)
+      .replace(/\s+/g, ' ')
+      .replace(/^(?:\s*\|)+|(?:\s*\|)+\s*$/g, '')
+      .trim();
+    if (text) blocks.push({ text, level });
+  }
+  return blocks;
+}
+
+const VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
+
+/** Removes elements explicitly marked hidden or aria-hidden="true" so hidden blocks do not trigger visible-content checks. */
+function stripHiddenElements(html) {
+  const openRe = /<([a-z][a-z0-9-]*)\b([^>]*)>/gi;
+  let out = '';
+  let cursor = 0;
+  let match;
+  while ((match = openRe.exec(html))) {
+    const tag = match[1].toLowerCase();
+    const attrSource = match[2];
+    if (VOID_TAGS.has(tag) || /\/\s*$/.test(attrSource)) continue;
+    if (!/\b(?:hidden|aria-hidden)\b/i.test(attrSource)) continue;
+    const attrs = parseAttributes(attrSource);
+    const isHidden =
+      ('hidden' in attrs && attrs.hidden.toLowerCase() !== 'false') ||
+      (attrs['aria-hidden'] ?? '').toLowerCase() === 'true';
+    if (!isHidden) continue;
+    out += html.slice(cursor, match.index);
+    const afterOpen = match.index + match[0].length;
+    const closeRe = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi');
+    closeRe.lastIndex = afterOpen;
+    let depth = 1;
+    let inner;
+    let end = html.length;
+    while ((inner = closeRe.exec(html))) {
+      depth += inner[1] ? -1 : 1;
+      if (depth === 0) {
+        end = inner.index + inner[0].length;
+        break;
+      }
+    }
+    out += ' ';
+    cursor = end;
+    openRe.lastIndex = end;
+  }
+  return out + html.slice(cursor);
+}
+
+/** Body content without scripts, styles, navigation, footers or hidden blocks; prefers <main> when it holds real content. */
+function contentFragment(html) {
+  const cleaned = stripHiddenElements(html.replace(/<!--[\s\S]*?-->/g, ' ').replace(RAW_TEXT_ELEMENTS_RE, ' '));
+  const bodyOpen = /<body\b[^>]*>/i.exec(cleaned);
+  const body = (bodyOpen ? cleaned.slice(bodyOpen.index + bodyOpen[0].length) : cleaned).replace(
+    /<\/body\s*>[\s\S]*$/i,
+    '',
+  );
+  const withoutChrome = (fragment) => fragment.replace(CHROME_ELEMENTS_RE, ' ');
+  const main = /<main\b[^>]*>([\s\S]*)<\/main\s*>/i.exec(body);
+  if (main) {
+    const mainFragment = withoutChrome(main[1]);
+    const mainWords = toBlocks(mainFragment).reduce((sum, block) => sum + countWords(block.text), 0);
+    if (mainWords >= MAIN_MIN_WORDS) return mainFragment;
+  }
+  return withoutChrome(body);
+}
+
+function readView(html) {
+  const fragment = contentFragment(html);
+  const blocks = toBlocks(fragment);
+  const text = blocks.map((block) => block.text).join('\n');
+  return { fragment, blocks, text, words: countWords(text) };
+}
+
+function readHead(html, pageUrl) {
+  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, ' ');
+  const headMatch = /<head\b[^>]*>([\s\S]*?)<\/head\s*>/i.exec(withoutComments);
+  const scope = headMatch ? headMatch[1] : withoutComments;
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(scope);
+  const metas = tagsNamed(scope, 'meta');
+  const metaContent = (name) =>
+    metas.find((attrs) => (attrs.name ?? '').toLowerCase() === name)?.content ?? '';
+  const metaAll = (name) =>
+    dedupe(
+      metas
+        .filter((attrs) => (attrs.name ?? '').toLowerCase() === name)
+        .map((attrs) => oneLine(attrs.content))
+        .filter(Boolean),
+    ).join(', ');
+  const links = tagsNamed(scope, 'link');
+  const relHas = (attrs, rel) => (attrs.rel ?? '').toLowerCase().split(/\s+/).includes(rel);
+  const canonical = links.find((attrs) => relHas(attrs, 'canonical') && attrs.href)?.href ?? '';
+  const hreflang = links
+    .filter((attrs) => relHas(attrs, 'alternate') && attrs.hreflang && attrs.href)
+    .slice(0, MAX_HREFLANG)
+    .map((attrs) => ({ lang: oneLine(attrs.hreflang), href: resolveUrl(attrs.href, pageUrl) }));
+  return {
+    title: clip(decodeEntities(titleMatch ? titleMatch[1].replace(ANY_TAG_RE, ' ') : ''), 300),
+    metaDescription: clip(metaContent('description'), 500),
+    canonical: resolveUrl(canonical, pageUrl),
+    robots: clip(metaAll('robots'), 200),
+    googlebot: clip(metaAll('googlebot'), 200),
+    hreflang,
+  };
+}
+
+function collectJsonLdTypes(node, out, depth) {
+  if (depth > 3 || node === null || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectJsonLdTypes(item, out, depth + 1);
+    return;
+  }
+  const type = node['@type'];
+  for (const value of Array.isArray(type) ? type : [type]) {
+    if (typeof value === 'string' && value.trim()) out.push(clip(value, 80));
+  }
+  if (Array.isArray(node['@graph'])) {
+    for (const item of node['@graph']) collectJsonLdTypes(item, out, depth + 1);
+  }
+}
+
+/** Types from every live <script type="application/ld+json"> block; commented-out scripts are skipped. */
+function readJsonLd(html) {
+  const types = [];
+  let invalid = 0;
+  const re = /<!--[\s\S]*?-->|<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  let match;
+  while ((match = re.exec(html))) {
+    if (match[1] === undefined) continue; // Skipped HTML comment.
+    if (!/application\/ld\+json/i.test(parseAttributes(match[1]).type ?? '')) continue;
+    const raw = match[2]
+      .trim()
+      .replace(/^<!--|-->$/g, '')
+      .replace(/^\/\/\s*<!\[CDATA\[|\/\/\s*\]\]>$/g, '')
+      .trim();
+    try {
+      collectJsonLdTypes(JSON.parse(raw), types, 0);
+    } catch {
+      invalid += 1;
+    }
+  }
+  return { types: dedupe(types), invalid };
+}
+
+/** Price lines in reading order; a bare "/ month" right after an amount joins that line. */
+function priceFacts(blocks) {
+  const lines = [];
+  const real = [];
+  const placeholders = [];
+  let lastAmountBlock = -1;
+  blocks.forEach(({ text }, index) => {
+    if (text.length > 160) return;
+    if (BARE_PERIOD_RE.test(text)) {
+      if (lastAmountBlock === index - 1 && lines.length) {
+        const joined = clip(`${lines[lines.length - 1]} ${text}`);
+        lines[lines.length - 1] = joined;
+        real[real.length - 1] = joined;
+      } else {
+        placeholders.push(clip(text));
+        lines.push(clip(text));
+      }
+      return;
+    }
+    if (BLANK_PRICE_RE.test(text)) {
+      placeholders.push(clip(text));
+      lines.push(clip(text));
+      return;
+    }
+    if (REAL_PRICE_RE.test(text)) {
+      real.push(clip(text));
+      lines.push(clip(text));
+      if (ENDS_WITH_AMOUNT_RE.test(text)) lastAmountBlock = index;
+    }
+  });
+  return { lines, real, placeholders };
+}
+
+function amountsIn(lines) {
+  const amounts = new Set();
+  for (const line of lines) {
+    for (const match of line.matchAll(AMOUNT_RE)) {
+      const value = Number((match[1] ?? match[2] ?? '').replace(/,/g, ''));
+      if (Number.isFinite(value)) amounts.add(String(value));
+    }
+  }
+  return amounts;
+}
+
+function looksBlocked(title, view) {
+  return view.words < 200 && (BOT_WALL_RE.test(title) || BOT_WALL_RE.test(view.text.slice(0, 1000)));
+}
+
+function flag(code, status, evidence) {
+  return { code, status, evidence: clip(evidence, 300) };
+}
+
+function priceFlag({ staticView, staticPrices, renderedPrices, truncated, blocked }) {
+  const placeholder = staticPrices.placeholders[0];
+  if (blocked) {
+    return placeholder
+      ? [flag('price_blank_in_static', 'unknown', `Static HTML shows "${placeholder}", but the page looked blocked, so this is unconfirmed.`)]
+      : [];
+  }
+  if (!renderedPrices) {
+    return placeholder
+      ? [flag('price_blank_in_static', 'unknown', `Static HTML shows "${placeholder}"; no rendered copy was provided to confirm whether real prices load later.`)]
+      : [];
+  }
+  const staticAmounts = amountsIn(staticView.blocks.map((block) => block.text));
+  const missing = [...amountsIn(renderedPrices.real)].filter((amount) => !staticAmounts.has(amount));
+  const placeholderFilled =
+    Boolean(placeholder) &&
+    renderedPrices.real.length > 0 &&
+    (renderedPrices.placeholders.length < staticPrices.placeholders.length ||
+      renderedPrices.real.length > staticPrices.real.length);
+  const shown =
+    renderedPrices.real.find((line) => [...amountsIn([line])].some((amount) => missing.includes(amount))) ??
+    renderedPrices.real[0];
+  if ((missing.length || placeholderFilled) && truncated) {
+    return [flag('price_blank_in_static', 'unknown', `The static HTML was cut off, so prices such as "${shown}" may sit past the cut.`)];
+  }
+  if (placeholderFilled || (missing.length && (placeholder || staticPrices.real.length === 0))) {
+    const before = placeholder ? `"${placeholder}"` : 'no prices';
+    return [flag('price_blank_in_static', 'detected', `Static HTML shows ${before}; after JavaScript runs the page shows "${shown}".`)];
+  }
+  if (placeholder && !renderedPrices.real.length) {
+    return [flag('price_blank_in_static', 'unknown', `Static HTML shows "${placeholder}" and the rendered copy showed no prices either.`)];
+  }
+  return [];
+}
+
+function contentFlag({ staticView, renderedView, truncated, blocked }) {
+  if (!renderedView) return [];
+  const before = staticView.words;
+  const after = renderedView.words;
+  if (!(before < THIN_STATIC_WORDS && after >= RICH_RENDERED_WORDS && after >= before * 3)) return [];
+  // A blocked or cut-off static copy is thin for that reason, not because content waits for JavaScript.
+  const note = blocked ? ' (the static copy looked blocked)' : truncated ? ' (the static copy was cut off)' : '';
+  return [flag('content_only_after_js', truncated || blocked ? 'unknown' : 'detected', `${before} words in the static HTML vs ${after} words after JavaScript runs${note}.`)];
+}
+
+function jsonLdFlag({ jsonLdTypes, invalidBlocks, truncated, blocked, renderedAvailable }) {
+  if (jsonLdTypes.length) return [];
+  if (blocked) return [flag('no_jsonld', 'unknown', 'The page looked blocked, so structured data could not be checked.')];
+  if (truncated && !renderedAvailable) {
+    return [flag('no_jsonld', 'unknown', 'The static HTML was cut off, so structured data could not be fully checked.')];
+  }
+  if (invalidBlocks) return [flag('no_jsonld', 'unknown', `${invalidBlocks} JSON-LD block(s) could not be parsed.`)];
+  return [flag('no_jsonld', 'detected', 'No application/ld+json structured data found in the page HTML.')];
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function rivalMatchers(names) {
+  const cleaned = (Array.isArray(names) ? names : [])
+    .map((name) => oneLine(name))
+    .filter((name) => name.length >= 2 && name.length <= 80);
+  return dedupe(cleaned)
+    .slice(0, MAX_RIVALS)
+    .map((name) => ({
+      name,
+      re: new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(name)}(?=$|[^\\p{L}\\p{N}])`, 'iu'),
+    }));
+}
+
+function isComparisonContainer(attrSource) {
+  if (!attrSource || !attrSource.trim()) return false;
+  return Object.entries(parseAttributes(attrSource)).some(
+    ([name, value]) =>
+      (name === 'role' && (value.toLowerCase() === 'table' || value.toLowerCase() === 'grid')) ||
+      ((name === 'class' || name === 'id' || name === 'aria-label' || name.startsWith('data-')) &&
+        COMPARISON_ATTR_RE.test(value)),
+  );
+}
+
+/** Inner HTML of the element opened just before `start`, found by counting same-name tags; capped in size. */
+function containerInner(html, tag, start) {
+  const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi');
+  re.lastIndex = start;
+  let depth = 1;
+  let match;
+  while ((match = re.exec(html)) && match.index - start <= MAX_CONTAINER_CHARS) {
+    depth += match[1] ? -1 : 1;
+    if (depth === 0) return html.slice(start, match.index);
+  }
+  return html.slice(start, start + MAX_CONTAINER_CHARS);
+}
+
+/**
+ * Records the first table row, comparison grid cell, or comparison-section line that names each rival.
+ * Grids are div/section blocks marked as comparisons by class, id, aria-label or data-* values, so
+ * modern side-by-side layouts count like tables. No win/loss judgment.
+ */
+function collectRivalMentions(view, matchers, found) {
+  const check = (text, where) => {
+    for (const matcher of matchers) {
+      if (!found.has(matcher.name) && matcher.re.test(text)) found.set(matcher.name, `${where}: ${clip(text, 160)}`);
+    }
+  };
+  for (const table of view.fragment.match(/<table\b[\s\S]*?<\/table\s*>/gi) ?? []) {
+    for (const row of toBlocks(table)) check(row.text, 'table');
+  }
+  let containers = 0;
+  for (const open of view.fragment.matchAll(CONTAINER_OPEN_RE)) {
+    if (containers >= MAX_COMPARISON_CONTAINERS) break;
+    if (!isComparisonContainer(open[2])) continue;
+    containers += 1;
+    const inner = containerInner(view.fragment, open[1], open.index + open[0].length);
+    for (const block of toBlocks(inner)) check(block.text, 'comparison grid');
+  }
+  view.blocks.forEach((block, index) => {
+    if (!block.level || !COMPARISON_HEADING_RE.test(block.text)) return;
+    for (let j = index; j < Math.min(view.blocks.length, index + 30); j += 1) {
+      if (j > index && view.blocks[j].level && view.blocks[j].level <= block.level) break;
+      check(view.blocks[j].text, 'comparison section');
+    }
+  });
+}
+
+function headingTexts(blocks, level, max) {
+  return dedupe(blocks.filter((block) => block.level === level).map((block) => clip(block.text, 160))).slice(0, max);
+}
+
+function firstBlocks(blocks) {
+  const out = [];
+  for (const { text, level } of blocks) {
+    if (out.length >= MAX_FIRST_BLOCKS) break;
+    if (countWords(text) < 2 && !REAL_PRICE_RE.test(text) && !BLANK_PRICE_RE.test(text)) continue;
+    out.push(clip(level ? `${'#'.repeat(level)} ${text}` : text));
+  }
+  return out;
+}
+
+/**
+ * Facts about one page from its static HTML and, when given, the HTML a browser rendered.
+ * @param {AnalyzePageInput} input
+ * @returns {PageForensicsResult}
+ */
+export function analyzePage(input) {
+  const url = oneLine(input?.url);
+  let staticHtml = typeof input?.staticHtml === 'string' ? input.staticHtml : '';
+  let truncated = Boolean(input?.truncated);
+  if (staticHtml.length > MAX_HTML_CHARS) {
+    staticHtml = staticHtml.slice(0, MAX_HTML_CHARS);
+    truncated = true;
+  }
+  const renderedHtml =
+    typeof input?.renderedHtml === 'string' && input.renderedHtml.trim()
+      ? input.renderedHtml.slice(0, MAX_HTML_CHARS)
+      : null;
+
+  const head = readHead(staticHtml, url);
+  const staticView = readView(staticHtml);
+  const blocked = Boolean(input?.blocked) || looksBlocked(head.title, staticView);
+  const candidateRendered = renderedHtml ? readView(renderedHtml) : null;
+  const renderedView =
+    candidateRendered && !looksBlocked(readHead(renderedHtml, url).title, candidateRendered) ? candidateRendered : null;
+  const renderedAvailable = Boolean(renderedView);
+  const structureSource = renderedView && staticView.words < EMPTY_STATIC_WORDS ? 'rendered' : 'static';
+  const structure = structureSource === 'rendered' ? renderedView : staticView;
+
+  const staticLd = readJsonLd(staticHtml);
+  const renderedLd = renderedView ? readJsonLd(renderedHtml) : { types: [], invalid: 0 };
+  const jsonLdTypes = dedupe([...staticLd.types, ...renderedLd.types]).slice(0, MAX_JSONLD_TYPES);
+  const staticPrices = priceFacts(staticView.blocks);
+  const renderedPrices = renderedView ? priceFacts(renderedView.blocks) : null;
+
+  const flags = [
+    ...priceFlag({ staticView, staticPrices, renderedPrices, truncated, blocked }),
+    ...contentFlag({ staticView, renderedView, truncated, blocked }),
+    ...jsonLdFlag({
+      jsonLdTypes,
+      invalidBlocks: staticLd.invalid + renderedLd.invalid,
+      truncated,
+      blocked,
+      renderedAvailable,
+    }),
+  ];
+  const robotsNoindex = NOINDEX_RE.test(head.robots);
+  const googlebotNoindex = NOINDEX_RE.test(head.googlebot);
+  if (!blocked && (robotsNoindex || googlebotNoindex)) {
+    const parts = [];
+    if (robotsNoindex) parts.push(`robots="${head.robots}"`);
+    if (googlebotNoindex) parts.push(`googlebot="${head.googlebot}"`);
+    flags.push(flag('noindex', 'detected', `Robots meta: ${parts.join(', ')}`));
+  }
+  const canonicalKey = pageUrlKey(head.canonical);
+  const pageKey = pageUrlKey(url);
+  if (!blocked && canonicalKey && pageKey && canonicalKey !== pageKey) {
+    flags.push(flag('canonical_elsewhere', 'detected', `Canonical points to ${head.canonical}`));
+  }
+  const matchers = rivalMatchers(input?.rivalNames);
+  if (matchers.length) {
+    const found = new Map();
+    collectRivalMentions(staticView, matchers, found);
+    if (renderedView) collectRivalMentions(renderedView, matchers, found);
+    for (const [name, evidence] of [...found].slice(0, MAX_RIVAL_FLAGS)) {
+      flags.push(flag('table_names_rival', 'detected', `${name} (${evidence})`));
+    }
+  }
+
+  return {
+    url,
+    head: {
+      title: head.title,
+      metaDescription: head.metaDescription,
+      canonical: head.canonical,
+      robots: head.robots,
+      hreflang: head.hreflang,
+    },
+    jsonLdTypes,
+    h1: headingTexts(structure.blocks, 1, MAX_H1),
+    h2: headingTexts(structure.blocks, 2, MAX_H2),
+    wordCount: { static: staticView.words, rendered: renderedView ? renderedView.words : null },
+    firstBlocks: firstBlocks(structure.blocks),
+    priceLines: {
+      static: staticPrices.lines.slice(0, MAX_PRICE_LINES),
+      rendered: renderedPrices ? renderedPrices.lines.slice(0, MAX_PRICE_LINES) : null,
+    },
+    coverage: { renderedAvailable, truncated, blocked, structureSource },
+    flags,
+  };
+}
+
+/**
+ * True when the static HTML shows a price slot without its amount ("-- / month"), so a caller
+ * knows a rendered copy is needed even when the static page otherwise looks complete.
+ * @param {string} staticHtml
+ * @returns {boolean}
+ */
+export function hasStaticPricePlaceholder(staticHtml) {
+  const html = typeof staticHtml === 'string' ? staticHtml.slice(0, MAX_HTML_CHARS) : '';
+  return priceFacts(readView(html).blocks).placeholders.length > 0;
+}

@@ -139,16 +139,17 @@ function pageDiffCandidate(input: PlannerInput): Candidate | null {
   const open = audit.findings
     .filter((f) => f.status === 'open')
     .sort((a, b) => (a.impact === b.impact ? 0 : a.impact === 'high' ? -1 : 1));
-  if (!open.length) return null;
+  const hasDroppedReviews = (audit.criticReviews ?? []).some((review) => review.verdict === 'drop');
+  if (!open.length && !hasDroppedReviews) return null;
   const engines = [...new Set(open.flatMap((f) => f.citedEngines))].sort() as AnswerEngine[];
   return {
     id: `page_diff:${slugify(audit.targetLabel) || 'page'}`,
     kind: 'page_diff',
     reason,
-    target: { label: audit.targetLabel, url: audit.targetUrl ?? undefined },
+    target: { label: audit.targetLabel, url: audit.targetUrl ?? undefined, assetId: audit.targetAssetId },
     evidence: { ...evidence, engines: engines.length ? engines : evidence.engines },
     seeds: { findingIds: open.slice(0, 5).map((f) => f.id) },
-    score: 1000,
+    score: open.length ? 1000 : 850,
   };
 }
 

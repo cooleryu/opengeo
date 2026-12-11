@@ -12,6 +12,7 @@ import {
   isPublicRenderableUrl,
   resolvePublicPlaywrightStartUrl,
 } from './page-audit-egress';
+import { hasStaticPricePlaceholder } from './shared-audit';
 
 export {
   assertPublicPlaywrightUrl,
@@ -269,28 +270,65 @@ function liveSnapshotCachePath(projectId: string, url: string): string {
   );
 }
 
-export async function fetchLiveWebPageMarkdown(
+/** One live page as it was read: the audit text plus the raw HTML a page check needs. */
+export interface LiveWebPage {
+  markdown: string;
+  /** Markdown extracted strictly from static HTML before any JS render; lets static-placeholder anchors verify cleanly. */
+  staticMarkdown: string;
+  /** HTML a non-browser client received; empty when that fetch failed or the text came from cache. */
+  staticHtml: string;
+  /** HTML after JavaScript ran in the guarded browser; null when no render happened. */
+  renderedHtml: string | null;
+  /** The static copy was too large to read whole. */
+  truncated: boolean;
+  /** The static copy could not be read (login wall, bot block, timeout or HTTP error). */
+  blocked: boolean;
+  /** Final address after redirects. */
+  url: string;
+}
+
+/**
+ * Reads a public page once: static HTML first, then one render in a guarded headless browser when
+ * the static text is thin or heading-less, shows blank price slots, or the caller needs the
+ * rendered copy. Private addresses and bad redirects are never rendered.
+ */
+export async function fetchLiveWebPage(
   projectId: string,
   url: string,
-  options?: { forceRefresh?: boolean; signal?: AbortSignal },
-): Promise<string> {
+  options?: { forceRefresh?: boolean; signal?: AbortSignal; requireRendered?: boolean },
+): Promise<LiveWebPage> {
+  const pageResult = (markdown: string, extra: Partial<LiveWebPage> = {}): LiveWebPage => ({
+    markdown: markdown.trim(),
+    staticMarkdown: '',
+    staticHtml: '',
+    renderedHtml: null,
+    truncated: false,
+    blocked: false,
+    url,
+    ...extra,
+  });
   if (options?.signal?.aborted) {
     throw new Error('Aborted');
   }
   if (!isPublicRenderableUrl(url)) {
-    return '';
+    return pageResult('');
   }
   const cacheFile = liveSnapshotCachePath(projectId, url);
-  if (!options?.forceRefresh && fs.existsSync(cacheFile)) {
+  if (!options?.forceRefresh && !options?.requireRendered && fs.existsSync(cacheFile)) {
     const stat = fs.statSync(cacheFile);
     if (Date.now() - stat.mtimeMs < 15 * 60_000) {
       const cached = fs.readFileSync(cacheFile, 'utf8').trim();
-      if (cached.length >= 160) return cached;
+      if (cached.length >= 160) return pageResult(cached);
     }
   }
 
   let extracted = '';
+  let staticMarkdown = '';
   let resolvedUrl = url;
+  let staticHtml = '';
+  let renderedHtml: string | null = null;
+  let truncated = false;
+  let blocked = false;
   try {
     const source = await readPublicSource(url, {
       maxBytes: 2_500_000,
@@ -300,32 +338,39 @@ export async function fetchLiveWebPageMarkdown(
       signal: options?.signal,
     });
     resolvedUrl = source.url || url;
-    extracted = extractStructuredMarkdownFromHtml(source.text, resolvedUrl);
+    staticHtml = source.text;
+    extracted = extractStructuredMarkdownFromHtml(staticHtml, resolvedUrl);
+    staticMarkdown = extracted.trim();
   } catch (err) {
     if (options?.signal?.aborted) throw err;
+    const reason = err instanceof PublicSourceError ? err.params?.reason : undefined;
     // Never fall through to Playwright when readPublicSource blocked an SSRF or bad redirect.
-    if (
-      err instanceof PublicSourceError &&
-      (err.params?.reason === 'private_address' || err.params?.reason === 'bad_redirect')
-    ) {
-      return '';
+    if (reason === 'private_address' || reason === 'bad_redirect') {
+      return pageResult('');
     }
     // Fall through to guarded Playwright fallback for JS-rendered SPAs or strict endpoints
+    truncated = reason === 'too_large';
+    blocked = !truncated;
   }
 
   if (options?.signal?.aborted) {
     throw new Error('Aborted');
   }
 
-  // Thin or heading-less HTML usually means a JS-rendered page: render it once in a guarded browser.
-  if (extracted.length < 1_500 || !/^##\s+\S/m.test(extracted)) {
+  // Thin or heading-less HTML usually means a JS-rendered page; blank price slots fill in only after JS.
+  const needsRender =
+    options?.requireRendered ||
+    extracted.length < 1_500 ||
+    !/^##\s+\S/m.test(extracted) ||
+    hasStaticPricePlaceholder(staticHtml);
+  if (needsRender) {
     const safeUrl =
       resolvedUrl !== url
         ? await assertPublicPlaywrightUrl(resolvedUrl)
         : await resolvePublicPlaywrightStartUrl(url, options?.signal);
     if (!safeUrl || options?.signal?.aborted) {
       if (options?.signal?.aborted) throw new Error('Aborted');
-      return extracted.trim();
+      return pageResult(extracted, { staticMarkdown, staticHtml, truncated, blocked, url: resolvedUrl });
     }
     let browser: { close: () => Promise<void> } | null = null;
     try {
@@ -356,8 +401,9 @@ export async function fetchLiveWebPageMarkdown(
         if (options?.signal?.aborted) throw new Error('Aborted');
         await page.waitForTimeout(1000);
         if (options?.signal?.aborted) throw new Error('Aborted');
-        const renderedHtml = await page.content();
-        const pwExtracted = extractStructuredMarkdownFromHtml(renderedHtml, page.url() || safeUrl);
+        const html = await page.content();
+        renderedHtml = html;
+        const pwExtracted = extractStructuredMarkdownFromHtml(html, page.url() || safeUrl);
         const gainsStructure = isStructuredLiveMarkdown(pwExtracted) && !isStructuredLiveMarkdown(extracted);
         if (gainsStructure || pwExtracted.length > extracted.length) {
           extracted = pwExtracted;
@@ -378,13 +424,28 @@ export async function fetchLiveWebPageMarkdown(
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
     fs.writeFileSync(cacheFile, `${extracted.trim()}\n`, 'utf8');
   }
-  return extracted.trim();
+  return pageResult(extracted, { staticMarkdown, staticHtml, renderedHtml, truncated, blocked, url: resolvedUrl });
 }
 
-/** Pages buyers check before choosing, best first; matched against URL path segments or link text. */
-const KEY_LINK_WORDS = ['pricing', 'plans', 'integrations', 'features', 'docs', 'use-cases', 'customers'];
+/** The audit text of a live page; see `fetchLiveWebPage` for the raw HTML as well. */
+export async function fetchLiveWebPageMarkdown(
+  projectId: string,
+  url: string,
+  options?: { forceRefresh?: boolean; signal?: AbortSignal },
+): Promise<string> {
+  return (await fetchLiveWebPage(projectId, url, options)).markdown;
+}
+
+/**
+ * Pages buyers check before choosing, best first; matched against URL path segments or link text.
+ * Privacy and security pages come last: they are read so nobody reports them missing, not to rank.
+ */
+const KEY_LINK_WORDS = [
+  'pricing', 'plans', 'integrations', 'features', 'docs', 'use-cases', 'customers', 'privacy', 'security',
+];
+const TRUST_LINK_WORDS = new Set(['privacy', 'security']);
 const EXCLUDED_SITE_LINK_SEGMENTS = new Set([
-  'blog', 'news', 'press', 'careers', 'jobs', 'legal', 'privacy', 'terms', 'login', 'signin', 'signup',
+  'blog', 'news', 'press', 'careers', 'jobs', 'legal', 'terms', 'login', 'signin', 'signup',
 ]);
 
 function siteHost(url?: string | null): string {
@@ -416,7 +477,6 @@ export function extractKeySiteLinks(html: string, baseUrl: string, limit = 3): s
     const stem = normalizeUrlStem(url.href);
     if (!stem || stem === self) continue;
     const segments = url.pathname.toLowerCase().split('/').filter(Boolean);
-    if (segments.some((seg) => EXCLUDED_SITE_LINK_SEGMENTS.has(seg))) continue;
     const label = (anchor.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
     const rank = KEY_LINK_WORDS.findIndex(
       (word) =>
@@ -424,6 +484,9 @@ export function extractKeySiteLinks(html: string, baseUrl: string, limit = 3): s
         label === word.replace('-', ' '),
     );
     if (rank < 0) continue;
+    // "/legal/privacy" is still the privacy policy; other legal, blog and account pages stay out.
+    const trustPage = TRUST_LINK_WORDS.has(KEY_LINK_WORDS[rank]);
+    if (segments.some((seg) => EXCLUDED_SITE_LINK_SEGMENTS.has(seg) && !(trustPage && seg === 'legal'))) continue;
     const prev = best.get(stem);
     if (!prev || rank < prev.rank || (rank === prev.rank && segments.length < prev.depth)) {
       best.set(stem, { href: url.href, rank, depth: segments.length });
@@ -507,7 +570,7 @@ export async function buildSiteFacts(
   const covered = new Set<string>([normalizeUrlStem(options.targetUrl)]);
 
   // Fetch linked high-priority pages live FIRST so stale onboarding snapshots never shadow current pricing/plans.
-  const maxLinked = options.maxLinkedPages ?? 3;
+  const maxLinked = options.maxLinkedPages ?? 4;
   if (maxLinked > 0 && !options.signal?.aborted) {
     const reader = options.reader ?? defaultSiteFactsReader;
     try {

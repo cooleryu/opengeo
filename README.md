@@ -30,7 +30,7 @@ https://github.com/user-attachments/assets/49595f80-6840-4854-a01b-7c04a91bfe61
 npx skills add cooleryu/opengeo
 ```
 
-This installs the standalone `ai-search-visibility-check` skill (`plugin/skills/ai-search-visibility-check`). It runs 1 to 3 buyer prompts in your local Chrome or Edge (Node.js 22+) and checks brand mentions vs. official site citations. The first Google result takes about a minute; a full 3-prompt check takes a few minutes.
+This installs the standalone `ai-search-visibility-check` skill (`plugin/skills/ai-search-visibility-check`). It runs 1 to 3 buyer prompts in your local Chrome or Edge (Node.js 22+), checks brand mentions vs. official site citations, runs deterministic page forensics (static vs. JS-rendered checks, JSON-LD, `hreflang`, comparison blocks) against cited winner pages, and verifies findings with an independent review checklist (`references/critic.md`). If you also run the local OpenGEO app below, Action Board's **Copy for coding agent** button hands your saved answers to the same skill and imports verified findings back into the app (`context` / `submit`). The first Google result takes about a minute; a full 3-prompt check takes a few minutes.
 
 **Full app** (Node.js 24 and npm; no Docker, no server):
 

@@ -8,6 +8,7 @@ import { readPublicSource, type PublicSourceRuntime } from '../project-public-so
 import { evidenceLocation, withGeoProject } from '../projects';
 import type { ResearchEngine } from '../research-types';
 import { parseGitHubRepoUrl } from '../source-identity';
+import { analyzePage, summarizeForensics, type ForensicsSummary } from './shared-audit';
 import type { DeliverableArchetypeRole, ReferenceWinner } from './types';
 
 const DOC_OR_GUIDE_RE =
@@ -29,12 +30,7 @@ const ANTI_BOT_RE =
 
 const TRACKING_PARAM_PREFIXES = ['utm_', 'fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref', 'source'];
 
-const GENERIC_CONSOLE_HOSTS = new Set([
-  'search.google.com',
-  'www.bing.com',
-  'bing.com',
-  'console.cloud.google.com',
-]);
+const GENERIC_CONSOLE_HOSTS = new Set(['search.google.com', 'www.bing.com', 'bing.com', 'console.cloud.google.com']);
 
 function normalizeCandidateUrl(rawUrl: string): { normalized: string; domain: string; isDeepPath: boolean } | null {
   try {
@@ -410,8 +406,11 @@ export async function selectAndProbeReferenceWinners(
     maxWinners?: number;
     timeoutMs?: number;
     runtime?: PublicSourceRuntime;
+    signal?: AbortSignal;
+    allowFirecrawl?: boolean;
   },
 ): Promise<ReferenceWinner[]> {
+  if (options?.signal?.aborted) throw new Error('Aborted');
   const maxWinners = options?.maxWinners ?? 3;
   const timeoutMs = options?.timeoutMs ?? 4000;
   const targetLang = options?.targetLanguage ?? 'en';
@@ -568,6 +567,7 @@ export async function selectAndProbeReferenceWinners(
       let status: ReferenceWinner['probeStatus'] = 'local_fallback';
       let stars: number | undefined;
       let repoDescription: string | undefined;
+      let forensics: ForensicsSummary | undefined;
 
       if (candidate.ghRepo) {
         const [ghExtracted, ghMeta] = await Promise.all([
@@ -583,6 +583,7 @@ export async function selectAndProbeReferenceWinners(
       }
 
       if (!extracted) {
+        if (options?.signal?.aborted) throw new Error('Aborted');
         try {
           const source = await readPublicSource(
             candidate.url,
@@ -591,23 +592,27 @@ export async function selectAndProbeReferenceWinners(
               timeoutMs,
               maxRedirects: 3,
               accept: 'text/html, text/markdown, text/plain;q=0.9',
+              signal: options?.signal,
             },
             options?.runtime,
           );
           if (/markdown|plain/i.test(source.contentType)) {
             extracted = extractWinnerStructureFromMarkdown(source.text, baseWinner.title);
-          } else {
+          } else if (!source.contentType || /html|xhtml/i.test(source.contentType)) {
             extracted = extractWinnerStructureFromHtml(source.text, source.url);
+            // Only parse HTML/XHTML responses as page forensics; never run HTML forensics on JSON/XML payloads.
+            forensics = summarizeForensics(analyzePage({ url: source.url, staticHtml: source.text, truncated: false }));
           }
           if (extracted) {
             status = 'full_read';
           }
-        } catch {
+        } catch (error) {
+          if (options?.signal?.aborted) throw error;
           extracted = null;
         }
       }
 
-      if (!extracted && !options?.runtime) {
+      if (!extracted && !options?.runtime && options?.allowFirecrawl !== false && !options?.signal?.aborted) {
         extracted = await tryOptionalFirecrawl(candidate.url, timeoutMs, baseWinner.title);
         if (extracted) {
           status = 'firecrawl_read';
@@ -632,6 +637,7 @@ export async function selectAndProbeReferenceWinners(
           openingParagraphs: extracted.openingParagraphs,
           ...(stars !== undefined ? { stars } : {}),
           whyWon,
+          ...(forensics ? { forensics } : {}),
         };
       }
       return {
@@ -641,6 +647,7 @@ export async function selectAndProbeReferenceWinners(
         openingParagraphs: [],
         ...(stars !== undefined ? { stars } : {}),
         whyWon,
+        ...(forensics ? { forensics } : {}),
       };
     }),
   );

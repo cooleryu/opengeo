@@ -1337,6 +1337,17 @@ dialog.oap-clean-modal.ab-modal.is-file_change {
   color: var(--ab-text);
 }
 
+/* Findings the independent review removed: collapsed under the edits. */
+.ab-removed {
+  margin: 14px 0 0;
+}
+
+.ab-removed-reason,
+.ab-removed-note {
+  display: block;
+  color: var(--ab-muted);
+}
+
 .ab-ev-links {
   display: flex;
   flex-wrap: wrap;

@@ -7,6 +7,7 @@ import type {
   OptimizationRunStatus,
 } from '../db/schema';
 import type { ResearchEngine } from '../research-types';
+import type { ForensicsSummary } from './shared-audit';
 
 export type DeliverableArchetypeRole = 'readme' | 'quickstart' | 'article';
 
@@ -23,6 +24,8 @@ export interface ReferenceWinner {
   stars?: number;
   whyWon?: string;
   probedAt: string;
+  /** Page check of the static HTML that was read, when the winner is an HTML page. */
+  forensics?: ForensicsSummary;
 }
 
 export interface DeliverableMediaItem {

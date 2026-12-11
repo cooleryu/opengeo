@@ -317,13 +317,19 @@ export async function captureLiveWebSectionScreenshots(
         clip.height = Math.min(box.height, 900 - clip.y);
       }
       if (box && clip && clip.width >= 200 && clip.height >= 120) {
-        const filename = `${auditId}-${finding.id}.png`;
-        try {
-          await page.screenshot({ path: path.join(outDir, filename), clip });
-          finding.screenshotFile = filename;
-          finding.screenshotMatch = box.matchedBy;
-        } catch {
-          // One failed crop must not stop the remaining findings.
+        const safeAuditId = auditId.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/\.{2,}/g, '_');
+        const safeFindingId = finding.id.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/\.{2,}/g, '_');
+        const filename = `${safeAuditId}-${safeFindingId}.png`;
+        const resolvedRoot = path.resolve(outDir);
+        const resolvedShot = path.resolve(resolvedRoot, filename);
+        if (resolvedShot.startsWith(`${resolvedRoot}${path.sep}`)) {
+          try {
+            await page.screenshot({ path: resolvedShot, clip });
+            finding.screenshotFile = filename;
+            finding.screenshotMatch = box.matchedBy;
+          } catch {
+            // One failed crop must not stop the remaining findings.
+          }
         }
       }
     }

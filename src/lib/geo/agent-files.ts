@@ -46,6 +46,24 @@ export function readAgentText(agentId: string, fileName = 'SKILL.md'): string {
   return body;
 }
 
+/**
+ * Reads a reference file shipped with the standalone skill (for example the audit critic checklist),
+ * so the app and the skill run the same text. Only plain file names inside that one folder resolve.
+ */
+export function readSharedSkillReference(fileName: string): string {
+  const baseDir = path.resolve(process.cwd(), 'plugin', 'skills', 'ai-search-visibility-check', 'references');
+  if (!/^[a-z0-9._-]+$/.test(fileName) || fileName.startsWith('.')) {
+    throw new Error('Invalid shared skill reference name');
+  }
+  const target = path.resolve(baseDir, fileName);
+  if (path.dirname(target) !== baseDir) {
+    throw new Error('Invalid shared skill reference path traversal');
+  }
+  const body = fs.readFileSync(target, 'utf8').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim();
+  if (!body) throw new Error(`Shared skill reference is empty: ${fileName}`);
+  return body;
+}
+
 /** Parameters have one file source and are validated by their existing caller. */
 export function readAgentParameters<T>(agentId: string, schema: z.ZodType<T>): T {
   return schema.parse(JSON.parse(fs.readFileSync(agentFile(agentId, 'parameters.json'), 'utf8')));

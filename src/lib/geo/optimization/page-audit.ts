@@ -39,6 +39,13 @@ import {
   stripRepeatedInsertAnchor,
 } from './page-audit-patch';
 import {
+  runPageAuditCritic,
+  type PageAuditCriticReview,
+  type PageAuditCriticStatus,
+  type PageAuditFindingReview,
+  type PageAuditLever,
+} from './page-audit-critic';
+import {
   buildSectionExcerpt,
   computeCompetitorPosition,
   parsePageSections,
@@ -59,6 +66,7 @@ import {
   chooseAuditContent,
   extractKeySiteLinks,
   extractStructuredMarkdownFromHtml,
+  fetchLiveWebPage,
   fetchLiveWebPageMarkdown,
   formatPublicUrlLabel,
   isLiveWebUrl,
@@ -68,10 +76,13 @@ import {
   readAuditContentSnapshot,
   summarizePageFacts,
   writeAuditContentSnapshot,
+  type LiveWebPage,
   type SiteFactsPage,
   type SiteFactsReader,
 } from './page-audit-web';
+import { selectAndProbeReferenceWinners } from './reference-winners';
 import { OptimizationStateError } from './repository';
+import { analyzePage, summarizeForensics, type ForensicsSummary, type PageForensicsResult } from './shared-audit';
 
 export {
   auditShotsDirectory,
@@ -226,6 +237,17 @@ export interface PageAuditFinding {
   status: 'open' | 'applied' | 'dismissed';
   patchPreview?: SurgicalPatchPreview;
   appliedAt?: string;
+  /** What this change can move: page copy, other websites, or nothing much (absent on older records). */
+  lever?: PageAuditLever;
+  /** The independent review this finding passed (absent when the review did not run). */
+  review?: PageAuditFindingReview;
+}
+
+/** Page checks behind an audit: the audited page, the cited winners, and every URL that was read. */
+export interface PageAuditForensics {
+  target?: ForensicsSummary;
+  winners: ForensicsSummary[];
+  checkedUrls: string[];
 }
 
 export interface PageAuditShippedRecord {
@@ -268,6 +290,16 @@ export interface PageAuditRecord {
   shippedRecords?: PageAuditShippedRecord[];
   createdAt: string;
   updatedAt: string;
+  forensics?: PageAuditForensics;
+  criticStatus?: PageAuditCriticStatus;
+  /** Every verdict, including drops, which no longer appear in `findings`. */
+  criticReviews?: PageAuditCriticReview[];
+  origin?: 'in_app' | 'coding_agent';
+  /** Full audit file from a coding agent, relative to the project data directory. */
+  artifactFile?: string;
+  humanSummary?: string[];
+  /** Replay key of an imported audit, so a resend returns this record instead of a copy. */
+  idempotencyKey?: string;
 }
 
 export interface PageAuditTargetOption {
@@ -510,6 +542,8 @@ export interface PageSectionAuditorInput {
   siteFacts?: SiteFactsPage[];
   /** Competitor quotes code found word for word in the captured AI answers. */
   aiAnswerEvidence?: VerifiedCompetitorQuote[];
+  /** Raw-HTML page checks of the live target and of rival pages the answers cited. */
+  forensics?: { target?: PageForensicsResult; winners: ForensicsSummary[] };
 }
 
 /** Registered AgentHub Strategy 3: Section-level Page Auditor with local codebase fact checking. */
@@ -558,6 +592,7 @@ export const pageSectionAuditorAgent: AgentSpec<PageSectionAuditorInput, PageSec
           aiAnswerSignalSheet: input.signalSheet,
           ...(input.aiAnswerEvidence?.length ? { aiAnswerEvidence: input.aiAnswerEvidence } : {}),
           ...(input.siteFacts?.length ? { siteFacts: input.siteFacts } : {}),
+          ...(input.forensics?.target || input.forensics?.winners.length ? { pageForensics: input.forensics } : {}),
           sections: capAuditSections(input.sections),
         },
         null,
@@ -605,6 +640,7 @@ export const sectionSurgicalPatcherAgent: AgentSpec<SectionPatcherInput, Surgica
             codebaseFact: input.finding.codebaseFact,
             suggestedDirection: input.finding.suggestedDirection,
             anchorQuote: input.finding.anchorQuote,
+            ...(input.finding.review ? { review: input.finding.review } : {}),
           },
           section: {
             id: input.section.id,
@@ -683,7 +719,7 @@ export function selectRelevantVerifiedQuotes(
     .slice(0, limit);
 }
 
-function saveLatestPageAudit(projectId: string, record: PageAuditRecord): PageAuditRecord {
+export function saveLatestPageAudit(projectId: string, record: PageAuditRecord): PageAuditRecord {
   return withGeoProject(projectId, () => {
     const file = auditFilePath();
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -754,6 +790,8 @@ async function selectTargetOwnedAssetAsync(
   targetKind: 'repo_doc' | 'live_web';
   targetLabel: string;
   contentSource: 'live' | 'snapshot' | 'repo';
+  /** The live page as fetched (raw HTML for the page check); null for repository documents. */
+  livePage: LiveWebPage | null;
 }> {
   const seed = loadProjectSeed(projectId);
   const owned = seed.assets.filter((a) => resolveAssetOwnership(a, seed).ownership === 'owned');
@@ -763,7 +801,8 @@ async function selectTargetOwnedAssetAsync(
     if (!isLiveWebUrl(siteUrl)) {
       throw new Error('当前项目还没有登记可体检的自有页面、官网地址或 README 文档。');
     }
-    const markdown = await fetchLiveWebPageMarkdown(projectId, siteUrl, { forceRefresh: true, signal });
+    const livePage = await fetchLiveWebPage(projectId, siteUrl, { forceRefresh: true, signal });
+    const markdown = livePage.markdown;
     if (!markdown.trim()) {
       throw new Error(`未能抓取公开官网「${siteUrl}」的页面正文，请检查网址是否可公开访问。`);
     }
@@ -787,6 +826,7 @@ async function selectTargetOwnedAssetAsync(
       targetKind: 'live_web' as const,
       targetLabel: formatPublicUrlLabel(siteUrl, seed.project.name),
       contentSource: 'live' as const,
+      livePage,
     };
   };
 
@@ -814,16 +854,14 @@ async function selectTargetOwnedAssetAsync(
 
   let markdown = resolved.markdown?.trim() ?? '';
   let contentSource: 'live' | 'snapshot' | 'repo' = localRepoPath ? 'repo' : 'snapshot';
+  let livePage: LiveWebPage | null = null;
   if (targetKind === 'live_web' && chosen.publicUrl) {
     // Audit what is online now (bypassing stale cache) when it reads as a real page; otherwise keep stored copy.
-    const liveMd = await fetchLiveWebPageMarkdown(projectId, chosen.publicUrl, {
-      forceRefresh: true,
-      signal,
-    }).catch((err) => {
+    livePage = await fetchLiveWebPage(projectId, chosen.publicUrl, { forceRefresh: true, signal }).catch((err) => {
       if (signal?.aborted) throw err;
-      return '';
+      return null;
     });
-    const picked = chooseAuditContent(liveMd, markdown);
+    const picked = chooseAuditContent(livePage?.markdown ?? '', markdown);
     markdown = picked.markdown;
     contentSource = picked.source;
   }
@@ -839,10 +877,11 @@ async function selectTargetOwnedAssetAsync(
     targetKind,
     targetLabel: formatAssetLabel(chosen, localRepoPath),
     contentSource,
+    livePage,
   };
 }
 
-function loadFullMeasuredAnswers(projectId: string, targetLanguage: 'en' | 'zh'): AnswerShardItem[] {
+export function loadFullMeasuredAnswers(projectId: string, targetLanguage: 'en' | 'zh'): AnswerShardItem[] {
   return withProjectDb(projectId, (db, id) => {
     ensureProjectRelationalData(id, db);
     const questions = db
@@ -983,6 +1022,7 @@ export async function runPageContentAudit(
     options.onProgress?.(step);
   };
 
+  const startingAuditId = readLatestPageAudit(projectId)?.id ?? null;
   const target = await selectTargetOwnedAssetAsync(projectId, options.assetId, options.signal);
   const sections = parsePageSections(target.markdown);
   if (!sections.length) {
@@ -1003,6 +1043,10 @@ export async function runPageContentAudit(
     target.targetKind === 'live_web' && target.asset.publicUrl
       ? buildSiteFacts(projectId, { targetUrl: target.asset.publicUrl, signal: options.signal })
       : Promise.resolve([]);
+  // Rival web pages the answers cited, read as page checks; skip Firecrawl because only HTML forensics are used.
+  const winnersPromise = target.targetKind === 'live_web'
+    ? selectAndProbeReferenceWinners(projectId, { targetLanguage, maxWinners: 3, signal: options.signal, allowFirecrawl: false }).catch(() => [])
+    : Promise.resolve([]);
 
   const shards = buildEngineAnswerShards(allAnswers, {
     maxPerShard: 4,
@@ -1051,6 +1095,12 @@ export async function runPageContentAudit(
     12,
   );
   const siteFacts = await siteFactsPromise.catch(() => [] as SiteFactsPage[]);
+  const winnerForensics = (await winnersPromise).flatMap((w) => (w.forensics ? [w.forensics] : []));
+  const live = target.livePage;
+  const rivalNames = [...mrResult.output.topCompetitorAngles.flatMap((a) => a.competitors), ...verifiedQuotes.map((q) => q.competitor)];
+  const targetForensics = live && (live.staticHtml || live.renderedHtml)
+    ? analyzePage({ ...live, rivalNames: [...new Set(rivalNames)] })
+    : null;
 
   // Pass 2: Section-level Page Auditor with local codebase tools
   const auditRes = await defaultAgentHub.run(
@@ -1064,6 +1114,7 @@ export async function runPageContentAudit(
       sections,
       siteFacts,
       aiAnswerEvidence: verifiedQuotes,
+      forensics: { ...(targetForensics ? { target: targetForensics } : {}), winners: winnerForensics },
     },
     {
       projectId,
@@ -1083,7 +1134,7 @@ export async function runPageContentAudit(
     const section = sectionMap.get(raw.sectionId);
     return section ? [{ raw, section }] : [];
   });
-  const findings: PageAuditFinding[] = anchored.map(({ raw, section }, idx) => {
+  const draftFindings: PageAuditFinding[] = anchored.map(({ raw, section }, idx) => {
     const { excerpt, anchor } = buildSectionExcerpt(section, raw.anchorQuote);
     return {
       id: `f-${idx + 1}`,
@@ -1102,6 +1153,27 @@ export async function runPageContentAudit(
       suggestedDirection: raw.suggestedDirection,
       status: 'open',
     };
+  });
+
+  // Pass 3: zero-context critic on raw evidence only; drops leave the list, revised anchors are re-checked.
+  const checkedUrls = [target.asset.publicUrl, ...siteFacts.map((p) => p.url), ...winnerForensics.map((w) => w.url)]
+    .filter((url): url is string => Boolean(url));
+  const { findings, criticStatus, criticReviews } = await runPageAuditCritic({
+    projectId,
+    findings: draftFindings,
+    targetForensics,
+    checkedUrls,
+    winnerForensics,
+    targetSections: sections,
+    targetMarkdown: target.markdown,
+    uiLanguage,
+    siteFacts,
+    answerEvidence: verifiedQuotes,
+    rawAnswerExcerpts: allAnswers.slice(0, 12).map((a) => ({ engine: a.engine, question: a.query, excerpt: a.answerText.slice(0, 800) })),
+    signal: options.signal,
+    transport: options.transport,
+    preferredProvider: options.preferredProvider,
+    onProgress: emit,
   });
 
   if (
@@ -1128,7 +1200,17 @@ export async function runPageContentAudit(
     target.contentSource === 'live' ? writeAuditContentSnapshot(projectId, auditId, target.markdown) : null;
 
   const nowIso = new Date().toISOString();
-  const previousShipped = readLatestPageAudit(projectId)?.shippedRecords ?? [];
+  const currentLatest = readLatestPageAudit(projectId);
+  if (currentLatest && currentLatest.id !== startingAuditId && currentLatest.origin === 'coding_agent') {
+    throw new OptimizationStateError(
+      isEn
+        ? `A coding-agent audit (${currentLatest.id}) landed while this check was running; kept the newer audit.`
+        : `检查期间已导入更新的外部审计（${currentLatest.id}），已保留最新结果避免覆盖。`,
+      409,
+      'page_audit_conflict',
+    );
+  }
+  const previousShipped = currentLatest?.shippedRecords ?? [];
   const record: PageAuditRecord = {
     id: auditId,
     projectId,
@@ -1157,6 +1239,10 @@ export async function runPageContentAudit(
     ...(previousShipped.length > 0 ? { shippedRecords: previousShipped } : {}),
     createdAt: nowIso,
     updatedAt: nowIso,
+    forensics: { ...(targetForensics ? { target: summarizeForensics(targetForensics) } : {}), winners: winnerForensics, checkedUrls: [...new Set(checkedUrls)] },
+    criticStatus,
+    ...(criticReviews.length ? { criticReviews } : {}),
+    origin: 'in_app',
   };
 
   return saveLatestPageAudit(projectId, record);
