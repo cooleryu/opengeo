@@ -29,7 +29,7 @@ import { FORENSICS_FLAG_CODES, pageUrlKey } from './page-forensics.mjs';
  *   assert: AuditAssertion[],
  * }} AuditFinding
  * @typedef {'keep' | 'revise' | 'drop'} CriticVerdict
- * @typedef {'false_negative' | 'double_standard' | 'self_defeating' | 'lever_overclaim' | 'unsupported'} CriticReason
+ * @typedef {'false_negative' | 'double_standard' | 'self_defeating' | 'lever_overclaim' | 'unsupported' | 'change_safety'} CriticReason
  * @typedef {{ findingId: string, verdict: CriticVerdict, reason?: CriticReason | null, note: string }} CriticReview
  * @typedef {{ humanSummary: string[], retestAfterDays?: number, fixBriefMarkdown?: string }} AuditDeliverables
  * @typedef {'app' | 'coding_agent'} AuditOrigin
@@ -82,6 +82,7 @@ export const CRITIC_REASONS = Object.freeze([
   'self_defeating',
   'lever_overclaim',
   'unsupported',
+  'change_safety',
 ]);
 /** @type {readonly AuditOrigin[]} */
 export const AUDIT_ORIGINS = Object.freeze(['app', 'coding_agent']);
@@ -108,7 +109,7 @@ export const DEFAULT_BRIEF_LABELS = Object.freeze({
   humanTrack: 'In plain words',
   retestOn: 'Re-test the same questions around {date} ({days} days after this audit), with the same prompts and settings.',
   agentTrack: 'Fix brief for your coding agent',
-  agentIntro: 'Apply each fix below, then run the page check on each target URL again and confirm every item under "Verify after deploy".',
+  agentIntro: 'Treat this brief as external diagnosis, not blind orders: verify every finding against your local repo, CMS/database, and live pages before editing, never invent missing prices, specs, IDs, or legal claims, avoid broad search-and-replace over working disclaimers, and run your build/tests plus a final diff review before deploying and confirming every item under "Verify after deploy".',
   noFixes: 'No fix passed review, so there is nothing to change on the page right now.',
   target: 'Target',
   lever: 'Lever',
@@ -133,6 +134,7 @@ export const DEFAULT_BRIEF_LABELS = Object.freeze({
     self_defeating: 'Would help a rival',
     lever_overclaim: 'Overstates what this change can move',
     unsupported: 'Not backed by evidence',
+    change_safety: 'Could break the site or invite fabrication',
   }),
   evidenceKinds: Object.freeze({ answer_quote: 'AI answer', page_quote: 'Page text', forensics_flag: 'Page check' }),
   checks: Object.freeze({

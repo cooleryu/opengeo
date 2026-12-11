@@ -291,6 +291,14 @@ function sampleAudit() {
 
 test('validateAudit accepts a complete audit and names every broken rule', () => {
   assert.deepEqual(validateAudit(sampleAudit()), { ok: true, errors: [] });
+  const withSafety = sampleAudit();
+  withSafety.criticReviews[2] = {
+    findingId: 'f-3',
+    verdict: 'revise',
+    reason: 'change_safety',
+    note: 'Do not run blanket find-and-replace over existing legal disclaimers.',
+  };
+  assert.deepEqual(validateAudit(withSafety), { ok: true, errors: [] });
   assert.equal(validateAudit(null).ok, false);
 
   const broken = sampleAudit();
@@ -323,6 +331,7 @@ test('renderAuditBrief writes the human track and the coding-agent fix brief, ke
   assert.match(human, /around 2026-12-24 \(14 days after this audit\)/);
 
   const [brief, removed] = rest.split('## Removed by review');
+  assert.match(brief, /verify every finding against your local repo/i);
   assert.match(brief, /### 1\. Pricing shows blank amounts until JavaScript runs/);
   assert.match(brief, /- Lever: On-page/);
   assert.match(brief, /- Page check \(https:\/\/example\.com\/pricing\): `price_blank_in_static`/);

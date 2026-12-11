@@ -9,6 +9,7 @@ import { formatCollectEvent } from '../../../scripts/collect-events.mjs';
 import { COLLECT_EVENT_PREFIX, parseCollectEvent, shouldFinalizeRetest } from './browser-collect-events';
 import {
   getBrowserCollectStatus,
+  resumeBrowserCollectJob,
   startBrowserCollectJob,
   stopBrowserCollectJob,
 } from './browser-collect-runner';
@@ -376,4 +377,56 @@ test('parallel handoff event uses its explicit engine instead of the most recent
   assert.equal(status().currentEngine, 'chatgpt');
   assert.match(en().error ?? '', /^ChatGPT /);
   assert.match(zh().error ?? '', /^ChatGPT /);
+});
+
+test('agent mode passes --mode agent --round, separates savedCount vs awaitingReviewCount, and enforces scoped controls', async () => {
+  const { args, child, snapshot } = start({ mode: 'agent', roundId: 'round-agent-1', engine: 'google' });
+  assert.deepEqual(args.slice(args.indexOf('--mode'), args.indexOf('--mode') + 2), ['--mode', 'agent']);
+  assert.deepEqual(args.slice(args.indexOf('--round'), args.indexOf('--round') + 2), ['--round', 'round-agent-1']);
+  assert.equal(snapshot.mode, 'agent');
+  assert.equal(snapshot.roundId, 'round-agent-1');
+  assert.equal(snapshot.openUrl, '/?project=sample-project&view=overview');
+
+  await say(
+    child.stdout,
+    { type: 'queue', total: 2 },
+    item(1, 2, 'google'),
+    { type: 'item_saved', reviewPending: true },
+    item(2, 2, 'google'),
+    { type: 'handoff', reason: 'robot_check', engine: 'google', detail: 'CAPTCHA' },
+  );
+  assert.equal(status().awaitingReviewCount, 1);
+  assert.equal(status().savedCount, 0);
+  assert.equal(status().status, 'needs_handoff');
+
+  // Mismatched scope on resume or stop is rejected with 409.
+  assert.throws(
+    () => resumeBrowserCollectJob({ projectId: 'sample-project', baseOrigin: 'http://127.0.0.1:4327', roundId: 'wrong-round' }),
+    (err: { status?: number }) => err.status === 409,
+  );
+  assert.throws(
+    () => stopBrowserCollectJob({ projectId: 'sample-project', jobId: 'wrong-job' }),
+    (err: { status?: number }) => err.status === 409,
+  );
+
+  // Scoped resume sends RESUME to live paused child.
+  const resumed = resumeBrowserCollectJob({
+    projectId: 'sample-project',
+    baseOrigin: 'http://127.0.0.1:4327',
+    roundId: 'round-agent-1',
+    jobId: snapshot.jobId!,
+  });
+  assert.equal(resumed.status, 'running');
+  assert.equal(child.stdinText, 'RESUME\n');
+
+  // Stopping in agent mode prevents a second agent child from spawning until the first child actually exits.
+  stopBrowserCollectJob({ projectId: 'sample-project', roundId: 'round-agent-1' });
+  assert.throws(
+    () => start({ mode: 'agent' }),
+    (err: { status?: number }) => err.status === 409,
+  );
+  child.emit('exit', 130);
+  const next = start({ mode: 'agent' });
+  assert.equal(next.snapshot.status, 'running');
+  next.child.emit('exit', 0);
 });

@@ -36,7 +36,7 @@ export interface RelationalAuditInput {
   recommendedCompetitors?: AnswerAuditRecord['recommendedCompetitors'];
   answerComplete: boolean;
   analysisStatus?: 'complete' | 'needs_review' | 'failed' | 'not_applicable';
-  method?: 'model' | 'legacy' | 'unavailable';
+  method?: 'model' | 'legacy' | 'unavailable' | 'agent';
   analysisModel?: string;
   reasoningEffort?: AnswerAuditRecord['reasoningEffort'];
   limitations?: string[];
@@ -165,11 +165,11 @@ type JoinedAuditRow = RelationalAuditRow & {
 
 function joinedRowToAudit(row: JoinedAuditRow): AnswerAuditRecord {
   const limitations = parseJsonArray<string>(row.limitations_json);
-  const recommendedCompetitors = row.recommended_competitors_json
+  const recommendedCompetitors = typeof row.recommended_competitors_json === 'string' // NULL = unspecified
     ? parseJsonArray<{ name: string; url?: string }>(row.recommended_competitors_json).filter(
         (item) => item && typeof item.name === 'string' && item.name.trim(),
       )
-    : [];
+    : undefined;
   return {
     projectId: row.project_id,
     batchId: row.batch_id,
@@ -182,7 +182,7 @@ function joinedRowToAudit(row: JoinedAuditRow): AnswerAuditRecord {
     mentionEvidence: row.mention_evidence,
     citationEvidence: row.citation_evidence,
     officialUrls: parseJsonArray<string>(row.official_urls_json),
-    ...(recommendedCompetitors.length ? { recommendedCompetitors } : {}),
+    ...(recommendedCompetitors ? { recommendedCompetitors } : {}),
     evidencePath: row.resolved_evidence_path,
     answerComplete: row.answer_complete === 1,
     schemaVersion: 1,
@@ -458,7 +458,7 @@ export function saveRelationalAuditRevision(
             input.mentionEvidence.trim(),
             input.citationEvidence.trim(),
             JSON.stringify(input.officialUrls),
-            JSON.stringify(input.recommendedCompetitors ?? []),
+            input.recommendedCompetitors === undefined ? null : JSON.stringify(input.recommendedCompetitors),
             input.answerComplete ? 1 : 0,
             input.analysisStatus ?? null,
             input.method ?? null,

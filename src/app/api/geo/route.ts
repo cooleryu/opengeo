@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { applyAgentQuestions } from '@/lib/geo/agent-questions';
 import {
   buildServerErrorPayload,
   resolveRequestUiLanguage,
@@ -33,6 +34,10 @@ export async function POST(request: NextRequest) {
       throw GeoError.coded('invalid_request', 400);
     }
     lang = resolveRequestUiLanguage(request, body);
+    if (body.action === 'apply_agent_questions') {
+      // Agent mode: an explicit projectId is required and the whole set is confirmed atomically.
+      return NextResponse.json(applyAgentQuestions(body), { headers: { 'Cache-Control': 'no-store' } });
+    }
     if (body.action === 'generate_questions' && request.headers.get('accept')?.includes('application/x-ndjson')) {
       // Keep the existing JSON contract for other callers. Progress is emitted by
       // real planner boundaries; a closed browser never triggers another run.

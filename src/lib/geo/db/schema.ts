@@ -4,6 +4,7 @@ import path from 'node:path';
 import { projectDataDirectory, resolveGeoProject, withGeoProject } from '../projects';
 import type { GeoQuestionPlan, QuestionCategory } from '../question-types';
 import type { ResearchEngine, ResearchObservation, ResearchQuestion, ResearchSource } from '../research-types';
+import { answerAuditTableSql, upgradeAnswerAuditTable } from './answer-audit-table';
 
 export type QuestionStatus = 'active' | 'candidate' | 'archived';
 export type OptimizationRunMode = 'focus' | 'deep';
@@ -121,10 +122,11 @@ export interface RelationalAuditRow {
   mention_evidence: string;
   citation_evidence: string;
   official_urls_json: string;
-  recommended_competitors_json?: string;
+  /** NULL = competitors never reviewed; '[]' = reviewed and none named. */
+  recommended_competitors_json?: string | null;
   answer_complete: 0 | 1;
   analysis_status: 'complete' | 'needs_review' | 'failed' | 'not_applicable' | null;
-  method: 'model' | 'legacy' | 'unavailable' | null;
+  method: 'model' | 'legacy' | 'unavailable' | 'agent' | null;
   analysis_model: string | null;
   reasoning_effort: string | null;
   limitations_json: string;
@@ -303,29 +305,7 @@ export const RELATIONAL_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_opengeo_observations_lookup
     ON opengeo_observations(project_id, batch_id, question_id, engine, language, seq);
 
-  CREATE TABLE IF NOT EXISTS opengeo_answer_audits (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id TEXT NOT NULL,
-    observation_id TEXT NOT NULL,
-    is_current INTEGER NOT NULL DEFAULT 1 CHECK (is_current IN (0, 1)),
-    mention TEXT NOT NULL CHECK (mention IN ('yes', 'no', 'unknown')),
-    citation TEXT NOT NULL CHECK (citation IN ('yes', 'no', 'unknown')),
-    mention_evidence TEXT NOT NULL,
-    citation_evidence TEXT NOT NULL,
-    official_urls_json TEXT NOT NULL DEFAULT '[]',
-    recommended_competitors_json TEXT NOT NULL DEFAULT '[]',
-    answer_complete INTEGER NOT NULL CHECK (answer_complete IN (0, 1)),
-    analysis_status TEXT CHECK (
-      analysis_status IS NULL OR analysis_status IN ('complete', 'needs_review', 'failed', 'not_applicable')
-    ),
-    method TEXT CHECK (method IS NULL OR method IN ('model', 'legacy', 'unavailable')),
-    analysis_model TEXT,
-    reasoning_effort TEXT,
-    limitations_json TEXT NOT NULL DEFAULT '[]',
-    reviewed_at TEXT,
-    audited_at TEXT NOT NULL,
-    FOREIGN KEY (project_id, observation_id) REFERENCES opengeo_observations(project_id, id) ON DELETE CASCADE
-  );
+  ${answerAuditTableSql('opengeo_answer_audits')}
 
   CREATE UNIQUE INDEX IF NOT EXISTS idx_opengeo_answer_audits_current
     ON opengeo_answer_audits(project_id, observation_id)
@@ -518,6 +498,7 @@ export function configureSqliteConnection(db: Database.Database): Database.Datab
     `);
   }
 
+  upgradeAnswerAuditTable(db);
   db.pragma('foreign_keys = ON');
   db.exec(RELATIONAL_SCHEMA_SQL);
   const delivColumns = db
@@ -531,12 +512,6 @@ export function configureSqliteConnection(db: Database.Database): Database.Datab
   }
   if (!delivColumns.some((col) => col.name === 'writing_brief')) {
     db.exec("ALTER TABLE opengeo_deliverables ADD COLUMN writing_brief TEXT NOT NULL DEFAULT '';");
-  }
-  const auditColumns = db
-    .prepare("PRAGMA table_info('opengeo_answer_audits')")
-    .all() as Array<{ name: string }>;
-  if (!auditColumns.some((col) => col.name === 'recommended_competitors_json')) {
-    db.exec("ALTER TABLE opengeo_answer_audits ADD COLUMN recommended_competitors_json TEXT NOT NULL DEFAULT '[]';");
   }
   const runColumns = db
     .prepare("PRAGMA table_info('opengeo_optimization_runs')")

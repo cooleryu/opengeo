@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { extractAgentObservation } from '../plugin/skills/ai-search-visibility-check/scripts/answer-capture.mjs';
+import { resolveCapturedLinks } from '../plugin/skills/ai-search-visibility-check/scripts/quick-check.mjs';
 
 // The browser only does what a person would: open the site, type the question,
 // wait for the page to settle and copy what is on screen. Deciding what the page
@@ -126,14 +128,140 @@ export function capturePage() {
     anchor.after(mark);
     marks.push(mark);
   }
+  const findGoogleAiOverviewContainer = () => {
+    const boundaryHeadingRe = /^(?:web results|search results|people also ask|discussions and forums|related searches|sponsored|more results|网页搜索结果|搜索结果|大家还在问|相关搜索|赞助商广告)$/i;
+    const overviewHeadingRe = /^(?:ai overview|ai 概览)$/i;
+    let passedOrganicBoundary = false;
+    let headingEl = null;
+    for (const el of root.querySelectorAll('h1, h2, h3, [role="heading"], div, span')) {
+      if (!visible(el) || el.children.length > 2) continue;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 40) continue;
+      if (boundaryHeadingRe.test(t)) {
+        passedOrganicBoundary = true;
+        continue;
+      }
+      if (!passedOrganicBoundary && overviewHeadingRe.test(t)) {
+        headingEl = el;
+        break;
+      }
+    }
+    if (!headingEl) return null;
+    const containsOrganicBoundary = (node) => [...node.querySelectorAll('h1, h2, h3, [role="heading"]')].some((h) =>
+      visible(h) && boundaryHeadingRe.test((h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim()),
+    );
+    let container = headingEl.parentElement;
+    let best = container;
+    while (container && container !== root && container !== document.body) {
+      if (containsOrganicBoundary(container)) break;
+      best = container;
+      container = container.parentElement;
+    }
+    return best;
+  };
   let pageText = '';
-  try { pageText = root.innerText || root.textContent || ''; } finally { for (const mark of marks) mark.remove(); }
+  let assistantText = '';
+  let aiOverviewText = '';
+  let assistantNodeCount = 0;
+  let googleAiContainer = null;
+  try {
+    pageText = root.innerText || root.textContent || '';
+    const legacyRoleNodes = [...document.querySelectorAll('[data-message-author-role]')]
+      .filter((el) => !(el.parentElement && el.parentElement.closest('[data-message-author-role]')));
+    let answerNodes = [];
+    if (legacyRoleNodes.length > 0) {
+      let lastUser = -1;
+      legacyRoleNodes.forEach((el, i) => {
+        if (el.getAttribute('data-message-author-role') === 'user') lastUser = i;
+      });
+      answerNodes = legacyRoleNodes
+        .slice(lastUser + 1)
+        .filter((el) => el.getAttribute('data-message-author-role') === 'assistant');
+    } else {
+      const modernNodes = [...document.querySelectorAll('[data-user-message-bubble], [data-chatgpt-assistant-response]')]
+        .filter((el) => !(el.parentElement && el.parentElement.closest('[data-user-message-bubble], [data-chatgpt-assistant-response]')));
+      let lastUser = -1;
+      modernNodes.forEach((el, i) => {
+        if (el.hasAttribute('data-user-message-bubble')) lastUser = i;
+      });
+      answerNodes = modernNodes
+        .slice(lastUser + 1)
+        .filter((el) => el.hasAttribute('data-chatgpt-assistant-response'));
+    }
+    assistantNodeCount = answerNodes.length;
+    assistantText = answerNodes
+      .map((el) => (el.innerText || el.textContent || '').replace(/^\s*ChatGPT\s*(?:said|说)\s*[:：]\s*\n+/i, ''))
+      .join('\n\n');
+    if (assistantNodeCount === 0) {
+      googleAiContainer = findGoogleAiOverviewContainer();
+      if (googleAiContainer) {
+        aiOverviewText = (googleAiContainer.innerText || googleAiContainer.textContent || '').trim();
+      }
+    }
+  } finally { for (const mark of marks) mark.remove(); }
   const headerText = [...document.querySelectorAll('header')].filter(visible)
     .map((header) => header.innerText || '').join('\n').replace(/[ \t]+/g, ' ').trim().slice(0, 600);
   const signInVisible = [...document.querySelectorAll('a, button, [role="button"]')].some((el) =>
     visible(el) && /^(log in|sign in|登录)$/i.test((el.innerText || el.textContent || '').trim()));
-  return { pageUrl: document.location.href, title: (document.title || '').slice(0, 300), headerText,
-    pageText: pageText.slice(0, 300000), links, signInVisible };
+  const citationDrawerLinks = [];
+  const drawerSeen = new Set();
+  for (const panel of document.querySelectorAll('aside, [role="dialog"], [role="complementary"]')) {
+    if (!visible(panel)) continue;
+    const headingMatch = [...panel.querySelectorAll('h1, h2, h3, h4, header, [role="heading"]')].some((h) =>
+      visible(h) && /^(?:sources|citations|来源|参考资料|引文)(?:\s*\(\d+\)|\s*\d+)?$/i.test((h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim()),
+    );
+    if (!headingMatch) continue;
+    for (const anchor of panel.querySelectorAll('a[href]')) {
+      if (citationDrawerLinks.length >= 120) break;
+      if (!visible(anchor)) continue;
+      let url;
+      try { url = new URL(anchor.href); } catch { continue; }
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.href.length > 16000 ||
+        /\s/.test(url.href) || [...url.searchParams.keys()].some((key) => secretKey.test(key)) || drawerSeen.has(url.href)) continue;
+      drawerSeen.add(url.href);
+      const text = (anchor.getAttribute('aria-label') || anchor.innerText || anchor.textContent || '')
+        .replace(/\s+/g, ' ').trim().slice(0, 300);
+      citationDrawerLinks.push({ text, url: url.href });
+    }
+  }
+  const googleCollapsedSources = Boolean(googleAiContainer) && [...googleAiContainer.querySelectorAll('button, [role="button"]')].some((el) => {
+    if (!visible(el) || el.tagName === 'A' || el.closest('a[href]')) return false;
+    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    return /^(?:show all|全部显示|显示全部)$/i.test(text) ||
+      /^(?:show all|显示所有相关结果|显示全部相关结果)/i.test(aria);
+  });
+  const chatgptCollapsedPills = assistantNodeCount > 0 && [...root.querySelectorAll('[data-chatgpt-assistant-response], [data-message-author-role="assistant"]')]
+    .some((node) => [...node.querySelectorAll('button, [role="button"]')].some((el) =>
+      visible(el) && /\+\s*\d+$/.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()),
+    ));
+  const turns = [...root.querySelectorAll('[data-turn-key]')];
+  const turnScope = turns.length ? turns[turns.length - 1] : root;
+  const chatgptSourcesButtonVisible = assistantNodeCount > 0 && [...turnScope.querySelectorAll('button, [role="button"]')].some((el) => {
+    if (!visible(el) || el.disabled || el.tagName === 'A' || el.closest('a[href]') ||
+      el.closest('[data-chatgpt-assistant-response], [data-message-author-role="assistant"]')) return false;
+    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    return /^(?:sources|citations|来源|引用来源)(?:\s*\d+)?$/i.test(text) ||
+      /^(?:sources|view sources|citations|来源|查看来源)$/i.test(aria);
+  });
+  const citationsCollapsed = assistantNodeCount > 0
+    ? ((chatgptCollapsedPills || chatgptSourcesButtonVisible) && citationDrawerLinks.length === 0)
+    : googleCollapsedSources;
+  return {
+    pageUrl: document.location.href,
+    pageLang: (document.documentElement?.getAttribute('lang') || '').slice(0, 20),
+    title: (document.title || '').slice(0, 300),
+    headerText,
+    pageText: pageText.slice(0, 300000),
+    assistantText: assistantText.slice(0, 200000),
+    aiOverviewText: aiOverviewText.slice(0, 200000),
+    assistantNodeCount,
+    links,
+    citationDrawerLinks,
+    citationsCollapsed,
+    signInVisible,
+  };
 }
 
 /** Runs in the page. Tags the largest visible text box so the driver can click it. */
@@ -220,7 +348,7 @@ export function matchesOpenChatgptTempChat(rawUrl) {
 export function hasChatgptConversationTurns() {
   const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
   const root = document.querySelector('main') || document.body;
-  return [...root.querySelectorAll('[data-message-author-role], article')].some((el) => visible(el));
+  return [...root.querySelectorAll('[data-message-author-role], [data-chatgpt-assistant-response], [data-user-message-bubble], [data-turn-key], article')].some((el) => visible(el));
 }
 
 /**
@@ -408,10 +536,18 @@ async function readPage(input, snapshot, attempt, externalSignal) {
   const signal = externalSignal && typeof AbortSignal.any === 'function'
     ? AbortSignal.any([timeoutSignal, externalSignal])
     : timeoutSignal;
+  const pageCapture = {
+    pageUrl: snapshot.pageUrl,
+    title: snapshot.title,
+    headerText: snapshot.headerText,
+    pageText: snapshot.pageText,
+    links: snapshot.links,
+    signInVisible: snapshot.signInVisible,
+  };
   const response = await fetchLocal(`${input.base}/api/geo/browser-pages`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: input.base },
     body: JSON.stringify({ projectId: input.projectId, batchId: input.batchId, questionId: input.questionId,
-      captureId: input.captureId, attempt, query: input.query, language: input.language, engine: input.engine, ...snapshot }),
+      captureId: input.captureId, attempt, query: input.query, language: input.language, engine: input.engine, ...pageCapture }),
     signal,
   }, 1, externalSignal);
   const reading = await response.json().catch(() => ({}));
@@ -420,6 +556,87 @@ async function readPage(input, snapshot, attempt, externalSignal) {
       reading.code === 'model_not_configured' ? 'MODEL_NOT_CONFIGURED' : 'PAGE_READ_FAILED');
   }
   return reading;
+}
+
+/** Runs in the page. Marks a safe, non-link citation expansion control inside Google AI Overview or ChatGPT's turn toolbar. */
+export function markCitationExpandControl(engine) {
+  const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
+  for (const el of document.querySelectorAll('[data-opengeo-expand]')) el.removeAttribute('data-opengeo-expand');
+  const root = document.querySelector('main') || document.querySelector('[role="main"]') || document.body;
+  if (engine === 'google') {
+    const boundaryHeadingRe = /^(?:web results|search results|people also ask|discussions and forums|related searches|sponsored|more results|网页搜索结果|搜索结果|大家还在问|相关搜索|赞助商广告)$/i;
+    const overviewHeadingRe = /^(?:ai overview|ai 概览)$/i;
+    let passedOrganicBoundary = false;
+    let headingEl = null;
+    for (const el of root.querySelectorAll('h1, h2, h3, [role="heading"], div, span')) {
+      if (!visible(el) || el.children.length > 2) continue;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 40) continue;
+      if (boundaryHeadingRe.test(t)) {
+        passedOrganicBoundary = true;
+        continue;
+      }
+      if (!passedOrganicBoundary && overviewHeadingRe.test(t)) {
+        headingEl = el;
+        break;
+      }
+    }
+    if (!headingEl) return null;
+    const containsOrganicBoundary = (node) => [...node.querySelectorAll('h1, h2, h3, [role="heading"]')].some((h) =>
+      visible(h) && boundaryHeadingRe.test((h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim()),
+    );
+    let container = headingEl.parentElement;
+    let aiScope = container;
+    while (container && container !== root && container !== document.body) {
+      if (containsOrganicBoundary(container)) break;
+      aiScope = container;
+      container = container.parentElement;
+    }
+    if (!aiScope) return null;
+    const controls = [...aiScope.querySelectorAll('button, [role="button"]')]
+      .filter((el) => visible(el) && !el.disabled && el.tagName !== 'A' && !el.closest('a[href]'));
+    const showAll = controls.find((el) => {
+      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      return /^(?:show all|全部显示|显示全部)$/i.test(text) ||
+        /^(?:show all|显示所有相关结果|显示全部相关结果)/i.test(aria);
+    });
+    if (!showAll) return null;
+    showAll.setAttribute('data-opengeo-expand', '1');
+    return 'google_show_all';
+  }
+  if (engine === 'chatgpt') {
+    const turns = [...root.querySelectorAll('[data-turn-key]')];
+    const scope = turns.length ? turns[turns.length - 1] : root;
+    const controls = [...scope.querySelectorAll('button, [role="button"]')]
+      .filter((el) => visible(el) && !el.disabled && el.tagName !== 'A' && !el.closest('a[href]') &&
+        !el.closest('[data-chatgpt-assistant-response], [data-message-author-role="assistant"]'));
+    const sourcesBtn = controls.find((el) => {
+      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      return /^(?:sources|citations|来源|引用来源)(?:\s*\d+)?$/i.test(text) ||
+        /^(?:sources|view sources|citations|来源|查看来源)$/i.test(aria);
+    });
+    if (!sourcesBtn) return null;
+    sourcesBtn.setAttribute('data-opengeo-expand', '1');
+    return 'chatgpt_sources';
+  }
+  return null;
+}
+
+/** Gently expands a collapsed citation list (Google "Show all" / ChatGPT bottom "Sources") without clicking external links. */
+export async function expandCitationPanel(page, engine, { waitMs = 1200, signal } = {}) {
+  try {
+    if (signal?.aborted) return false;
+    const kind = await page.evaluate(markCitationExpandControl, engine);
+    if (typeof kind !== 'string' || !kind) return false;
+    if (signal?.aborted) return false;
+    await page.click('[data-opengeo-expand="1"]', { timeout: 4000 });
+    if (waitMs > 0) await sleepWithSignal(waitMs, signal);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** `onStage` hears 'waiting' once the question is asked and 'saving' once an answer is in hand. */
@@ -497,19 +714,48 @@ export async function collectBrowserQuestion(
   checkAborted();
 
   onStage?.('waiting');
+  const agentMode = input.mode === 'agent';
   let lastNote = '';
   for (let attempt = 1; attempt <= maxReads; attempt += 1) {
     checkAborted();
     const firstMinMs = input.resume || reusedOpenPage ? 2000 : 8000;
-    await waitForQuietPage(page, { ...(attempt === 1 ? { minMs: firstMinMs, maxMs: 180000 } : { minMs: 2000, maxMs: 45000 }), ...quiet, signal });
+    const quietSettled = await waitForQuietPage(page, { ...(attempt === 1 ? { minMs: firstMinMs, maxMs: 180000 } : { minMs: 2000, maxMs: 45000 }), ...quiet, signal });
     checkAborted();
+    if (quietSettled) {
+      const expandWaitMs = quiet.expandWaitMs ?? (quiet.settleMs === 0 ? 0 : 1200);
+      await expandCitationPanel(page, input.engine, { waitMs: expandWaitMs, signal });
+      checkAborted();
+    }
     const snapshot = await page.evaluate(capturePage);
     checkAborted();
-    const reading = await readPage(input, snapshot, attempt, signal);
+    let reading;
+    if (agentMode) {
+      let resolvedLinks = snapshot.links ?? [];
+      let resolvedDrawerLinks = Array.isArray(snapshot.citationDrawerLinks) ? snapshot.citationDrawerLinks : [];
+      try {
+        resolvedLinks = await resolveCapturedLinks(resolvedLinks, { maxResolve: 40 });
+        if (resolvedDrawerLinks.length) {
+          resolvedDrawerLinks = await resolveCapturedLinks(resolvedDrawerLinks, { maxResolve: 40 });
+        }
+      } catch {
+        // Keep raw captured links if optional redirect resolution fails.
+      }
+      reading = extractAgentObservation({
+        engine: input.engine,
+        query: input.query,
+        language: input.language,
+        snapshot: resolvedDrawerLinks.length ? { ...snapshot, citationDrawerLinks: resolvedDrawerLinks } : snapshot,
+        quietSettled: Boolean(quietSettled),
+        resolvedLinks,
+      });
+      reading.resolvedLinks = resolvedLinks;
+    } else {
+      reading = await readPage(input, snapshot, attempt, signal);
+    }
     checkAborted();
     if (reading.state === 'not_finished') {
       lastNote = reading.message ?? '';
-      console.log('AI 判断回答还没生成完，稍等后再读…');
+      console.log(agentMode ? '页面尚未稳定或未检测到完整回答节点，稍等后再读…' : 'AI 判断回答还没生成完，稍等后再读…');
       await sleepWithSignal(quiet.retryMs ?? 8000, signal);
       checkAborted();
       continue;
@@ -535,7 +781,8 @@ export async function collectBrowserQuestion(
       ...reading.observation,
       ...(observationConditions ? { conditions: observationConditions } : {}),
       raw: {
-        collector: 'ai-page-reader',
+        collector: agentMode ? 'agent-dom-capture' : 'ai-page-reader',
+        collectionMode: agentMode ? 'agent' : 'model',
         attempt,
         reader: reading.reader,
         resolvedLinks: reading.resolvedLinks ?? [],
@@ -556,9 +803,11 @@ export async function collectBrowserQuestion(
 export async function submitBrowserCapture(input, payload) {
   const directory=path.join(input.root,'data','browser-captures');
   const captureFile=path.join(directory,`${payload.captureId}.json`);
-  console.log('回答已采集，正在自动分析并保存…');
+  const agentMode = input.mode === 'agent';
+  console.log(agentMode ? '回答已采集，正在免模型入库（待订阅 Agent 审核）…' : '回答已采集，正在自动分析并保存…');
+  const wireBody = agentMode ? { ...payload, analysisMode: 'agent_deferred' } : payload;
   const response=await fetchLocal(`${input.base}/api/geo/browser-observations`,{
-    method:'POST',headers:{'Content-Type':'application/json',Origin:input.base},body:JSON.stringify(payload),
+    method:'POST',headers:{'Content-Type':'application/json',Origin:input.base},body:JSON.stringify(wireBody),
     signal:AbortSignal.timeout(300000),
   });
   const saved=await response.json();
@@ -567,7 +816,11 @@ export async function submitBrowserCapture(input, payload) {
   console.log(JSON.stringify({captureId:payload.captureId,status:saved.status,analysis:saved.audit?.analysisStatus,
     model:saved.audit?.analysisModel,reasoning:saved.audit?.reasoningEffort,
     mention:saved.audit?.mention,citation:saved.audit?.citation,
+    ...(agentMode ? { analysisMode: saved.analysisMode ?? 'agent_deferred', reviewRequired: Boolean(saved.reviewRequired) } : {}),
     overview:saved.batch?.overviewMetrics?.[`${payload.language}:${payload.engine}`]},null,2));
+  if (agentMode) {
+    return { ...saved, reviewPending: Boolean(saved.reviewRequired) };
+  }
   if (saved.audit?.analysisStatus === 'failed') throw taggedError('回答已入库，但模型分析失败；判断保留待核实，可重试分析。', 'REVIEW_PENDING');
   if (saved.status === 'needs_review' || saved.audit?.analysisStatus === 'needs_review') throw taggedError('回答已入库，但审核仍待核实；请核对证据后再结束采集。', 'REVIEW_PENDING');
   return saved;

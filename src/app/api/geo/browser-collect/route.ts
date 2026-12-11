@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getBrowserCollectStatus,
+  resumeBrowserCollectJob,
   startBrowserCollectJob,
   stopBrowserCollectJob,
 } from '@/lib/geo/browser-collect-runner';
@@ -38,29 +39,38 @@ export async function POST(request: NextRequest) {
     }
     lang = resolveRequestUiLanguage(request, body);
     const action = body.action;
+    const requestUrl = new URL(request.url);
+    const authority = request.headers.get('host') || requestUrl.host;
+    const baseOrigin = `${requestUrl.protocol}//${authority}`;
+    const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+    const jobId = typeof body.jobId === 'string' && body.jobId.trim() ? body.jobId.trim() : undefined;
+    const roundId = typeof body.roundId === 'string' && body.roundId.trim() ? body.roundId.trim() : undefined;
+    const spaceId =
+      typeof body.spaceId === 'number' && Number.isSafeInteger(body.spaceId)
+        ? body.spaceId
+        : undefined;
+
     if (action === 'stop') {
-      return NextResponse.json({ job: localizeBrowserCollectSnapshot(stopBrowserCollectJob(), lang) });
+      const scope = projectId || jobId || roundId ? { projectId: projectId || undefined, jobId, roundId } : undefined;
+      return NextResponse.json({ job: localizeBrowserCollectSnapshot(stopBrowserCollectJob(scope), lang) });
+    }
+    if (action === 'resume') {
+      const job = resumeBrowserCollectJob({ projectId, baseOrigin, jobId, roundId, spaceId });
+      return NextResponse.json({ job: localizeBrowserCollectSnapshot(job, lang) });
     }
     if (action === 'start') {
-      const requestUrl = new URL(request.url);
-      const authority = request.headers.get('host') || requestUrl.host;
-      const baseOrigin = `${requestUrl.protocol}//${authority}`;
-      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
       const engine =
         body.engine === 'chatgpt' || body.engine === 'google' || body.engine === 'all'
           ? body.engine
           : 'all';
-      const force = Boolean(body.force);
+      const mode = body.mode === 'agent' ? 'agent' : 'model';
+      const force = Boolean(body.force || body.retest);
       const since = typeof body.since === 'string' ? body.since.trim() : undefined;
       const questionIds = Array.isArray(body.questionIds)
         ? body.questionIds.filter((item): item is string => typeof item === 'string')
         : undefined;
       const optimizationRunId =
         typeof body.optimizationRunId === 'string' ? body.optimizationRunId : undefined;
-      const spaceId =
-        typeof body.spaceId === 'number' && Number.isSafeInteger(body.spaceId)
-          ? body.spaceId
-          : undefined;
 
       const job = startBrowserCollectJob({
         projectId,
@@ -71,6 +81,8 @@ export async function POST(request: NextRequest) {
         questionIds,
         optimizationRunId,
         spaceId,
+        mode,
+        roundId,
       });
       return NextResponse.json({ job: localizeBrowserCollectSnapshot(job, lang) });
     }

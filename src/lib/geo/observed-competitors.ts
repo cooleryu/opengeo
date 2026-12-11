@@ -198,15 +198,19 @@ export function buildObservedCompetitorSnapshot(
     const ms = observationTime(row.observation);
     if (Number.isFinite(ms) && ms > latestMs) latestMs = ms;
 
+    // Only reviewed complete AI answers are measured. Organic search rows and deferred
+    // unreviewed captures are never counted as measured AI wins, and mention and citation
+    // are independent verdicts: a citation never implies a mention.
+    const audit = row.audit;
+    if (!isAiAnswerRow(row) || !audit || !audit.answerComplete) continue;
     const bucket = perEngineMap.get(row.engine);
-    const status = classifyRowStatus(row);
     measuredAnswers += 1;
     if (bucket) bucket.measured += 1;
-    if (status === 'cited' || status === 'mentioned') {
+    if (audit.mention === 'yes') {
       ownMentionYes += 1;
       if (bucket) bucket.ownMentionYes += 1;
     }
-    if (status === 'cited') {
+    if (audit.citation === 'yes') {
       ownCitationYes += 1;
       if (bucket) bucket.ownCitationYes += 1;
     }
@@ -223,10 +227,12 @@ export function buildObservedCompetitorSnapshot(
         row,
       };
     });
-    const youCovered = engineStatuses.some(
+    // Question coverage is an AI-answer claim; an organic search hit does not count.
+    const aiStatuses = engineStatuses.filter((item) => item.row && isAiAnswerRow(item.row));
+    const youCovered = aiStatuses.some(
       (item) => item.status === 'cited' || item.status === 'mentioned',
     );
-    const youCited = engineStatuses.some((item) => item.status === 'cited');
+    const youCited = aiStatuses.some((item) => item.status === 'cited');
     if (youCovered) ownCoveredSet.add(question.id);
     if (youCited) ownCitedSet.add(question.id);
 
@@ -271,7 +277,9 @@ export function buildObservedCompetitorSnapshot(
       const auditedRow = rowLookup.get(`${question.id}:${engine}`);
       const aiCompetitors = auditedRow?.audit?.recommendedCompetitors;
 
-      if (aiCompetitors && aiCompetitors.length > 0) {
+      // A reviewed list (even an empty one) is authoritative. Only legacy or unreviewed
+      // answers fall back to treating every external cited link as a competitor.
+      if (aiCompetitors !== undefined) {
         for (const comp of aiCompetitors) {
           const cleanName = comp.name.replace(/\s+/g, ' ').trim();
           if (!cleanName) continue;
@@ -327,6 +335,20 @@ export function buildObservedCompetitorSnapshot(
             }
           }
         }
+        continue;
+      }
+
+      // Never promote unreviewed/deferred/incomplete captures or agent-reviewed rows without
+      // recommendedCompetitors into competitor misses. Only completed legacy audits (or
+      // pre-audit legacy batches without answerAudits) fall back to cited sources.
+      const rowAudit = auditedRow?.audit;
+      if (
+        rowAudit &&
+        (!rowAudit.answerComplete ||
+          rowAudit.analysisStatus === 'needs_review' ||
+          rowAudit.analysisStatus === 'failed' ||
+          rowAudit.method === 'agent')
+      ) {
         continue;
       }
 

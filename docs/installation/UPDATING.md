@@ -14,7 +14,7 @@ git status --short
 
 - Confirm that `origin` points to `cooleryu/opengeo` and that you are updating the intended branch. If the working tree has uncommitted changes, stop here and preserve or finish that work before updating. Do not use `reset --hard` or `clean` to make an update proceed.
 - Keep your existing `data/`, `.env`, and `.env.local`. Do not copy the example environment file over an existing configuration. If you use `DATA_DIR` or `GEO_LOCAL_PROJECTS_DIR`, retain those paths and their contents too.
-- Stop the application before backing up its local data, then keep a copy of that data and your configuration outside the checkout. For Docker, preserve the existing data volume and deployment settings.
+- Stop the application before backing up its local data, then keep a copy of that data and your configuration outside the checkout.
 
 ## Update the source
 
@@ -50,17 +50,3 @@ npm run start -- --hostname 127.0.0.1 --port 4327
 ```
 
 Open [localhost:4327](http://127.0.0.1:4327) and check that your existing projects and saved records are present. If a process manager runs the application, restart it with its existing configuration instead of starting a second instance.
-
-## Existing Docker Compose deployments
-
-After updating the source, rebuild from this repository using the same Compose project and configuration as before:
-
-```sh
-docker compose up -d --build
-```
-
-The repository's Compose file builds the local `opengeo:local` image with the `opengeo` service, `opengeo-data` volume, and `/app/data` mount. Keep any environment settings, overrides, and additional mounts you already use; rebuilding does not copy host `.env.local` into the container.
-
-The default Compose port mapping is `4327:4327`, so check [localhost:4327](http://127.0.0.1:4327), or your existing configured address. Verify that the original projects and saved records are present. Do not remove the data volume or run `docker compose down -v` during an update.
-
-If you originally deployed with `docker run` or a custom Compose file, retain that deployment's volume mapping, environment, and port settings when rebuilding from this repository. Docker files are retained as a deployment option; this documentation update does not establish that the current OpenGEO workflow has been verified in Docker.

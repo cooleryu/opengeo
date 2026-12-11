@@ -23,6 +23,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import {
+  runCollectCommand,
+  runInitCommand,
+  runQuestionsCommand,
+  runReadCommand,
+  runStatusCommand,
+  runUiCommand,
+} from './app-bridge.mjs';
 import { renderAuditBrief, validateAudit } from './audit-report.mjs';
 import { analyzePage } from './page-forensics.mjs';
 import { CdpClient, checkNodeRuntime, sameRealPath, tryReuseProfileCdp } from './quick-check.mjs';
@@ -41,29 +49,56 @@ const BLOCKED_STATUSES = new Set([401, 403, 429, 503]);
 const LOCAL_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa'];
 
 const COMMANDS = {
-  page: { values: ['url', 'cdp-url', 'out'], repeat: ['rival'] },
-  report: { values: ['file', 'format'], repeat: [] },
-  critic: { values: ['format'], repeat: [] },
-  context: { values: ['project', 'asset', 'base', 'out'], repeat: [] },
-  submit: { values: ['project', 'asset', 'file', 'base'], repeat: [] },
+  page: { values: ['url', 'cdp-url', 'out'], repeat: ['rival'], flags: [] },
+  report: { values: ['file', 'format'], repeat: [], flags: [] },
+  critic: { values: ['format'], repeat: [], flags: [] },
+  context: { values: ['project', 'asset', 'base', 'out'], repeat: [], flags: [] },
+  submit: { values: ['project', 'asset', 'file', 'base'], repeat: [], flags: [] },
+  status: { values: ['project', 'base'], repeat: [], flags: [] },
+  ui: { values: ['project', 'view', 'base'], repeat: [], flags: [] },
+  init: { values: ['file', 'base'], repeat: [], flags: [] },
+  questions: { values: ['project', 'file', 'expected-revision', 'base'], repeat: [], flags: [] },
+  collect: {
+    subcommands: ['start', 'status', 'resume', 'stop', 'review'],
+    values: ['project', 'engine', 'questions', 'round', 'job', 'space', 'capture', 'file', 'base'],
+    repeat: [],
+    flags: ['retest', 'force'],
+  },
+  read: {
+    subcommands: ['overview', 'missed', 'competitors', 'answer', 'citations'],
+    values: ['project', 'capture', 'language', 'limit', 'out', 'base'],
+    repeat: [],
+    flags: [],
+  },
 };
 
 export class UsageError extends Error {}
 
 export function usageText() {
   return [
-    'Usage: node opengeo-audit.mjs <command> [options]',
+    'Usage: node opengeo-audit.mjs <command> [subcommand] [options]',
     '',
-    'Commands:',
+    'Commands (standalone + local OpenGEO workbench on http://127.0.0.1):',
     '  page --url <https://...> [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--out <file>]',
-    '      Page check of one public page. --cdp-url adds the copy a real browser renders',
-    '      ("auto" reuses the browser that quick-check.mjs --keep-open left open).',
+    '      Page check of one public page. --cdp-url adds the copy a real browser renders.',
     '  report --file <audit.json> [--format json|md]',
     '      Validate an audit and render the plain-language summary plus the coding-agent fix brief.',
     '  critic [--format json|md]',
     '      Print the zero-context critic checklist.',
+    `  status [--project <id>] [--base ${DEFAULT_APP_BASE}]`,
+    '      Check whether the local OpenGEO app is running and list projects or inspect one project.',
+    `  ui --project <id> [--view overview|questions|competitors] [--base ${DEFAULT_APP_BASE}]`,
+    '      Return canonical deep-link URLs for the Overview, Question Monitoring, and Competitors views.',
+    `  init --file <profile.json> [--base ${DEFAULT_APP_BASE}]`,
+    '      Create or update a local OpenGEO project without an in-app LLM API key.',
+    `  questions --project <id> --file <questions.json> [--expected-revision <n>] [--base ${DEFAULT_APP_BASE}]`,
+    '      Atomically confirm 1-8 buyer questions on the project without an in-app LLM API key.',
+    `  collect [start|status|resume|stop|review] --project <id> [options] [--base ${DEFAULT_APP_BASE}]`,
+    '      Start/poll/resume/stop non-blocking browser collection in agent mode, or submit a verified answer review.',
+    `  read <overview|missed|competitors|answer|citations> --project <id> [--capture <id>] [--language en|zh] [--limit N] [--out <file>] [--base ${DEFAULT_APP_BASE}]`,
+    '      Read compact, bounded JSON projections or one saved capture and its citations.',
     `  context --project <id> [--asset <assetId>] [--base ${DEFAULT_APP_BASE}] [--out <file>]`,
-    '      Read audit context (full saved AI answers, target page, baseAuditId) from the local OpenGEO app.',
+    '      Read full page-audit context (measuredAnswers, target page, baseAuditId) from the local OpenGEO app.',
     `  submit --project <id> [--asset <assetId>] --file <audit.json> [--base ${DEFAULT_APP_BASE}]`,
     '      Validate an audit locally, then send it to the local OpenGEO app for the page --asset names.',
     '',
@@ -78,15 +113,29 @@ const toCamel = (name) => name.replace(/-([a-z])/g, (_, letter) => letter.toUppe
 export function parseAuditArgs(argv) {
   const [command, ...rest] = argv;
   if (!command || command === 'help' || command === '--help' || command === '-h') {
-    return { command: 'help', options: {} };
+    return { command: 'help', subcommand: null, options: {} };
   }
   const spec = COMMANDS[command];
   if (!spec) throw new UsageError(`Unknown command "${command}".`);
+  let subcommand = null;
+  let startIndex = 0;
+  if (spec.subcommands && rest[0] && !rest[0].startsWith('-')) {
+    if (!spec.subcommands.includes(rest[0])) {
+      throw new UsageError(`Unknown ${command} subcommand "${rest[0]}". Expected: ${spec.subcommands.join(', ')}.`);
+    }
+    subcommand = rest[0];
+    startIndex = 1;
+  }
   const options = { rival: [] };
-  for (let i = 0; i < rest.length; i += 1) {
+  for (let i = startIndex; i < rest.length; i += 1) {
     const token = rest[i];
-    if (token === '--help' || token === '-h') return { command: 'help', options: {} };
+    if (token === '--help' || token === '-h') return { command: 'help', subcommand: null, options: {} };
     const name = token.startsWith('--') ? token.slice(2) : '';
+    const isFlag = spec.flags?.includes(name);
+    if (isFlag) {
+      options[toCamel(name)] = true;
+      continue;
+    }
     const repeatable = spec.repeat.includes(name);
     if (!name || (!spec.values.includes(name) && !repeatable)) {
       throw new UsageError(`Unknown option "${token}" for ${command}.`);
@@ -99,7 +148,7 @@ export function parseAuditArgs(argv) {
     if (repeatable) options[name].push(value.trim());
     else options[toCamel(name)] = value.trim();
   }
-  return { command, options };
+  return { command, subcommand, options };
 }
 
 function requireOption(value, flag) {
@@ -612,7 +661,8 @@ async function commandSubmit(options) {
 }
 
 export async function runAuditCli(argv) {
-  const { command, options } = parseAuditArgs(argv);
+  const { command, subcommand, options } = parseAuditArgs(argv);
+  const base = () => assertLoopbackAppBase(options.base ?? DEFAULT_APP_BASE);
   switch (command) {
     case 'page':
       return commandPage(options);
@@ -624,6 +674,50 @@ export async function runAuditCli(argv) {
       return commandContext(options);
     case 'submit':
       return commandSubmit(options);
+    case 'status':
+      return runStatusCommand({ base: base(), projectId: options.project, printJson });
+    case 'ui':
+      return runUiCommand({
+        base: base(),
+        projectId: requireOption(options.project, '--project'),
+        view: options.view ?? 'overview',
+        printJson,
+        UsageError,
+      });
+    case 'init':
+      return runInitCommand({
+        base: base(),
+        file: requireOption(options.file, '--file'),
+        printJson,
+      });
+    case 'questions':
+      return runQuestionsCommand({
+        base: base(),
+        projectId: requireOption(options.project, '--project'),
+        file: requireOption(options.file, '--file'),
+        expectedRevision: options.expectedRevision,
+        printJson,
+        UsageError,
+      });
+    case 'collect':
+      return runCollectCommand({
+        base: base(),
+        subcommand,
+        options,
+        printJson,
+        requireOption,
+        UsageError,
+      });
+    case 'read':
+      return runReadCommand({
+        base: base(),
+        subcommand,
+        options,
+        printJson,
+        writeJson,
+        requireOption,
+        UsageError,
+      });
     default:
       process.stdout.write(usageText());
       return 0;

@@ -21,7 +21,12 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '/api/**': [
       './skills/**',
+      './scripts/browser-collect.mjs',
+      './scripts/browser-collector.mjs',
+      './scripts/collect-events.mjs',
+      './scripts/collect-scheduler.mjs',
       './plugin/skills/ai-search-visibility-check/references/**',
+      './plugin/skills/ai-search-visibility-check/scripts/**',
     ],
   },
   env: {

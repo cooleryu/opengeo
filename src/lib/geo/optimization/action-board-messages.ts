@@ -163,6 +163,7 @@ const MESSAGES = {
   'fc.reason.self_defeating': { en: 'Would help a rival', zh: '改了反倒帮竞品说话' },
   'fc.reason.lever_overclaim': { en: 'Promises more than it can move', zh: '预期效果被高估' },
   'fc.reason.unsupported': { en: 'Not backed by evidence', zh: '缺少实测证据支撑' },
+  'fc.reason.change_safety': { en: 'Could break the site or overreach', zh: '可能改坏线上或越界编造' },
   // File change: new doc
   'doc.contents': { en: 'Contents', zh: '目录' },
   'doc.comparison': { en: 'Comparison', zh: '对比' },

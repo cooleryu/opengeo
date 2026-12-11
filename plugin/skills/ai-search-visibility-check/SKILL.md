@@ -23,7 +23,7 @@ Check what ChatGPT and Google AI Overviews actually say about your product, whic
 
 - **AI answers**: `www.google.com` and `chatgpt.com` in a visible browser window, plus one non-following `GET` per opaque Google `/goto` citation link to read its `Location` header (`--no-resolve-redirects` turns this off).
 - **Public pages (page check)**: `opengeo-audit.mjs page` sends one plain `GET` per checked page (your pages and up to 3 rival pages the answers cited), follows at most 4 redirects, and identifies itself as `OpenGEO-Audit/0.4.0`. It refuses private, loopback, and local-network addresses. With `--cdp-url`, it also opens each page in a new tab of the check browser to read the rendered HTML, then closes that tab.
-- **Local OpenGEO app (optional)**: `opengeo-audit.mjs context` and `submit` talk only to `http://127.0.0.1:4327` (or another `--base` on `127.0.0.1`), and only when the user asks to send the audit to their OpenGEO workbench.
+- **Local OpenGEO app (optional)**: `opengeo-audit.mjs status`, `ui`, `init`, `questions`, `collect`, `read`, `context`, and `submit` talk only to `http://127.0.0.1:4327` (or another `--base` on `127.0.0.1`) so your coding agent can drive the full local SQLite-backed Overview, Question Monitoring, and Competitors views with zero in-app LLM API key.
 - **Browser**: local Chrome, Edge, Chromium, or Brave (pick one with `OPENGEO_CHROME_BIN`), started with an isolated profile at `~/.opengeo-check/profile` and a debugging port on `127.0.0.1`. The profile keeps the ChatGPT login between runs. Your everyday Chrome profile is never opened; `--cdp-url` attaches to whichever browser you point it at instead.
 - **Files**: that profile folder, `~/.opengeo-check/profile/.opengeo-cdp-port`, one JSON capture file (`--out`, or a new private temp folder by default), and the page-check and `audit.json` files you choose to write.
 - **Left running**: with `--keep-open`, after a sign-in or verification handoff, and after any resumed run, Chrome stays open with its local debugging port. To clean up, close that Chrome window, then run `rm -rf ~/.opengeo-check`.
@@ -151,7 +151,9 @@ Print the checklist with `node <skill-dir>/scripts/opengeo-audit.mjs critic --fo
 - **If your agent can start a subagent**, give it only the checklist, `audit.json`, the capture file, and the list of URLs you checked. Do not pass your reasoning or notes.
 - **If it cannot**, run the checklist yourself as a separate final pass, re-reading the evidence files instead of your notes, and tell the user that the review was not independent.
 
-Put the result in `criticReviews`: exactly one review per finding, with `verdict` `keep`, `revise`, or `drop`, a `reason` (`false_negative`, `double_standard`, `self_defeating`, `lever_overclaim`, or `unsupported`; empty for `keep`), and a `note`. Apply every `revise` note to its finding. Never reword a finding to slip past a `drop`.
+Put the result in `criticReviews`: exactly one review per finding, with `verdict` `keep`, `revise`, or `drop`, a `reason` (`false_negative`, `double_standard`, `self_defeating`, `lever_overclaim`, `unsupported`, or `change_safety`; empty for `keep`), and a `note`. Apply every `revise` note to its finding. Never reword a finding to slip past a `drop`.
+
+Before sharing any external audit or applying fixes to a repository, make sure the fix brief instructs the receiving agent to independently re-verify every finding against the local repo and live site before editing, separates safe code edits from human/legal-supplied facts, and requires a build check plus final diff review.
 
 ### 7. Deliver Two Tracks
 
@@ -163,17 +165,46 @@ node <skill-dir>/scripts/opengeo-audit.mjs report --file audit.json --format md
 
 Fix every reported error and run it again. Show the user the plain-language part and the re-test date first, then offer the fix brief. Apply fixes in this repository only after the user agrees, and never claim a fix will change AI answers before the re-test shows it.
 
-### 8. Optional: Send to the OpenGEO Workbench
+### 8. Optional: Drive the Local OpenGEO Workbench (Zero Extra API Key)
 
-If the user runs the OpenGEO app locally and wants this audit kept with their project, ask first. Pull the project's context before drafting, so findings rest on the answers the app saved:
+When the user runs OpenGEO locally (`http://127.0.0.1:4327`), you can drive the entire SQLite-backed workflow directly from your coding agent with **zero in-app LLM API key** and hand the user deep links to the Overview, Question Monitoring, and Competitors views:
+
+```bash
+# 1. Check whether the local app is running (and list existing projects)
+node <skill-dir>/scripts/opengeo-audit.mjs status
+
+# 2. Create or update a project (siteUrl/repositoryUrl + positioning) and confirm 1-8 buyer questions
+node <skill-dir>/scripts/opengeo-audit.mjs init --file profile.json
+node <skill-dir>/scripts/opengeo-audit.mjs questions --project "<project id>" --file questions.json
+
+# 3. Start non-blocking browser collection in agent mode (zero internal LLM calls)
+node <skill-dir>/scripts/opengeo-audit.mjs collect start --project "<project id>" --engine all
+node <skill-dir>/scripts/opengeo-audit.mjs collect status --project "<project id>"
+# If status is needs_handoff (login or verification check), tell the user to complete it in the browser, then:
+node <skill-dir>/scripts/opengeo-audit.mjs collect resume --project "<project id>" --round "<roundId>"
+
+# 4. Read pending captures, inspect raw answers/citations, and submit verified verdicts
+node <skill-dir>/scripts/opengeo-audit.mjs read missed --project "<project id>"
+node <skill-dir>/scripts/opengeo-audit.mjs read answer --project "<project id>" --capture "<captureId>"
+node <skill-dir>/scripts/opengeo-audit.mjs collect review --project "<project id>" --capture "<captureId>" --file verdict.json
+
+# 5. Read Overview / Competitors and share canonical visual dashboard links with the user
+node <skill-dir>/scripts/opengeo-audit.mjs read overview --project "<project id>"
+node <skill-dir>/scripts/opengeo-audit.mjs read competitors --project "<project id>"
+node <skill-dir>/scripts/opengeo-audit.mjs ui --project "<project id>" --view overview
+```
+
+Every command outputs JSON containing `openUrl` (and `links` for `overview`, `questions`, and `competitors`). Minimal JSON shapes for the three input files:
+- `profile.json`: `{"name":"Acme","siteUrl":"https://acme.example/","targetLanguage":"en","positioning":"1-2 sentences describing what it does and for whom"}`
+- `questions.json`: `{"questions":[{"text":"best X for Y","category":"problem","language":"en"}]}` (`brand` questions must include the project name; non-`brand` categories must omit it)
+- `verdict.json`: `{"mention":"yes|no|unknown","citation":"yes|no|unknown","identity":"matched|absent|ambiguous|excluded|unrecognized|personal_memory","mentionQuote":"verbatim snippet when mention=yes","citationUrls":["verbatim native URL when citation=yes"],"recommendedCompetitors":[{"name":"Rival","url":"https://rival.example/"}],"reason":"plain-language verdict reason","limitations":["required when citation=unknown"]}`
+
+After running page checks (`page`) and the independent critic pass (`critic`), apply agreed fixes directly in the user's repository (`git diff`) and re-run `collect start --retest` later to measure the change on Overview.
+
+If the user also wants a page audit saved back to the Action Board, pull context and submit:
 
 ```bash
 node <skill-dir>/scripts/opengeo-audit.mjs context --project "<project id>" --asset "<asset id>" --out opengeo-context.json
-```
-
-It holds the full saved AI answers (`measuredAnswers`), the target page, and `baseAuditId`. Put `baseAuditId` in `provenance.baseAuditId`, give `provenance.idempotencyKey` a stable value, and quote `answer_quote` evidence word for word from `measuredAnswers`. Then send it:
-
-```bash
 node <skill-dir>/scripts/opengeo-audit.mjs submit --project "<project id>" --asset "<asset id>" --file audit.json
 ```
 

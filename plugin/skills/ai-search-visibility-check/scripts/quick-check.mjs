@@ -33,6 +33,37 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import {
+  AI_OVERVIEW_HEADING_LANGS,
+  INTERNAL_IGNORE_HOSTS,
+  SECRET_HASH_PATTERN,
+  SECRET_QUERY_KEY,
+  cleanCapturedText,
+  detectRobotCheck,
+  extractCapturedAnswer,
+  extractRegistrableDomain,
+  isCitationCandidate,
+  isGenuineGoogleSearchHost,
+  isOpaqueGoogleGoto,
+  normalizeHost,
+  removeFirstOccurrence,
+  resolveGoogleUiLanguage,
+  sanitizeUrl,
+  splitGoogleAiOverview,
+  unwrapDirectRedirect,
+} from './answer-capture.mjs';
+
+export {
+  cleanCapturedText,
+  detectRobotCheck,
+  extractRegistrableDomain,
+  isGenuineGoogleSearchHost,
+  isOpaqueGoogleGoto,
+  resolveGoogleUiLanguage,
+  sanitizeUrl,
+  splitGoogleAiOverview,
+  unwrapDirectRedirect,
+};
 
 export const MAX_PROMPTS = 3;
 export const DEFAULT_WAITS = Object.freeze({ minWaitMs: 8000, quietMs: 6000, maxWaitMs: 75000 });
@@ -43,57 +74,6 @@ const ANSWER_PREVIEW_CHARS = 4000;
 const ANSWER_LINKS_LIMIT = 30;
 const PAGE_PREVIEW_CHARS = 2000;
 const PAGE_LINKS_LIMIT = 20;
-// Google UI languages whose AI Overview heading splitGoogleAiOverview() recognizes.
-const AI_OVERVIEW_HEADING_LANGS = new Set(['en', 'zh']);
-
-const SECRET_QUERY_KEY =
-  /^(?:auth|authorization|cookie|set-cookie|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|session|session[_-]?id|sid|sig|signature)$/i;
-
-const SECRET_HASH_PATTERN =
-  /(?:^|[#&])(?:access[_-]?token|id[_-]?token|refresh[_-]?token|token|api[_-]?key|secret|auth|session[_-]?id)=/i;
-
-const GOOGLE_CCTLD = new Set([
-  'com', 'ad', 'ae', 'al', 'am', 'as', 'at', 'az', 'ba', 'be', 'bf', 'bg', 'bi', 'bj', 'bs', 'bt', 'by',
-  'ca', 'cat', 'cd', 'cf', 'cg', 'ch', 'ci', 'cl', 'cm', 'cn', 'cv', 'cz', 'de', 'dj', 'dk', 'dm', 'dz',
-  'ee', 'es', 'fi', 'fm', 'fr', 'ga', 'ge', 'gg', 'gl', 'gm', 'gr', 'gy', 'hn', 'hr', 'ht', 'hu', 'ie',
-  'im', 'iq', 'is', 'it', 'je', 'jo', 'kg', 'ki', 'kz', 'la', 'li', 'lk', 'lt', 'lu', 'lv', 'md', 'me',
-  'mg', 'mk', 'ml', 'mn', 'mu', 'mv', 'mw', 'ne', 'nl', 'no', 'nr', 'nu', 'pl', 'pn', 'ps', 'pt', 'ro',
-  'rs', 'ru', 'rw', 'sc', 'se', 'sh', 'si', 'sk', 'sm', 'sn', 'so', 'sr', 'st', 'td', 'tg', 'tl', 'tm',
-  'tn', 'to', 'tt', 'vg', 'vu', 'ws',
-]);
-
-const GOOGLE_SECOND_LEVEL_CCTLD = new Set([
-  'co.ao', 'co.bw', 'co.ck', 'co.cr', 'co.id', 'co.il', 'co.in', 'co.jp', 'co.ke', 'co.kr', 'co.ls',
-  'co.ma', 'co.mz', 'co.nz', 'co.th', 'co.tz', 'co.ug', 'co.uk', 'co.uz', 'co.ve', 'co.vi', 'co.za',
-  'co.zm', 'co.zw', 'com.af', 'com.ag', 'com.ar', 'com.au', 'com.bd', 'com.bh', 'com.bn', 'com.bo',
-  'com.br', 'com.bz', 'com.co', 'com.cu', 'com.cy', 'com.do', 'com.ec', 'com.eg', 'com.et', 'com.fj',
-  'com.gh', 'com.gi', 'com.gt', 'com.hk', 'com.jm', 'com.kh', 'com.kw', 'com.lb', 'com.ly', 'com.mm',
-  'com.mt', 'com.mx', 'com.my', 'com.na', 'com.ng', 'com.ni', 'com.np', 'com.om', 'com.pa', 'com.pe',
-  'com.pg', 'com.ph', 'com.pk', 'com.pr', 'com.py', 'com.qa', 'com.sa', 'com.sb', 'com.sg', 'com.sl',
-  'com.sv', 'com.tj', 'com.tr', 'com.tw', 'com.ua', 'com.uy', 'com.vc', 'com.vn',
-]);
-
-const INTERNAL_IGNORE_HOSTS = new Set([
-  'chatgpt.com',
-  'chat.openai.com',
-  'openai.com',
-  'auth.openai.com',
-  'google.com',
-  'www.google.com',
-  'accounts.google.com',
-  'support.google.com',
-  'policies.google.com',
-  'maps.google.com',
-  'translate.google.com',
-  'webcache.googleusercontent.com',
-]);
-
-export function isGenuineGoogleSearchHost(hostname) {
-  const h = String(hostname || '').trim().toLowerCase().replace(/^www\./, '');
-  if (!h.startsWith('google.')) return false;
-  const suffix = h.slice('google.'.length);
-  return GOOGLE_CCTLD.has(suffix) || GOOGLE_SECOND_LEVEL_CCTLD.has(suffix);
-}
 
 function isChatGptHost(hostname) {
   const h = String(hostname || '').trim().toLowerCase();
@@ -357,35 +337,6 @@ export function parseCliArgs(argv) {
   return finalize();
 }
 
-function normalizeHost(host) {
-  return String(host || '')
-    .trim()
-    .toLowerCase()
-    .replace(/^www\./, '');
-}
-
-export function sanitizeUrl(urlString) {
-  let u;
-  try {
-    u = new URL(urlString);
-  } catch {
-    return '';
-  }
-  if (!['http:', 'https:'].includes(u.protocol)) return '';
-  if (u.href.length > 16000 || /\s/.test(u.href)) return '';
-  u.username = '';
-  u.password = '';
-  for (const key of [...u.searchParams.keys()]) {
-    if (SECRET_QUERY_KEY.test(key)) {
-      u.searchParams.delete(key);
-    }
-  }
-  if (u.hash && SECRET_HASH_PATTERN.test(u.hash)) {
-    u.hash = '';
-  }
-  return u.href;
-}
-
 /**
  * Checks whether a captured link URL points to the user's official domain or repo path.
  * Preserves shared-host path boundaries (e.g. github.com/owner/repo requires exact host
@@ -425,45 +376,6 @@ export function normalizeOfficialTargets(domainOrDomains) {
 
 export function isOfficialForAny(candidateUrl, targets) {
   return normalizeOfficialTargets(targets).some((t) => isOfficialUrl(candidateUrl, t));
-}
-
-export function extractRegistrableDomain(urlString) {
-  try {
-    const u = new URL(urlString);
-    return normalizeHost(u.hostname);
-  } catch {
-    return '';
-  }
-}
-
-export function unwrapDirectRedirect(urlString) {
-  try {
-    const u = new URL(urlString);
-    if (isGenuineGoogleSearchHost(u.hostname) && u.pathname === '/url') {
-      const target = u.searchParams.get('q') || u.searchParams.get('url');
-      if (target && /^https?:\/\//i.test(target)) {
-        return sanitizeUrl(target) || '';
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return sanitizeUrl(urlString) || '';
-}
-
-export function isOpaqueGoogleGoto(urlString) {
-  try {
-    const u = new URL(urlString);
-    return (
-      u.protocol === 'https:' &&
-      !u.port &&
-      isGenuineGoogleSearchHost(u.hostname) &&
-      u.pathname === '/goto' &&
-      Boolean(u.searchParams.get('url'))
-    );
-  } catch {
-    return false;
-  }
 }
 
 export async function resolveCapturedLinks(links, { fetchImpl = fetch, maxResolve = 25 } = {}) {
@@ -523,113 +435,6 @@ export async function resolveCapturedLinks(links, { fetchImpl = fetch, maxResolv
   );
 }
 
-export function cleanCapturedText(raw) {
-  return String(raw || '')
-    .replace(/\u00a0/g, ' ')
-    // Zero-width, directional marks, and bidi embedding / override / isolate controls.
-    .replace(/[\u200b-\u200f\ufeff\u202a-\u202e\u2066-\u2069]/g, '')
-    // Unicode Tag characters can smuggle invisible instructions into agent context.
-    .replace(/[\u{E0000}-\u{E007F}]/gu, '')
-    .replace(/\n?\[Highlight (?:start|end)\]\n?/gi, ' ')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-export function splitGoogleAiOverview(pageText) {
-  const text = String(pageText || '');
-  // Simplified-Chinese Google UI labels are written as escapes so plugin/ stays free of CJK text.
-  const headingRe = /(?:^|\n)[ \t]*(?:AI Overview|AI \u6982\u89c8)[ \t]*(?:\n|$)/i;
-  const boundaryRe =
-    /(?:^|\n)[ \t]*(?:Web results|Search Results|\u7f51\u9875\u641c\u7d22\u7ed3\u679c|\u641c\u7d22\u7ed3\u679c)[ \t]*(?:\n|$)/i;
-
-  const headerMatch = headingRe.exec(text);
-  if (!headerMatch) {
-    return { hasAiOverview: false, aiOverviewText: '', organicText: text };
-  }
-
-  // If an organic results section starts before the heading (e.g. an organic snippet mentioning
-  // "AI Overview"), there is no standalone AI Overview above Web results.
-  const preText = text.slice(0, headerMatch.index);
-  if (/(?:^|\n)[ \t]*(?:Web results|\u7f51\u9875\u641c\u7d22\u7ed3\u679c)[ \t]*(?:\n|$)/i.test(preText)) {
-    return { hasAiOverview: false, aiOverviewText: '', organicText: text };
-  }
-
-  const afterHeader = text.slice(headerMatch.index).trimStart();
-  const afterHeadingLineIdx = afterHeader.indexOf('\n');
-  const body = afterHeadingLineIdx >= 0 ? afterHeader.slice(afterHeadingLineIdx) : '';
-  const boundaryMatch = boundaryRe.exec(body);
-  if (boundaryMatch && afterHeadingLineIdx >= 0) {
-    const splitAt = afterHeadingLineIdx + boundaryMatch.index;
-    return {
-      hasAiOverview: true,
-      aiOverviewText: afterHeader.slice(0, splitAt).trim(),
-      organicText: afterHeader.slice(splitAt).trim(),
-    };
-  }
-  const disclaimerMatch =
-    /(?:AI responses may include mistakes|AI \u56de\u7b54\u53ef\u80fd\u5305\u542b\u9519\u8bef)[^\n]*/i.exec(afterHeader);
-  if (disclaimerMatch) {
-    const endIdx = disclaimerMatch.index + disclaimerMatch[0].length;
-    return {
-      hasAiOverview: true,
-      aiOverviewText: afterHeader.slice(0, endIdx).trim(),
-      organicText: afterHeader.slice(endIdx).trim(),
-    };
-  }
-  return { hasAiOverview: true, aiOverviewText: afterHeader.trim(), organicText: '' };
-}
-
-/** Best-effort Google UI language: <html lang>, then ?hl=, then the --language option. */
-export function resolveGoogleUiLanguage({ pageLang = '', pageUrl = '', language = '' } = {}) {
-  const fromPage = String(pageLang || '').trim().toLowerCase();
-  if (fromPage) return fromPage;
-  try {
-    const hl = new URL(pageUrl).searchParams.get('hl');
-    if (hl && hl.trim()) return hl.trim().toLowerCase();
-  } catch {
-    // ignore
-  }
-  const fromOption = String(language || '').trim().toLowerCase();
-  return fromOption && fromOption !== 'auto' ? fromOption : '';
-}
-
-export function detectRobotCheck({ pageUrl = '', title = '', pageText = '', phase = 'pre' }) {
-  const url = String(pageUrl).toLowerCase();
-  const t = String(title).toLowerCase();
-  const text = String(pageText);
-  const sample = text.slice(0, 2500).toLowerCase();
-
-  if (url.includes('/sorry/') || url.includes('google.com/sorry')) {
-    return 'Google unusual traffic verification page (/sorry/)';
-  }
-  if (t.includes('just a moment') || t.includes('attention required')) {
-    return 'Browser verification interstitial';
-  }
-  if (
-    sample.includes('our systems have detected unusual traffic') ||
-    sample.includes('detected unusual traffic from your computer network')
-  ) {
-    return 'Human verification / CAPTCHA check detected';
-  }
-
-  // Only treat generic verification copy as a gate when the page looks like a short interstitial
-  // rather than a real AI answer discussing CAPTCHA / anti-bot tools.
-  const looksLikeInterstitial = text.length < 500 && !/\[L\d+\]/.test(text);
-  if (looksLikeInterstitial) {
-    if (
-      sample.includes("i'm not a robot") ||
-      sample.includes('verify you are human') ||
-      sample.includes('verifying your request') ||
-      sample.includes('complete the security check') ||
-      (phase === 'pre' && sample.includes('recaptcha'))
-    ) {
-      return 'Human verification / CAPTCHA check detected';
-    }
-  }
-  return null;
-}
-
 export function findBrowserBinary({
   platform = process.platform,
   env = process.env,
@@ -672,35 +477,6 @@ export function findBrowserBinary({
   return null;
 }
 
-function linksReferencedIn(text, links) {
-  const nums = new Set();
-  for (const m of String(text || '').matchAll(/\[L(\d+)\]/g)) {
-    nums.add(Number(m[1]));
-  }
-  return links.filter((l) => nums.has(l.n));
-}
-
-function isCitationCandidate(url) {
-  // Unresolved Google /goto links are still citations; we just could not read their target.
-  if (isOpaqueGoogleGoto(url)) return true;
-  const host = extractRegistrableDomain(url);
-  return Boolean(host) && !INTERNAL_IGNORE_HOSTS.has(host) && !isGenuineGoogleSearchHost(host);
-}
-
-function removeFirstOccurrence(text, needle) {
-  if (!needle) return text;
-  const idx = text.indexOf(needle);
-  return idx < 0 ? text : `${text.slice(0, idx)}${text.slice(idx + needle.length)}`;
-}
-
-/**
- * answerScope:
- * - 'assistant'   ChatGPT reply nodes after the latest user message (prompt bubble excluded)
- * - 'page'        ChatGPT fallback: whole main region minus the first copy of the prompt
- * - 'ai_overview' Google AI Overview block only (organic results excluded)
- * - 'none'        Google SERP in EN/ZH with no AI Overview
- * - 'unknown'     Google page where an AI Overview cannot be checked (other UI language, non-SERP)
- */
 export function summarizeCapture({
   engine,
   query,
@@ -713,58 +489,17 @@ export function summarizeCapture({
 }) {
   const allLinks = Array.isArray(snapshot?.links) ? snapshot.links : [];
   const pageText = String(snapshot?.pageText || '');
-  const pageUrl = sanitizeUrl(snapshot?.pageUrl || '') || '';
   const officialTargets = normalizeOfficialTargets([...(domains || []), domain]);
   const queryText = String(query || '');
-
-  let aiOverviewDetected = null;
-  let answerScope = 'page';
-  let evalText = pageText;
-  let evalLinks = allLinks;
-
-  if (engine === 'google') {
-    let isGoogleSerp = false;
-    try {
-      const u = new URL(pageUrl);
-      isGoogleSerp = isGenuineGoogleSearchHost(u.hostname) && u.pathname.startsWith('/search');
-    } catch {
-      isGoogleSerp = false;
-    }
-    const split = splitGoogleAiOverview(pageText);
-    if (split.hasAiOverview) {
-      aiOverviewDetected = true;
-      answerScope = 'ai_overview';
-      evalText = split.aiOverviewText;
-      evalLinks = linksReferencedIn(evalText, allLinks);
-    } else {
-      const uiLang = resolveGoogleUiLanguage({ pageLang: snapshot?.pageLang, pageUrl, language })
-        .split(/[-_]/)[0];
-      if (isGoogleSerp && AI_OVERVIEW_HEADING_LANGS.has(uiLang)) {
-        aiOverviewDetected = false;
-        answerScope = 'none';
-      } else {
-        // We only recognize EN / ZH headings, so absence elsewhere is unknown, not zero.
-        aiOverviewDetected = null;
-        answerScope = 'unknown';
-      }
-      evalText = '';
-      evalLinks = [];
-    }
-  } else {
-    const assistantText = String(snapshot?.assistantText || '');
-    if (assistantText.trim()) {
-      answerScope = 'assistant';
-      evalText = assistantText;
-      evalLinks = linksReferencedIn(assistantText, allLinks);
-    } else {
-      answerScope = 'page';
-      evalText = removeFirstOccurrence(pageText, queryText);
-      evalLinks = allLinks;
-    }
-  }
-
-  const hasAnswer = answerScope !== 'none' && answerScope !== 'unknown';
-  const answerLinks = evalLinks.filter((l) => isCitationCandidate(l.url));
+  const {
+    pageUrl,
+    aiOverviewDetected,
+    answerScope,
+    hasAnswer,
+    evalText,
+    evalLinks,
+    answerLinks,
+  } = extractCapturedAnswer({ engine, query: queryText, language, snapshot });
   const officialLinks = officialTargets.length
     ? evalLinks.filter((l) => isOfficialForAny(l.url, officialTargets))
     : [];
@@ -896,17 +631,32 @@ const CAPTURE_PAGE_EXPR = `(() => {
     pageText = root.innerText || root.textContent || '';
     // ChatGPT: keep only reply nodes after the latest user message, so the prompt bubble
     // never counts as a brand mention.
-    const roleNodes = [...document.querySelectorAll('[data-message-author-role]')]
+    const legacyRoleNodes = [...document.querySelectorAll('[data-message-author-role]')]
       .filter((el) => !(el.parentElement && el.parentElement.closest('[data-message-author-role]')));
-    let lastUser = -1;
-    roleNodes.forEach((el, i) => {
-      if (el.getAttribute('data-message-author-role') === 'user') lastUser = i;
-    });
-    const answerNodes = roleNodes
-      .slice(lastUser + 1)
-      .filter((el) => el.getAttribute('data-message-author-role') === 'assistant');
+    let answerNodes = [];
+    if (legacyRoleNodes.length > 0) {
+      let lastUser = -1;
+      legacyRoleNodes.forEach((el, i) => {
+        if (el.getAttribute('data-message-author-role') === 'user') lastUser = i;
+      });
+      answerNodes = legacyRoleNodes
+        .slice(lastUser + 1)
+        .filter((el) => el.getAttribute('data-message-author-role') === 'assistant');
+    } else {
+      const modernNodes = [...document.querySelectorAll('[data-user-message-bubble], [data-chatgpt-assistant-response]')]
+        .filter((el) => !(el.parentElement && el.parentElement.closest('[data-user-message-bubble], [data-chatgpt-assistant-response]')));
+      let lastUser = -1;
+      modernNodes.forEach((el, i) => {
+        if (el.hasAttribute('data-user-message-bubble')) lastUser = i;
+      });
+      answerNodes = modernNodes
+        .slice(lastUser + 1)
+        .filter((el) => el.hasAttribute('data-chatgpt-assistant-response'));
+    }
     assistantNodeCount = answerNodes.length;
-    assistantText = answerNodes.map((el) => el.innerText || el.textContent || '').join('\\n\\n');
+    assistantText = answerNodes
+      .map((el) => (el.innerText || el.textContent || '').replace(/^\\s*ChatGPT\\s*(?:said|\\u8bf4)\\s*[:\\uff1a]\\s*\\n+/i, ''))
+      .join('\\n\\n');
   } finally {
     for (const mark of marks) mark.remove();
   }
@@ -1381,6 +1131,32 @@ async function runSingleCapture(client, item, opts, { resume = false } = {}) {
     quietMs: opts.quietMs,
     maxWaitMs: opts.maxWaitMs,
   });
+
+  if (answerComplete && item.engine === 'google') {
+    try {
+      const expandBtn = await client.evaluate(`(() => {
+        const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
+        const root = document.querySelector('main') || document.querySelector('[role="main"]') || document.body;
+        const btn = [...root.querySelectorAll('button, [role="button"]')]
+          .filter((el) => visible(el) && !el.disabled && el.tagName !== 'A' && !el.closest('a[href]'))
+          .find((el) => {
+            const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+            const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+            return /^(?:show all|\\u5168\\u90e8\\u663e\\u793a|\\u663e\\u793a\\u5168\\u90e8)$/i.test(text) ||
+              /^(?:show all|\\u663e\\u793a\\u6240\\u6709\\u76f8\\u5173\\u7ed3\\u679c|\\u663e\\u793a\\u5168\\u90e8\\u76f8\\u5173\\u7ed3\\u679c)/i.test(aria);
+          });
+        if (!btn) return null;
+        const r = btn.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+      })()`);
+      if (expandBtn) {
+        await client.clickPoint(expandBtn.x, expandBtn.y);
+        await sleep(1200);
+      }
+    } catch {
+      // Optional source expansion: continue capture if unavailable.
+    }
+  }
 
   const snapshot = await client.evaluate(CAPTURE_PAGE_EXPR);
   const postRobot = detectRobotCheck({ ...snapshot, phase: 'post' });

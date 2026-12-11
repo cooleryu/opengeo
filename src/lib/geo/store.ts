@@ -115,7 +115,7 @@ const governanceSchema = `
   CREATE TABLE IF NOT EXISTS geo_governance (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS geo_claim_reviews (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, payload TEXT NOT NULL, reviewed_at TEXT NOT NULL);
 `;
-function database(): Database.Database {
+export function database(): Database.Database {
   const runtime = projectRuntime();
   if (runtime.db) {
     if (!runtime.governanceSchemaReady) {
@@ -241,7 +241,7 @@ function currentQuestionPlan(body: Record<string, unknown>): GeoQuestionPlan {
   if (body.planId !== plan.id || body.revision !== plan.revision) throw GeoError.coded('stale_request', 409);
   return plan;
 }
-function saveQuestionPlan(input: GeoQuestionPlan, expected: GeoQuestionPlan, onlyCandidateId?: string): void {
+export function saveQuestionPlan(input: GeoQuestionPlan, expected: GeoQuestionPlan, onlyCandidateId?: string): void {
   database().transaction(() => {
     currentQuestionPlan({ planId: expected.id, revision: expected.revision });
     // An edit must not carry forward a coverage judgment for a different selection or question.

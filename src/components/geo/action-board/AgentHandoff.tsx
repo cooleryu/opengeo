@@ -7,7 +7,7 @@ import { auditMatchesTarget, buildAgentHandoffPrompt, droppedReviews } from '@/l
 import type { PageAuditRecord } from '@/lib/geo/optimization/page-audit';
 import { CopyButton, type BoardText } from './action-board-shared';
 
-const REASONS = new Set(['false_negative', 'double_standard', 'self_defeating', 'lever_overclaim', 'unsupported']);
+const REASONS = new Set(['false_negative', 'double_standard', 'self_defeating', 'lever_overclaim', 'unsupported', 'change_safety']);
 
 /** Copies a ready-to-paste prompt that lets a coding agent redo this page's audit and send it back. */
 export function CopyForCodingAgent({

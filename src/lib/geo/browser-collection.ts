@@ -9,7 +9,8 @@ import { ensureProjectRelationalData, withProjectDb } from './db';
 import { attachOverviewData } from './overview-data';
 import { evidenceLocation, resolveGeoProject, withGeoProject } from './projects';
 import { appendResearchObservation, getResearchBatch, getResearchRun, ResearchStoreError, saveResearchRun, type ResearchRunRecord } from './research-store';
-import type { ResearchObservation } from './research-types';
+import type { AnswerAuditRecord } from './overview-metrics';
+import type { ResearchBatch, ResearchObservation } from './research-types';
 import { matchesProjectURL } from './search-protocol';
 import { getSeed } from './seed';
 import { translateServerCode, type ServerErrorParams } from './i18n-server';
@@ -91,7 +92,13 @@ export const browserObservationSchema = z.object({
 
 export type BrowserObservationInput = z.infer<typeof browserObservationSchema>;
 type CaptureInput = Omit<BrowserObservationInput, 'retryAnalysis'>;
-type Capture = { version: 1; storedAt: string; input: CaptureInput };
+export type Capture = { version: 1; storedAt: string; input: CaptureInput };
+export type BrowserIngestOptions = {
+  model?: GeoStructuredModel;
+  /** Replaces the built-in model review. Agent mode records a pending review and never calls a model. */
+  review?: (batch: ResearchBatch, questionId: string, observation: ResearchObservation) => AnswerAuditRecord;
+};
+export const isCaptureId = (value: unknown): value is string => identifier.safeParse(value).success;
 
 /** This endpoint may start the configured analysis model, so require local same-origin JSON. */
 export function requireBrowserCollectionRequest(request: Request, mutation = false): void {
@@ -99,14 +106,14 @@ export function requireBrowserCollectionRequest(request: Request, mutation = fal
   catch { throw BrowserCollectionError.coded('forbidden_origin', 403); }
 }
 
-function locations(captureId: string) {
+export function locations(captureId: string) {
   const evidencePath = `data/geo-evidence/browser-${captureId}/capture.json`;
   const answerPath = evidencePath.replace('capture.json', 'answer.md');
   return { evidencePath, answerPath, rawFile: evidenceLocation(evidencePath).target,
     answerFile: evidenceLocation(answerPath).target, lockFile: evidenceLocation(evidencePath).target + '.analysis.lock' };
 }
 
-function readCapture(captureId: string): Capture | null {
+export function readCapture(captureId: string): Capture | null {
   const file = locations(captureId).rawFile;
   if (!fs.existsSync(file)) return null;
   return JSON.parse(fs.readFileSync(file, 'utf8')) as Capture;
@@ -153,8 +160,10 @@ function resultFor(capture: Capture, duplicate: boolean, ownsLease = false) {
   const run = getResearchRun(input.projectId, `browser-${input.captureId}`);
   const analyzing = !ownsLease && lockAlive(locations(input.captureId).lockFile);
   const status = analyzing ? 'analyzing' : audit?.analysisStatus ?? 'stored';
-  return { captureId: input.captureId, duplicate, query: input.query, originalURL: input.pageUrl,
-    conditions: input.conditions, citationSource: input.citationSource, status,
+  return { captureId: input.captureId, duplicate, questionId: input.questionId, entryType: input.entryType,
+    query: input.query, originalURL: input.pageUrl, conditions: input.conditions,
+    citationSource: input.citationSource, citations: input.citations ?? [],
+    answerComplete: input.answerComplete, citationsComplete: input.citationsComplete, status,
     retryable: !analyzing && (!audit || audit.analysisStatus === 'failed' || audit.analysisStatus === 'needs_review'),
     run, observation, audit, batch };
 }
@@ -208,7 +217,7 @@ function linkBrowserObservationToOptimizationRun(
 }
 
 /** Save immutable browser evidence and the observation before awaiting the existing AI audit. */
-export async function ingestBrowserObservation(value: unknown, options: { model?: GeoStructuredModel } = {}) {
+export async function ingestBrowserObservation(value: unknown, options: BrowserIngestOptions = {}) {
   const parsed = browserObservationSchema.safeParse(value);
   if (!parsed.success) throw new BrowserCollectionError(`浏览器采集格式无效：${parsed.error.issues[0]?.path.join('.') || '请求'}。`);
   const { retryAnalysis = false, ...input } = parsed.data;
@@ -283,13 +292,14 @@ export async function ingestBrowserObservation(value: unknown, options: { model?
       appendResearchObservation(input.projectId, input.batchId, input.questionId, observation);
       linkBrowserObservationToOptimizationRun(input.projectId, input.optimizationRunId, observation.id);
       if (run.status === 'running') run = saveResearchRun(input.projectId, { ...run, completedCount: 1, phase: 'analyzing', updatedAt: new Date().toISOString() });
-      const audit = await analyzeResearchObservation(batch, input.questionId, observation,
+      const { review, ...analysisOptions } = options;
+      const audit = review ? review(batch, input.questionId, observation) : await analyzeResearchObservation(batch, input.questionId, observation,
         input.entryType === 'web_answer' ? {
           text: input.answerText, citations: input.citationSource === 'native' ? (input.citations ?? input.sources) : [], sources: input.sources,
           evidence: { answerComplete: input.answerComplete, citationsComplete: input.citationsComplete, citationSource: input.citationSource },
           searchPerformed: input.conditions.searchMode !== 'off', usage: {},
           ...(input.conditions.model ? { model: input.conditions.model } : {}),
-        } : undefined, { ...options, onValidatedResult: (result, issue) => {
+        } : undefined, { ...analysisOptions, onValidatedResult: (result, issue) => {
           // Keep only schema-validated judgments, never provider responses or credentials.
           // Failed evidence checks remain inspectable without re-searching the question.
           fs.writeFileSync(path.join(path.dirname(files.rawFile), `analysis-${Date.now()}.json`),

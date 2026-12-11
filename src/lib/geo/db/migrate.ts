@@ -166,7 +166,7 @@ function appendAuditIfMissing(
     record.mentionEvidence,
     record.citationEvidence,
     JSON.stringify(record.officialUrls ?? []),
-    JSON.stringify(record.recommendedCompetitors ?? []),
+    record.recommendedCompetitors === undefined ? null : JSON.stringify(record.recommendedCompetitors),
     record.answerComplete ? 1 : 0,
     record.analysisStatus ?? null,
     record.method ?? null,

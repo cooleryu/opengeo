@@ -14,6 +14,8 @@ export interface OnboardingAnalysis {
   capabilities: string[];
   unknowns: string[];
   sources?: { title: string; url: string }[];
+  /** `agent`: positioning supplied by the user's own coding agent; no in-app model read the site. */
+  provenance?: 'agent';
 }
 
 export interface OnboardingRevision {

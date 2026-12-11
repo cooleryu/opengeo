@@ -54,6 +54,14 @@ const optimizationRunId = args['optimization-run-id']?.trim() || '';
 if (optimizationRunId && !/^[A-Za-z0-9_-]{1,120}$/.test(optimizationRunId)) {
   throw new Error('优化任务编号无效。');
 }
+const collectMode = (args.mode || 'model').trim().toLowerCase();
+if (!['model', 'agent'].includes(collectMode)) {
+  throw new Error('--mode 只支持 model 或 agent。');
+}
+const roundId = (args.round || '').trim();
+if (roundId && !/^[A-Za-z0-9_-]{1,120}$/.test(roundId)) {
+  throw new Error('--round 轮次编号无效。');
+}
 const egoBin = resolveEgoBrowserBin();
 const driver = (args.driver || process.env.OPENGEO_BROWSER_DRIVER || (args.space || egoBin ? 'ego' : 'chrome')).toLowerCase();
 if (!['chrome', 'ego'].includes(driver)) {
@@ -106,8 +114,18 @@ if (args.saved) {
   if (!/^[A-Za-z0-9_-]{1,120}$/.test(args.saved)) throw new Error('采集编号无效。');
   const payload = JSON.parse(await fs.readFile(path.join(root, 'data', 'browser-captures', `${args.saved}.json`), 'utf8'));
   if (payload.captureId !== args.saved) throw new Error('采集编号与保存文件不一致。');
+  const savedMode =
+    payload.raw?.collectionMode === 'agent' || payload.raw?.collector === 'agent-dom-capture'
+      ? 'agent'
+      : payload.raw?.collectionMode === 'model' || payload.raw?.collector === 'ai-page-reader'
+        ? 'model'
+        : null;
+  if (args.mode && savedMode && args.mode !== savedMode) {
+    throw new Error(`保存的采集模式为 ${savedMode}，与传入的 --mode ${args.mode} 不一致。`);
+  }
+  const replayMode = args.mode ?? savedMode ?? 'model';
   if (args['retry-analysis'] === 'true') payload.retryAnalysis = true;
-  await submitBrowserCapture({ base, root }, payload);
+  await submitBrowserCapture({ base, root, mode: replayMode }, payload);
   process.exit(0);
 }
 
@@ -131,19 +149,28 @@ if (!batch?.questions?.length) {
 function resolveBatchLanguage() {
   if (args.language) return args.language;
   const projectLang = state.project?.targetLanguage;
-  const hasEn = batch.questions.some(q => q.observations?.some(o => o.language === 'en'));
-  const hasZh = batch.questions.some(q => q.observations?.some(o => o.language === 'zh'));
-  if (projectLang === 'en') return hasEn || !hasZh ? 'en' : 'zh';
-  if (projectLang === 'zh') return hasZh || !hasEn ? 'zh' : 'en';
-  if (hasEn) return 'en';
-  if (hasZh) return 'zh';
+  const confirmed = batch.questions.filter((q) => q.decision === 'search_now' && (!questionFilter || questionFilter.has(q.id)));
+  const pool = confirmed.length ? confirmed : batch.questions;
+  const hasEnWording = pool.some((q) => Boolean(q.en?.trim()));
+  const hasZhWording = pool.some((q) => Boolean(q.zh?.trim()));
+  const hasEnObs = pool.some((q) => q.observations?.some((o) => o.language === 'en'));
+  const hasZhObs = pool.some((q) => q.observations?.some((o) => o.language === 'zh'));
+  if (hasZhWording && !hasEnWording) return 'zh';
+  if (hasEnWording && !hasZhWording) return 'en';
+  if (projectLang === 'en') return hasEnWording || hasEnObs || !hasZhWording ? 'en' : 'zh';
+  if (projectLang === 'zh') return hasZhWording || hasZhObs || !hasEnWording ? 'zh' : 'en';
+  if (hasEnObs && !hasZhObs) return 'en';
+  if (hasZhObs && !hasEnObs) return 'zh';
+  if (hasEnWording) return 'en';
+  if (hasZhWording) return 'zh';
   return 'en';
 }
 
-const language = resolveBatchLanguage();
-if (!['zh', 'en'].includes(language)) {
+const defaultLanguage = resolveBatchLanguage();
+if (!['zh', 'en'].includes(defaultLanguage)) {
   throw new Error('语言参数只支持 en 或 zh。');
 }
+let language = defaultLanguage;
 
 const force = args.force === 'true';
 const sinceMs = args.since ? Date.parse(args.since) : NaN;
@@ -161,6 +188,60 @@ const maxDelayMs = Number(args['max-delay-ms'] ?? 9000);
 if (!Number.isFinite(minDelayMs) || !Number.isFinite(maxDelayMs) || minDelayMs < 0 || maxDelayMs < minDelayMs) {
   throw new Error('--min-delay-ms / --max-delay-ms 参数无效。');
 }
+const roundsDir = path.join(root, 'data', 'browser-captures', 'rounds');
+const roundFile = roundId ? path.join(roundsDir, `${roundId}.json`) : null;
+let priorReceipt = null;
+if (roundFile) {
+  try {
+    const parsed = JSON.parse(await fs.readFile(roundFile, 'utf8'));
+    if (parsed && parsed.projectId === args.project) {
+      if (parsed.batchId && parsed.batchId !== batch.id) {
+        await failRound('stale_request', '研究问题批次已变更，原采集轮次无法继续，请重新发起采集。');
+      }
+      priorReceipt = parsed;
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      // Ignore unreadable/missing receipt on fresh rounds.
+    }
+  }
+}
+const priorCaptureByKey = new Map(
+  Array.isArray(priorReceipt?.items)
+    ? priorReceipt.items.map((entry) => [`${entry.questionId}:${entry.engine}:${entry.language ?? defaultLanguage}`, entry.captureId])
+    : [],
+);
+const priorCaptureFallbackByKey = new Map(
+  Array.isArray(priorReceipt?.items)
+    ? priorReceipt.items.map((entry) => [`${entry.questionId}:${entry.engine}`, entry.captureId])
+    : [],
+);
+async function saveRoundReceipt(extra = {}) {
+  if (!roundFile) return;
+  const savedItems = priorReceipt?.items?.length && queue.length === 0
+    ? priorReceipt.items
+    : queue.map((item) => ({ questionId: item.questionId, engine: item.engine, language: item.language, captureId: item.captureId }));
+  const payload = {
+    roundId,
+    projectId: args.project,
+    batchId: batch.id,
+    engine: priorReceipt?.engine ?? args.engine ?? 'all',
+    questionIds: priorReceipt?.questionIds ?? (questionFilter ? [...questionFilter] : null),
+    language,
+    mode: collectMode,
+    startedAt: priorReceipt?.startedAt ?? new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    spaceId: extra.spaceId ?? priorReceipt?.spaceId ?? null,
+    items: savedItems,
+    ...extra,
+  };
+  await fs.mkdir(roundsDir, { recursive: true, mode: 0o700 });
+  const tmp = `${roundFile}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(payload, null, 2), { mode: 0o600 });
+  await fs.rename(tmp, roundFile);
+  priorReceipt = payload;
+}
+
 const queue = [];
 
 if (args.question) {
@@ -169,8 +250,10 @@ if (args.question) {
     process.exit(1);
   }
   const question = batch.questions.find(q => q.id === args.question && q.decision === 'search_now');
-  if (!question || !question[language]) throw new Error('未找到当前已确认的对应语言问题。');
-  const captureId = args.capture ?? `browser-${randomUUID()}`;
+  const itemLang = args.language ?? (question?.[defaultLanguage]?.trim() ? defaultLanguage : question?.zh?.trim() ? 'zh' : question?.en?.trim() ? 'en' : defaultLanguage);
+  if (!question || !question[itemLang]?.trim()) throw new Error('未找到当前已确认的对应语言问题。');
+  language = itemLang;
+  const captureId = args.capture ?? priorCaptureByKey.get(`${question.id}:${args.engine}:${itemLang}`) ?? priorCaptureFallbackByKey.get(`${question.id}:${args.engine}`) ?? `browser-${randomUUID()}`;
   if (!/^[A-Za-z0-9_-]{1,120}$/.test(captureId)) throw new Error('采集编号无效。');
   if (args.resume === 'true' && args.space && !args.capture) {
     throw new Error('继续采集需要原 --space 和 --capture 编号。');
@@ -181,43 +264,42 @@ if (args.question) {
     projectId: args.project,
     batchId: batch.id,
     questionId: question.id,
-    query: question[language],
-    language,
+    query: question[itemLang],
+    language: itemLang,
     engine: args.engine,
+    mode: collectMode,
     resume: args.resume === 'true',
     humanPause: humanPace,
     captureId,
     ...(optimizationRunId ? { optimizationRunId } : {}),
   });
 } else {
-  const engineArg = args.engine ?? 'all';
+  const engineArg = args.engine ?? priorReceipt?.engine ?? 'all';
   if (!['chatgpt', 'google', 'all'].includes(engineArg)) {
     throw new Error('--engine 只支持 chatgpt、google 或 all。');
   }
   const engines = engineArg === 'all' ? ['chatgpt', 'google'] : [engineArg];
-  const activeQuestions = batch.questions.filter(
-    (q) =>
-      q.decision === 'search_now' &&
-      q[language] &&
-      (!questionFilter || questionFilter.has(q.id)),
-  );
-  if (questionFilter && !activeQuestions.length) {
-    await failRound('no_questions', '所选问题不在当前已确认的问题里，或没有对应语言的问法。');
-  }
-  // Alternate platforms question by question: each platform's own cooldown then runs
-  // while the other platform is being searched, so a round takes about half as long
-  // without either site seeing faster traffic.
-  for (const q of activeQuestions) {
-    for (const engine of engines) {
-      const alreadyDone = Number.isFinite(sinceMs)
+  const effectiveSinceMs = Number.isFinite(sinceMs)
+    ? sinceMs
+    : priorReceipt?.startedAt
+      ? Date.parse(priorReceipt.startedAt)
+      : NaN;
+
+  if (Array.isArray(priorReceipt?.items) && priorReceipt.items.length > 0 && args.resume === 'true') {
+    const questionById = new Map(batch.questions.filter((q) => q.decision === 'search_now').map((q) => [q.id, q]));
+    for (const savedItem of priorReceipt.items) {
+      const q = questionById.get(savedItem.questionId);
+      const itemLang = savedItem.language ?? priorReceipt.language ?? defaultLanguage;
+      if (!q || !q[itemLang]?.trim()) continue;
+      if (!['chatgpt', 'google'].includes(savedItem.engine)) continue;
+      const alreadyDone = Number.isFinite(effectiveSinceMs)
         ? q.observations?.some(
             (o) =>
-              o.engine === engine &&
-              o.language === language &&
-              Date.parse(o.collectedAt || o.recordedAt || '') >= sinceMs,
+              o.engine === savedItem.engine &&
+              o.language === itemLang &&
+              Date.parse(o.collectedAt || o.recordedAt || '') >= effectiveSinceMs,
           )
-        : !force &&
-          q.observations?.some((o) => o.engine === engine && o.language === language);
+        : false;
       if (alreadyDone) continue;
       queue.push({
         base,
@@ -225,23 +307,87 @@ if (args.question) {
         projectId: args.project,
         batchId: batch.id,
         questionId: q.id,
-        query: q[language],
-        language,
-        engine,
+        query: q[itemLang],
+        language: itemLang,
+        engine: savedItem.engine,
+        mode: collectMode,
         resume: false,
         humanPause: humanPace,
-        captureId: `browser-${randomUUID()}`,
+        captureId: savedItem.captureId || `browser-${randomUUID()}`,
         ...(optimizationRunId ? { optimizationRunId } : {}),
       });
     }
+    const langs = new Set(queue.map((item) => item.language));
+    if (langs.size === 1) language = [...langs][0];
+    if (!queue.length) {
+      emit({ type: 'nothing_to_do' });
+      console.log(`原轮次 ${roundId} 的全部问题均已完成采集，无需重复运行。`);
+      await finalizeRetestIfNeeded();
+      await exitAfterFlush(0);
+    }
+    await saveRoundReceipt();
+    console.log(`继续连采项目 ${state.project?.name || args.project}（轮次: ${roundId}，语言: ${language}，模式: ${collectMode}，剩余 ${queue.length} 项）…`);
+  } else {
+    const activeQuestionPlans = [];
+    for (const q of batch.questions) {
+      if (q.decision !== 'search_now') continue;
+      if (questionFilter && !questionFilter.has(q.id)) continue;
+      if (args.language) {
+        if (q[args.language]?.trim()) activeQuestionPlans.push({ q, itemLang: args.language });
+      } else {
+        const hasEn = Boolean(q.en?.trim());
+        const hasZh = Boolean(q.zh?.trim());
+        if (hasEn && hasZh) activeQuestionPlans.push({ q, itemLang: defaultLanguage });
+        else if (hasZh) activeQuestionPlans.push({ q, itemLang: 'zh' });
+        else if (hasEn) activeQuestionPlans.push({ q, itemLang: 'en' });
+      }
+    }
+    if (!activeQuestionPlans.length) {
+      await failRound('no_questions', '所选问题不在当前已确认的问题里，或没有对应语言的问法。');
+    }
+    const langs = new Set(activeQuestionPlans.map((entry) => entry.itemLang));
+    if (langs.size === 1) language = [...langs][0];
+    // Alternate platforms question by question: each platform's own cooldown then runs
+    // while the other platform is being searched, so a round takes about half as long
+    // without either site seeing faster traffic.
+    for (const { q, itemLang } of activeQuestionPlans) {
+      for (const engine of engines) {
+        const alreadyDone = Number.isFinite(effectiveSinceMs)
+          ? q.observations?.some(
+              (o) =>
+                o.engine === engine &&
+                o.language === itemLang &&
+                Date.parse(o.collectedAt || o.recordedAt || '') >= effectiveSinceMs,
+            )
+          : !force &&
+            q.observations?.some((o) => o.engine === engine && o.language === itemLang);
+        if (alreadyDone) continue;
+        queue.push({
+          base,
+          root,
+          projectId: args.project,
+          batchId: batch.id,
+          questionId: q.id,
+          query: q[itemLang],
+          language: itemLang,
+          engine,
+          mode: collectMode,
+          resume: false,
+          humanPause: humanPace,
+          captureId: priorCaptureByKey.get(`${q.id}:${engine}:${itemLang}`) ?? priorCaptureFallbackByKey.get(`${q.id}:${engine}`) ?? `browser-${randomUUID()}`,
+          ...(optimizationRunId ? { optimizationRunId } : {}),
+        });
+      }
+    }
+    if (!queue.length) {
+      emit({ type: 'nothing_to_do' });
+      console.log(`当前批次全部问题已完成 ${engines.join(' / ')} (${language}) 采集，无需重复运行（如需重采请加 --force true）。`);
+      await finalizeRetestIfNeeded();
+      await exitAfterFlush(0);
+    }
+    await saveRoundReceipt();
+    console.log(`准备连采项目 ${state.project?.name || args.project}（语言: ${language}，模式: ${collectMode}，共 ${queue.length} 项，降频=${humanPace ? '开启' : '关闭'}）…`);
   }
-  if (!queue.length) {
-    emit({ type: 'nothing_to_do' });
-    console.log(`当前批次全部问题已完成 ${engines.join(' / ')} (${language}) 采集，无需重复运行（如需重采请加 --force true）。`);
-    await finalizeRetestIfNeeded();
-    await exitAfterFlush(0);
-  }
-  console.log(`准备连采项目 ${state.project?.name || args.project}（语言: ${language}，共 ${queue.length} 项，降频=${humanPace ? '开启' : '关闭'}）…`);
 }
 
 console.log(`[QUEUE_READY] total: ${queue.length} language: ${language} driver: ${driver}`);
@@ -558,6 +704,8 @@ async function runChromeDriver() {
     emit({
       type: 'done',
       saved: summary.savedCount + summary.reviewPendingCount,
+      savedReviewed: summary.savedCount,
+      awaitingReview: summary.reviewPendingCount,
       skipped: summary.failedCount,
     });
   } catch (error) {
@@ -889,6 +1037,7 @@ if (out.handoffAborted || out.roundError) process.exitCode = 1;
     }
 
     if (summary.handoffAborted) {
+      await saveRoundReceipt({ spaceId: summary.spaceId });
       emit({
         type: 'handoff',
         reason: summary.handoffAborted.reason ?? 'unknown',
@@ -946,6 +1095,8 @@ await task.finish({ keep: [] });
     emit({
       type: 'done',
       saved: summary.savedCount + summary.reviewPendingCount,
+      savedReviewed: summary.savedCount,
+      awaitingReview: summary.reviewPendingCount,
       skipped: summary.failedCount,
     });
   } finally {

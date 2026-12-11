@@ -5,6 +5,7 @@ import {
   serverErrorResponse,
   translateServerCode,
 } from '@/lib/geo/i18n-server';
+import { upsertAgentProject } from '@/lib/geo/agent-project';
 import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { projectResearchContext } from '@/lib/geo/project-research-context';
 import { loadProjectSeed } from '@/lib/geo/project-data';
@@ -118,6 +119,11 @@ export async function POST(request: NextRequest) {
         { project: result.project, onboarding: localizeOnboardingRecord(result.onboarding, lang) },
         { headers },
       );
+    }
+    if (body.action === 'upsert_agent_project') {
+      // Agent mode: the coding agent supplies the positioning, so no model reads the site.
+      const result = upsertAgentProject(body);
+      return NextResponse.json(result, { status: result.created ? 201 : 200, headers });
     }
     if (body.action !== undefined) {
       throw new ProjectOnboardingError('invalid_request', 400);

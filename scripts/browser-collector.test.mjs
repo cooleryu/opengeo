@@ -122,6 +122,12 @@ test('asks like a person, waits for the AI reader to see a finished answer, then
   assert.deepEqual(page.calls.map(call => call[0]), ['goto', 'click', 'type', 'press']);
   assert.equal(page.calls[2][1], input.query);
   assert.deepEqual(pageReads.map(read => read.attempt), [1, 2]);
+  // Producer-to-consumer contract: BYOK /api/geo/browser-pages uses strict schema and must never receive agent-only snapshot keys.
+  for (const read of pageReads) {
+    for (const forbidden of ['pageLang', 'assistantText', 'aiOverviewText', 'assistantNodeCount', 'citationDrawerLinks', 'citationsCollapsed']) {
+      assert.equal(Object.hasOwn(read, forbidden), false, `readPage leaked unrecognized key "${forbidden}" to /api/geo/browser-pages`);
+    }
+  }
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].answerText, observation.answerText);
   assert.equal(submitted[0].raw.collector, 'ai-page-reader');

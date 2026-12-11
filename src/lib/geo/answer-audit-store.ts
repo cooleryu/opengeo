@@ -83,7 +83,7 @@ function normalizeAudit(record: AnswerAuditRecord, legacy = false): AnswerAuditR
   if (record.reviewedAt !== undefined && (typeof record.reviewedAt !== 'string' || !Number.isFinite(Date.parse(record.reviewedAt)))) {
     throw new ResearchStoreError('回答审核时间无效。');
   }
-  if (record.method !== undefined && !['model', 'legacy', 'unavailable'].includes(record.method)) {
+  if (record.method !== undefined && !['model', 'legacy', 'unavailable', 'agent'].includes(record.method)) {
     throw new ResearchStoreError('回答审核方法无效。');
   }
   if (record.analysisStatus !== undefined && !['complete', 'needs_review', 'failed', 'not_applicable'].includes(record.analysisStatus)) {
@@ -130,7 +130,9 @@ function normalizeAudit(record: AnswerAuditRecord, legacy = false): AnswerAuditR
     projectId, batchId, questionId, engine: record.engine, language: record.language,
     recordedAt, mention: record.mention, citation: record.citation,
     mentionEvidence, citationEvidence, officialUrls,
-    ...(recommendedCompetitors && recommendedCompetitors.length > 0
+    // `[]` from a model/agent review means "reviewed, none named"; legacy or unavailable
+    // records never carry that signal, so an empty list there stays unspecified.
+    ...(recommendedCompetitors && (recommendedCompetitors.length > 0 || record.method === 'model' || record.method === 'agent')
       ? { recommendedCompetitors }
       : {}),
     evidencePath,

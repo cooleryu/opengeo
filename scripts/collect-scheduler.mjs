@@ -199,9 +199,14 @@ export async function runCollectionBatch({
   const submitPool = createSubmitPool({
     concurrency: submitConcurrency,
     submitFn: ({ item, payload }) => submitItem(item, payload),
-    onSuccess: () => {
+    onSuccess: (_task, result) => {
+      if (result?.reviewPending === true) {
+        reviewPendingCount += 1;
+        emit({ type: 'item_saved', reviewPending: true });
+        return;
+      }
       savedCount += 1;
-      emit({ type: 'item_saved' });
+      emit({ type: 'item_saved', reviewPending: false });
     },
     onError: ({ item }, error) => {
       const message = error?.message ?? String(error ?? '');

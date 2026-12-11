@@ -28,7 +28,8 @@ export type AnswerAuditRecord = {
   answerComplete: boolean;
   schemaVersion?: 1;
   reviewedAt?: string;
-  method?: 'model' | 'legacy' | 'unavailable';
+  /** `agent`: a verdict submitted by the user's own coding agent and checked by deterministic guards. */
+  method?: 'model' | 'legacy' | 'unavailable' | 'agent';
   analysisStatus?: 'complete' | 'needs_review' | 'failed' | 'not_applicable';
   analysisModel?: string;
   reasoningEffort?: AuditReasoningEffort;

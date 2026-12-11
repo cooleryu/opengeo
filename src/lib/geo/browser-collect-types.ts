@@ -8,6 +8,8 @@ export type BrowserCollectJobStatus =
 
 export interface BrowserCollectJobSnapshot {
   jobId: string | null;
+  roundId?: string | null;
+  mode?: 'model' | 'agent';
   status: BrowserCollectJobStatus;
   projectId: string | null;
   engine: 'all' | 'chatgpt' | 'google';
@@ -19,6 +21,10 @@ export interface BrowserCollectJobSnapshot {
   questionIds?: string[] | null;
   /** Answers saved this run (including ones whose analysis still needs a check). */
   completedCount: number;
+  /** Answers saved with a completed review in this run. */
+  savedCount?: number;
+  /** Answers saved and awaiting review (e.g. agent_deferred captures). */
+  awaitingReviewCount?: number;
   /** Questions that failed and were passed over; running again retries them. */
   skippedCount: number;
   totalCount: number;
@@ -37,4 +43,5 @@ export interface BrowserCollectJobSnapshot {
   startedAt: string | null;
   updatedAt: string | null;
   busyOtherProjectId?: string | null;
+  openUrl?: string | null;
 }

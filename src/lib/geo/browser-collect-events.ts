@@ -66,7 +66,13 @@ const collectEventSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('handoff_resumed') }),
   z.object({ type: z.literal('failed'), reason, detail }),
-  z.object({ type: z.literal('done'), saved: count, skipped: count }),
+  z.object({
+    type: z.literal('done'),
+    saved: count,
+    savedReviewed: count.optional(),
+    awaitingReview: count.optional(),
+    skipped: count,
+  }),
 ]);
 
 export type CollectEvent = z.infer<typeof collectEventSchema>;
@@ -198,6 +204,8 @@ export function applyCollectEvent(
       return;
     case 'item_saved':
       snap.completedCount += 1;
+      if (event.reviewPending) snap.awaitingReviewCount = (snap.awaitingReviewCount ?? 0) + 1;
+      else snap.savedCount = (snap.savedCount ?? 0) + 1;
       snap.waitSeconds = null;
       return;
     case 'item_skipped':
@@ -228,6 +236,8 @@ export function applyCollectEvent(
     case 'done':
       // The collector's own tally wins if a line was ever missed.
       snap.completedCount = event.saved;
+      if (event.savedReviewed !== undefined) snap.savedCount = event.savedReviewed;
+      if (event.awaitingReview !== undefined) snap.awaitingReviewCount = event.awaitingReview;
       snap.skippedCount = event.skipped;
       return;
   }
