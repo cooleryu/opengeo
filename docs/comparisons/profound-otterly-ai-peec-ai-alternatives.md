@@ -1,78 +1,122 @@
-# OpenGEO vs Profound, Otterly.AI, Peec AI & Semrush AI Visibility (2026)
+# How to Choose an AI Search Visibility Tool in 2026 (No Fluff)
 
-> Last verified: November 2026 · Interactive web version: https://getopengeo.com/compare · Live Nov 22 Notion audit sample: https://getopengeo.com/report · 90s walkthrough (YouTube): https://youtu.be/Dj8AopJg6SY
+> Last verified: December 12, 2026 · Interactive web guide: https://getopengeo.com/compare · ChatGPT Business Hub field test: https://getopengeo.com/chatgpt-business-hub · Free DIY audit guide: https://getopengeo.com/how-to-check-chatgpt-visibility · Live Notion audit: https://getopengeo.com/report
 
-| Dimension | OpenGEO (MIT · $0) | Profound | Otterly.AI | Peec AI | Semrush AI Visibility |
+Buyers are already asking ChatGPT and Google AI which tool to pick, and most teams are either flying blind or paying $95-$495/mo for dashboards that measure the wrong surface.
+
+Before you sign an AEO (Answer Engine Optimization) or GEO (Generative Engine Optimization) contract, check three capture traps that dropped our own brand from 25% visibility to 0% in four days. We build OpenGEO, one of the 10 options below; competitor data comes from public pages checked in November and December 2026.
+
+## TL;DR
+
+- Ask how answers are captured. Turning off personalization took our brand from 4/16 mentions to 0/16 on the same 8 prompts across 2 engines.
+- One score hides gaps. Notion ranked #1 on 4 of 4 core ChatGPT prompts but appeared in 1 of 16 newer AI-feature answers, with `notion.com` linked in 0 of 16.
+- ChatGPT Business Hub is free but shows aggregate ChatGPT counts only.
+- Hosted SaaS for reports, self-hosted for data ownership, a coding-agent skill for page edits.
+
+## 1. Trap One: Capture Surface and Session Context
+
+A tracker either calls a model API or opens the consumer product with web search on. Buyers see answers shaped by live retrieval and citations, which API responses may lack. Few vendors publish their capture method, so ask.
+
+Session state matters too. We ran 8 non-branded prompts for our newly launched project on two engines:
+
+| Run | ChatGPT session | ChatGPT mentions | Google AI Overviews mentions | Total mentions |
+| --- | --- | --- | --- | --- |
+| December 4, 2026 | Signed-in work account, Temporary Chat, personalization on | 4/8 | 0/8 | 4/16 (25%) |
+| December 8, 2026 | Clean unpersonalized Temporary Chat | 0/8 | 0/8 | 0/16 |
+
+The runs were 4 days apart, so some movement is noise. Still, every ChatGPT mention vanished without personalization.
+
+**Ask the vendor:**
+
+- Browser session or API, per engine?
+- Web search on for every run?
+- Clean runs, or an account with history?
+- Exportable verbatim answers and cited URLs per prompt?
+
+## 2. Trap Two: One Score Hides Category Gaps and Missing Links
+
+A blended score hides two failures: an old category masking a new one, and mentions without links. Our November 22, 2026 Notion test is public at https://getopengeo.com/report.
+
+| Prompt group | Engine | Answers | Result |
+| --- | --- | --- | --- |
+| Core: 4 Notes & Wiki prompts | ChatGPT | 4 | Notion #1 on 4 of 4 |
+| Newer AI features (Meeting Notes, Company Search, AI Agents): 8 prompts | ChatGPT | 8 | Notion recommended 0 of 8 |
+| Same 8 prompts | Google AI Overviews | 8 | Notion AI listed once (#4, company search) |
+| Same 8 prompts | Both | 16 | `notion.com` linked 0 of 16 |
+
+Cited winners (Zapier listicles, Granola, Krisp) named "Zoom" and "Google Meet" in titles and hero copy. Notion's hero did not.
+
+> A score tells you something moved. The cited pages tell you what to change.
+
+Caveat: 20 answers, one date. A snapshot.
+
+## 3. Trap Three: Overestimating the Free Console
+
+OpenAI launched ChatGPT Business Hub (https://chatgpt.com/business-hub/) in November 2026. Claiming is free, with no paid plan or ad spend. See our full field test at https://getopengeo.com/chatgpt-business-hub.
+
+| Covers (after full verification) | Misses |
+| --- | --- |
+| Aggregate 7-day and 28-day mentions and clicks | Which buyer prompts mentioned or skipped you |
+| High-level discovery topics | Verbatim answers |
+| Business Agent insights | Competitors that won instead |
+| Catalog tools for eligible US online retailers and services | Cited third-party pages |
+| Control of your business card | Page-level gaps and Google AI Overviews |
+
+Insights require Persona: an original physical government ID from an OpenAI-supported country or territory, plus a live selfie. Small brands often see empty Brand Insights at first.
+
+## 4. Every Option in One Table
+
+Recheck prices before buying.
+
+| Tool | Type | Price / license | Engines | Best fit | Skip if |
 | --- | --- | --- | --- | --- | --- |
-| **Deployment & hosting** | Local-first with Node.js 24; local SQLite and Markdown files on your disk | Hosted enterprise workbench (SSO/SAML & SOC 2 on Enterprise) | Hosted SaaS in the browser | Hosted SaaS in the browser | Hosted SaaS inside Semrush ecosystem |
-| **Pricing model** | **MIT licensed, $0 fixed cost**; pay only your own model provider: 2–3 model calls per saved answer, roughly 4–6 calls per question across ChatGPT and Google AI at your provider's rates | Custom Enterprise (public Starter/Growth retired; credit-based AI Marketer) | Lite $29/mo · Standard $189/mo · Premium $489/mo (~15% off annual) | Starter $95/mo · Pro $245/mo · Advanced $495/mo · Agency $499+/mo | $99/mo per domain (no free trial); Semrush One bundles from $199/mo |
-| **How answers are captured** | **Real local browser session** on live ChatGPT & Google AI Overview UI | Cloud-managed multi-engine collection | Scheduled cloud prompt monitoring | Scheduled cloud LLM tracking | Scheduled cloud tracking inside Semrush |
-| **AI engines tracked** | ChatGPT & Google AI Overview (focused on the two main B2B citation surfaces) | Up to 9–10 engines (ChatGPT, Google AIO, Perplexity, Claude, Gemini, etc.) | Up to 7 engines (4 on Lite; credit multipliers apply on select engines) | 3 engines on Starter–Advanced; expanded models on Enterprise | ChatGPT, Google AI Overviews, Gemini, Perplexity |
-| **Prompt quota** | **Unlimited** — own & re-run your exact buyer list locally | Custom enterprise prompt allocation | 15–16 (Lite) / 100–120 (Standard) / 400+ (Premium) | 50 (Starter) / 150 (Pro) / 350 (Advanced) | 25 daily prompts included (+$60/mo per +50 prompt pack) |
-| **Citation evidence** | **Full verbatim answer + every cited URL** in one view; unverified answers never faked as 0 | Answer Engine Insights & citation decay tracking | Citation source tracking on every plan | Visibility, Position, and Sentiment analytics | Brand visibility metrics & AI readiness checks |
-| **Action after the audit** | **Before/after page copy diffs** + exact third-party lists & Reddit threads AI cited; nothing auto-published | AI Marketer agents draft and stage AEO rewrites in your CMS | GEO Audit & optimization tips (3/week on Lite, unlimited above) | Prompt prioritization and trend reporting (analytics-first) | Site audit checklists inside Semrush |
-| **Data ownership** | **100% local SQLite** — prompts, saved answers & API keys never leave your computer | Cloud workspace | Cloud SaaS (unlimited brands & team members) | Cloud SaaS (unlimited users; SOC 2 Type II on request) | Semrush Cloud SaaS |
+| Profound (`tryprofound.com`) | Hosted SaaS | Custom enterprise contracts, credit-based AI Marketer CMS agents | Up to 9-10 | Enterprise SOC 2, SSO, CMS workflows | You need self-serve pricing |
+| Otterly.AI (`otterly.ai`) | Hosted SaaS | Lite $29/mo, Standard $189/mo, Premium $489/mo (annual ~15% off) | 4 on Lite, 7 on Premium | Simple alerts, unlimited seats | You need 8+ engines |
+| Peec AI (`peec.ai`) | Hosted SaaS | Starter $95/mo, Pro $245/mo, Advanced $495/mo, Agency $499+/mo | 3 up to Advanced; more on Enterprise | Visibility, Position, Sentiment reports | You want content edits |
+| Semrush AI Visibility Toolkit (`semrush.com`) | SaaS add-on | $99/mo per domain, +$60/mo per 50 prompts, no free trial; Semrush One from $199/mo | ChatGPT, Google AI Overviews, Gemini, Perplexity | Existing Semrush customers | You want a free trial |
+| ChatGPT Business Hub | Official console | Free, Persona ID for insights | ChatGPT only | Card control, aggregate counts | You need prompts, answers, or other engines |
+| Elmo (`github.com/elmohq/elmo`) | Self-hosted | MIT | ChatGPT, Claude, Perplexity, Gemini, Google AI Overviews | TypeScript dashboard, share of voice, citations | You will not host a service |
+| Limelit Open (`github.com/limelit-co/open`) | Self-hosted | Apache-2.0 | Multi-engine | Go binary with SQLite and an MCP (Model Context Protocol) server | You want a hosted UI |
+| Gego (`github.com/AI2HU/gego`) | Scheduler | GPL-3.0 | Multiple LLM APIs | Scheduled API prompt runs into SQLite or MongoDB | You need browser answers |
+| OpenAEO (`github.com/wespreadjam/openaeo`) | Scripts + knowledge base | Open source | Claude via CLI; manual paste for the rest | AEO playbooks and case studies | You want automated capture |
+| OpenGEO (`github.com/cooleryu/opengeo`) | Coding-agent skill | MIT | ChatGPT and Google AI Overviews automated; Gemini, Perplexity, Copilot by paste | Capture, rival-backed page diffs, `verify` re-tests | Your team does not use coding agents |
 
-**TL;DR:** OpenGEO is MIT-licensed and local-first: it captures real ChatGPT and Google AI Overview answers from your own browser into local SQLite at **$0 license cost** (paying only your own model provider's API usage) and turns citation gaps into concrete before/after page fixes. Profound, Otterly.AI, Peec AI, and Semrush AI Visibility are hosted subscriptions ($29–$495+/mo) built for scheduled multi-engine reporting dashboards.
+Prompt quotas differ:
 
-See a real live output before installing anything: **[Nov 22 Interactive Notion Audit Report](https://getopengeo.com/report)** (ChatGPT #1 on 4/4 core Notes & Wiki prompts, 0/8 across Notion's new AI suite).
+- Otterly.AI: 15-16 prompts on Lite, 100-120 on Standard, 400+ on Premium (credit-based).
+- Peec AI: 50, 150, and 350 prompts on Starter, Pro, and Advanced.
+- Semrush: 25 prompts per domain, run daily.
 
-![OpenGEO product interface](https://raw.githubusercontent.com/cooleryu/opengeo/main/docs/images/improvement-tracking-en.png)
+## 5. A 3-Step Decision Checklist
 
-## Quick verdict
+1. **Claim Business Hub as a free baseline.** OpenAI says it does not directly boost organic rankings.
+2. **Need scheduled multi-engine reports?** Size a hosted tracker to your prompts and engines. Ask the Trap One questions.
+3. **Need to know why you lose prompts?** Require verbatim answers, cited URLs, and separate mention and link counts.
 
-### Pick OpenGEO when citation proof, fixes, and local ownership matter
-- You want the **verbatim saved answer and every exact cited URL**, not just a black-box visibility percentage.
-- You want **before/after page copy diffs and cited third-party outreach targets** you can ship today — without a $95–$495+/mo subscription.
-- **MIT open-source & local-first:** prompts, raw captures, and API keys stay in local SQLite on your machine. Nothing is auto-published without your approval.
+Page edits take days or weeks to move AI answers. Judge on re-tests.
 
-### Pick a hosted SaaS when you want managed daily sweeps across 5–10 engines
-- **Profound** fits enterprise marketing teams that want custom SOC 2 cloud workspaces, up to 10 answer engines, and CMS-integrated AI Marketer agents.
-- **Otterly.AI** and **Peec AI** fit teams and agencies that want scheduled daily tracking, unlimited seats, and hands-off client reporting without running Node.js locally.
-- **Semrush AI Visibility Toolkit** fits teams already running Semrush who want 25 daily AI prompts bundled inside their existing SEO suite.
+## 6. Where OpenGEO Fits
 
-## Who should pick which?
+OpenGEO covers step 3 of the checklist, free. Claims below match the public MIT source.
 
-- **OpenGEO** (Local-first · MIT · $0 license) — **Best for:** B2B SaaS growth leads, indie founders, docs owners, and technical SEOs who need real browser citation proof and concrete fixes on their own machine. *Trade-off:* You run it locally with Node.js 24 and your own API key, and it intentionally focuses on ChatGPT and Google AI Overviews rather than 10 engines.
-- **Profound** (Enterprise AI marketing · Custom) — **Best for:** Enterprise marketing orgs operationalizing multi-engine AEO with CMS agent workflows. *Trade-off:* Enterprise custom contracts and AI Marketer credits put it out of reach for lean SaaS teams.
-- **Otterly.AI** (Hosted SaaS · from $29/mo) — **Best for:** Solo marketers and small teams wanting simple scheduled prompt monitoring with unlimited seats. *Trade-off:* The $29 Lite plan caps you at 15–16 prompts on 4 engines, so broader coverage requires the $189 or $489 tiers.
-- **Peec AI** (Hosted SaaS · from $95/mo) — **Best for:** SEO managers and agencies focused on Visibility, Position, and Sentiment trend lines across unlimited users. *Trade-off:* Starter covers 50 prompts on 3 chosen models and focuses on analytics rather than page-level rewrite diffs.
-- **Semrush AI Visibility Toolkit** (Hosted add-on · $99/mo per domain) — **Best for:** Existing Semrush customers adding basic AI prompt checks next to classic SEO data. *Trade-off:* No free trial, 25 daily prompts per domain, and extra prompt packs add $60/mo.
-
-## Workflow comparison
-
-```mermaid
-flowchart LR
-  subgraph T["Hosted AI-visibility SaaS loop"]
-    T0["Sign up & pick monthly tier"] --> T1["Set prompt quota & tracked engines"] --> T2["Wait for scheduled cloud scores"] --> T3["Read visibility & position charts"]
-  end
-  subgraph O["OpenGEO local loop"]
-    O0["Capture real ChatGPT & Google AI in your browser"] --> O1["Save full answers & cited URLs to local SQLite"] --> O2["Inspect rival citations & draft before/after diffs"] --> O3["Ship changes & re-run the exact same prompts"]
-  end
+```bash
+npx skills add cooleryu/opengeo
 ```
 
-## What are the best alternatives to Profound for AI visibility?
+- **The whole workflow is open source.** Crawler and static HTML checks, capture, mention and link scoring, rival page comparison, and page diffs all ship in the MIT skill.
+- **It runs in your coding agent.** Claude Code, Codex, Antigravity, Cursor, or any agent with Node.js 22+. No extra LLM API key. Optional Node.js 24 dashboard at `http://localhost:4327`.
+- **Capture connects to fixes.** An isolated browser profile captures ChatGPT Temporary Chat and Google AI Overviews (not AI Mode). Unsupported edits get dropped, diffs land in your repo, and `verify` and `diff` re-test after deploy.
+- **You can start without installing.** Free 5-second check at https://getopengeo.com; full Notion audit at https://getopengeo.com/report.
 
-Profound is designed for enterprise teams with custom contracts, up to 10 engines, and AI Marketer CMS agents. For lean B2B SaaS teams and agencies, there are two clear paths:
+| Approach | Tools | Main output |
+| --- | --- | --- |
+| Hosted trackers ($29-$495+/mo) | Profound, Otterly.AI, Peec AI, Semrush | Scheduled trend dashboards |
+| Official console | ChatGPT Business Hub | Card control, aggregate counts |
+| Self-hosted dashboards | Elmo, Limelit Open | Tracking on your own server |
+| API scheduler | Gego | Scheduled API prompt runs |
+| Playbook pack | OpenAEO | Knowledge base, manual paste |
+| Coding-agent skill | OpenGEO | Capture linked to page diffs and re-tests |
 
-- **Hosted self-serve alternatives:** Otterly.AI ($29 / $189 / $489 per month), Peec AI ($95 / $245 / $495 per month), and Semrush AI Visibility Toolkit ($99/mo per domain).
-- **Open-source local alternative:** **OpenGEO** (MIT, $0 license). Run locally with Node.js 24, capture live ChatGPT and Google AI Overview answers from your browser, inspect every cited URL, and ship before/after rewrites with no prompt quota or seat pricing.
+Profound's CMS agents draft inside its own platform. Nothing else here writes diffs into your repo.
 
-## What are the best AI visibility tools for tracking brand mentions?
-
-Choose based on whether you need **scheduled multi-engine reporting** or **evidence-to-fix execution**:
-
-- For hands-off daily dashboards across 4–10 models and client reporting, **Profound**, **Otterly.AI**, **Peec AI**, and **Semrush AI Visibility** are the leading hosted options.
-- For diagnosing *why* ChatGPT or Google AI skips your product — reading the verbatim answer, auditing every third-party list and Reddit thread AI cited, and drafting concrete fixes — **OpenGEO** gives you the complete local loop for free.
-
-## How can I track whether ChatGPT mentions my brand?
-
-Start with 4–8 non-branded buyer questions (such as *"best [category] software for [ICP]"* and *"alternatives to [top rival]"*) rather than only searching your own brand name. Hosted trackers check these prompts on a cloud schedule. **OpenGEO** runs the exact same list in your local browser on ChatGPT and Google AI Overviews, keeps verbatim answer text and cited URLs in local SQLite, tracks brand mentions separately from official-site citations, and lets you re-run the same list after publishing fixes.
-
-## Are there open-source tools for AI search visibility tracking?
-
-Yes — open-source projects include **OpenGEO (MIT)**, Elmo, and Gego. Many lightweight trackers call raw model APIs, which often differ from the web-grounded consumer ChatGPT and Google AI Overview answers real buyers see. OpenGEO runs with Node.js 24 + SQLite (no Docker required), captures real browser answers, and pairs monitoring with before/after page diffs and cited outreach lists.
-
-## How do I compare my brand's AI visibility against competitors?
-
-Lock one consistent buyer prompt set — including *"alternatives to [competitor]"* and category comparison prompts — and re-run the exact same list after each round of page and outreach updates. OpenGEO keeps the saved answer text, competitor mentions, and cited third-party URLs in one view so you can see whether your official site, a competitor blog, or a roundup post won the citation.
+Skip OpenGEO if your team does not use coding agents, needs Google AI Mode, or wants hands-off cloud scheduling across 10 engines. Pick a hosted tracker or Elmo.
