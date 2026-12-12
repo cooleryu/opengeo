@@ -6,25 +6,35 @@
 
 ### 看看 ChatGPT 和 Google AI 推不推荐你的产品、为什么推荐了竞品，以及具体该怎么改。
 
-免费开源（MIT）的 **Cursor / Claude Code / Codex** 技能插件，附带可选本地看板。不用订阅，也不用另配 API Key。
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111827?style=flat-square" alt="MIT 开源协议" /></a>
+  <a href="https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check"><img src="https://img.shields.io/badge/skills.sh-ai--search--visibility--check-0f766e?style=flat-square" alt="skills.sh" /></a>
+  <img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81-Cursor%20%7C%20Claude%20Code%20%7C%20Codex-334155?style=flat-square" alt="支持工具" />
+  <a href="https://getopengeo.com"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E6%B5%8B%E7%AB%99-getopengeo.com-2563eb?style=flat-square" alt="在线测站" /></a>
+</p>
 
-**[在线测站（免安装）](https://getopengeo.com)** · **[Notion.so 实测样板](https://getopengeo.com/report?lang=zh)** · **[skills.sh](https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check)** · **[English](README.md)**
+免费开源的 **Cursor / Claude Code / Codex** 技能插件，附带可选本地看板。不用订阅，也不用另配 API Key。
+
+**[在线测站（免安装）](https://getopengeo.com)** · **[Notion.so 实测样板](https://getopengeo.com/report?lang=zh)** · **[English](README.md)**
 
 </div>
 
+---
+
 ## 30 秒上手
 
-1. 安装一次技能插件：
+**1. 安装一次技能插件**
 
 ```bash
 npx skills add cooleryu/opengeo
 ```
 
-2. 直接对 **Cursor**、**Claude Code** 或 **Codex** 说：
+**2. 直接对 Cursor、Claude Code 或 Codex 说**
 
 > `帮我查一下 https://yourdomain.com 在 ChatGPT 和 Google AI 里能不能被推荐`
 
-*纯本地运行，会自动开一个干净的独立浏览器窗口，绝不碰你日常使用的 Chrome，未经你同意也不会改动任何代码。*
+> [!TIP]
+> 纯本地运行，会自动开一个干净的独立浏览器窗口。绝不碰你日常使用的 Chrome，未经你同意也不会改动任何代码。
 
 https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
 
@@ -32,22 +42,46 @@ https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
   <em>45 秒产品演示 · <a href="https://getopengeo.com">先免安装在线测站</a> · <a href="https://getopengeo.com/report?lang=zh">浏览 Notion.so 实测样板</a></em>
 </p>
 
+---
+
 ## 跑完你能拿到什么
 
-1. **10 秒网页体检。** 先快速查清 AI 爬虫有没有被意外挡住，以及定价等关键信息有没有藏在 JavaScript 后面导致 AI 读不到。
-2. **真实的 ChatGPT 和 Google AI 回答。** 用你电脑上的真实浏览器跑买家会问的问题（不是调 API 瞎猜），清楚告诉你有没有提到你、有没有挂你官网链接、以及 AI 改推了哪些竞品。
-3. **竞品赢在哪里，砍掉没用的 SEO 废话。** 直接读 AI 实际引用的竞品页面并和你的页面逐项对比，自动筛掉连赢家都没做的无用建议。
-4. **能直接审核的改稿和复测。** 给出具体的页面与文案修改方案由你确认（同时标出你漏掉的第三方对比榜单），上线后帮你检查线上页面是否改到位，过阵子拿同一批问题复测看真实变化。
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>1. 10 秒网页体检</strong><br><br>
+      先快速查清 AI 爬虫有没有被挡住，以及定价等关键信息有没有藏在 JavaScript 后面导致 AI 读不到。
+    </td>
+    <td width="50%" valign="top">
+      <strong>2. 真实的 ChatGPT 与 Google AI 回答</strong><br><br>
+      用真实浏览器跑买家会问的问题（不是调 API 瞎猜），清楚展示有没有提到你、挂没挂官网链接、以及谁赢了。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>3. 拆解被引用竞品，砍掉 SEO 废话</strong><br><br>
+      把 AI 实际引用的竞品页和你的页面逐项对比，自动筛掉连赢家都没做的无用建议。
+    </td>
+    <td width="50%" valign="top">
+      <strong>4. 可审核的改稿与上线复测</strong><br><br>
+      给出具体页面改稿和缺失的对比榜单，上线后帮你检查是否改到位，过阵子原题复测看真实变化。
+    </td>
+  </tr>
+</table>
 
 ## 为什么用 OpenGEO？
 
-* **免费开源、纯本地（MIT）**，替代每个月 100 到 500 美元的黑盒 AI 可见性付费工具。
-* **真回答、免手动复制**，不靠和网页版差异很大的模型 API，也不用花一小时自己开无痕窗口一条条复制粘贴。
-* **拿引用证据说话，不堆空泛清单**，动代码前你能看到每一条完整回答和每一个原始来源网址。
+| 与其用... | OpenGEO 直接给你... |
+| --- | --- |
+| **每月 100 到 500 美元的黑盒付费看板** | MIT 免费开源，全部运行在你自己的电脑上 |
+| **和网页版不一致的模型 API 或手动复制粘贴** | 在独立浏览器里自动抓真实 ChatGPT 与 Google AI 回答 |
+| **空泛的通用 SEO 检查清单** | 完整保存的回答原文、引用竞品链接和基于证据的改稿 |
+
+---
 
 ## 可选本地看板
 
-如果除了技能插件，还想要保存历史记录和可视化界面，可以在本地启动 Web 应用（需 Node.js 24）：
+如果除了技能插件，还想要保存历史记录和可视化看板，可以在本地启动 Web 应用（需 Node.js 24）：
 
 ```bash
 git clone https://github.com/cooleryu/opengeo.git && cd opengeo
@@ -55,41 +89,76 @@ npm install
 npm run dev
 ```
 
-打开 `http://localhost:4327`。本地看板启动后，上面的技能插件会自动把采集结果同步进去，依然不需要额外 API Key。
+打开 `http://localhost:4327`。本地看板启动后，上面的技能插件会自动把结果同步进去，依然不需要额外 API Key。
 
-![OpenGEO 概览页：分开统计品牌提及与官网引用、展示 ChatGPT 与 Google 对比以及客户常问问题列表](docs/images/overview.png)
+<p align="center">
+  <img src="docs/images/overview.png" alt="OpenGEO 概览页：分开统计品牌提及与官网引用、展示 ChatGPT 与 Google 对比以及客户常问问题列表" width="100%" />
+  <br>
+  <em>概览看板：把 ChatGPT 和 Google 的品牌提及与官网引用分开统计，所有买家问题一目了然。</em>
+</p>
 
-*概览看板：把 ChatGPT 和 Google 的品牌提及与官网引用分开统计，所有买家问题一目了然。*
+<p align="center">
+  <img src="docs/images/question-answer.png" alt="OpenGEO 问题详情：展示买家原始提问、ChatGPT 与 Google AI 完整回答、有没有提到你和挂你官网链接以及同题被推荐竞品" width="100%" />
+  <br>
+  <em>点开任意问题即可查看完整回答原文、有没有提到你和挂你官网链接，以及被推荐的竞品清单。</em>
+</p>
 
-![OpenGEO 问题详情：展示买家原始提问、ChatGPT 与 Google AI 完整回答、有没有提到你和挂你官网链接以及同题被推荐竞品](docs/images/question-answer.png)
-
-*点开任意问题即可查看 ChatGPT 或 Google AI 完整回答原文、有没有提到你和挂你官网链接，以及被推荐的竞品清单。*
+---
 
 ## 技术细节与常见问题
 
 <details>
-<summary>底层原理（爬虫检查、真实浏览器采集、证据复核）</summary>
+<summary><strong>底层原理</strong></summary>
 
-1. **10 秒就绪检查**：抓取公开页面和 `robots.txt`，检查四大 AI 搜索爬虫（`OAI-SearchBot`、`Googlebot`、`PerplexityBot`、`Claude-SearchBot`）、WAF/403 拦截、静态 HTML 缺口（隐藏价格、纯 JS 内容、`noindex`、canonical）以及首屏表达清晰度。不依赖浏览器，任意环境可跑。
-2. **真实浏览器采集**：通过本地 CDP 驱动你电脑上已安装的 Chrome、Edge、Chromium 或 Brave，在 ChatGPT Temporary Chat 和 Google AI Overviews 中实测买家问题。遇到登录或人机验证自动暂停交给用户。
-3. **静态与渲染页面对照**：同时对比你和被引用竞品页面的原始 HTML 与 JS 渲染后 HTML。
-4. **独立 6 项证据复核**：仅对照保存下来的原始回答和页面快照审核候选建议，剔除无证据结论和低收益改动（例如被引用赢家都没写 Schema 时，不再让你盲目补 Schema）。
-5. **上线验收与同题复测**：发布后对线上 URL 跑实测校验（`verify`），后续复测按完全相同的问题逐题对比（`diff`）。
+<br>
 
-不想使用 `npx skills`？可直接克隆仓库，让 Agent 读取 [plugin/skills/ai-search-visibility-check/SKILL.md](plugin/skills/ai-search-visibility-check/SKILL.md)。
+| 阶段 | 具体执行内容 |
+| --- | --- |
+| **1. 10 秒站检** | 检查公开页与 `robots.txt` 对四大 AI 搜索爬虫（`OAI-SearchBot`、`Googlebot`、`PerplexityBot`、`Claude-SearchBot`）的放行情况、WAF/403 拦截、静态 HTML 缺口、`noindex` 与 canonical。 |
+| **2. 浏览器采集** | 通过本地 CDP 驱动你桌面端的 Chrome、Edge、Chromium 或 Brave 跑 ChatGPT Temporary Chat 与 Google AI Overviews，遇登录或验证自动暂停交给用户。 |
+| **3. 竞品页对比** | 同时读取你与被引用竞品页面的原始 HTML 和 JS 渲染后 HTML，定位明文事实差距。 |
+| **4. 独立复核** | 仅对照保存的原始回答与页面快照过 6 项独立复核，过滤无证据结论与无用改动。 |
+| **5. 验收与复测** | 上线后对线上 URL 跑实测校验（`verify`），后续按完全相同的问题对比两轮变化（`diff`）。 |
+
+> [!NOTE]
+> 不想使用 `npx skills`？可直接克隆本仓库，让 Agent 读取 [plugin/skills/ai-search-visibility-check/SKILL.md](plugin/skills/ai-search-visibility-check/SKILL.md)。
 
 </details>
+
+<br>
 
 <details>
-<summary>运行环境、支持引擎与隐私说明</summary>
+<summary><strong>运行环境与支持的 AI 引擎</strong></summary>
 
-* **运行环境**：技能脚本只需 **Node.js 22+**、零 npm 依赖（支持 Cursor、Claude Code、Codex 与 Antigravity）。第 1 步网页检查支持任意环境（含 SSH/CI）；浏览器自动采集需要 macOS、Linux 或 Windows 桌面图形环境及 Chrome、Edge、Chromium 或 Brave。可选本地看板需要 **Node.js 24**。
-* **支持的 AI 引擎**：自动采集覆盖 **ChatGPT**（Temporary Chat）与 **Google AI Overviews**（常规搜索结果顶部的 AI 摘要框；Google AI Mode 对话标签页暂不自动采集）。Gemini、Perplexity、Copilot 可在本地看板中手动粘贴回答与链接进行分析。
-* **隐私与浏览器安全**：所有回答、页面快照与本地历史仅保存在你自己的电脑上，不上传任何 OpenGEO 服务器。技能插件（`~/.opengeo-check/profile`）与本地看板（`data/browser-profile/`）各自使用独立的隔离浏览器配置，绝不打开你日常使用的 Chrome；暂停时完成的登录态只存在该隔离目录中，删除即可清空。
-* **免额外 API Key 说明**：通过 Coding Agent 驱动时直接复用你现有的 Agent 会话；只有当你不通过 Coding Agent、选择直接在本地 Web 界面里跑分析时，才需要在设置页填入可选的模型服务商 Key。
-* **使用边界**：AI 回答存在随机波动，Google AI Overviews 也并非每题必出。OpenGEO 绝不绕过登录墙或人机验证；如果你需要云端定时自动扫几百个词、完全不在本地跑，付费云端 SaaS 会更合适。
+<br>
+
+| 项目 | 说明 |
+| --- | --- |
+| **技能插件** | **Node.js 22+**、零 npm 依赖（支持 Cursor、Claude Code、Codex、Antigravity）。 |
+| **浏览器采集** | 需要带图形界面的桌面环境（macOS / Linux / Windows）及 Chrome、Edge、Chromium 或 Brave；第 1 步站检支持含 SSH/CI 在内的任意环境。 |
+| **本地看板** | **Node.js 24** 与 npm（无需 Docker，无需云端账号）。 |
+| **AI 引擎** | 自动采集覆盖 **ChatGPT**（Temporary Chat）与 **Google AI Overviews**（Google AI Mode 对话页暂不自动采集）；Gemini、Perplexity、Copilot 可在本地应用中手动粘贴分析。 |
+| **不太适合** | 需要云端定时自动扫几百个词、完全不在本地跑工具的场景（付费云端 SaaS 会更省事）。 |
 
 </details>
+
+<br>
+
+<details>
+<summary><strong>隐私、浏览器安全与 API Key 说明</strong></summary>
+
+<br>
+
+| 关注点 | 保障方式 |
+| --- | --- |
+| **数据留本地** | 所有回答、页面快照与本地历史只存在你自己电脑上，绝不上传至任何 OpenGEO 服务器。 |
+| **独立浏览器配置** | 技能插件（`~/.opengeo-check/profile`）与本地看板（`data/browser-profile/`）均使用隔离目录，绝不打开日常 Chrome；随时删目录即可清空登录态。 |
+| **API Key** | 通过 Coding Agent 驱动无需额外 API Key；只有在不通过 Agent、直接在本地 Web 界面跑分析时，才需要设置页里的可选服务商 Key。 |
+| **人工确认** | 绝不绕过人机验证或登录墙，未经你确认绝不修改或发布仓库里的任何文件。 |
+
+</details>
+
+---
 
 ## 文档与反馈
 
