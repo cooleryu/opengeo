@@ -1,38 +1,53 @@
 <div align="center">
 
-<p align="center"><img src="docs/images/opengeo-logo.png" width="80" height="80" alt="OpenGEO" /></p>
+<p align="center"><img src="docs/images/opengeo-logo.png" width="72" height="72" alt="OpenGEO" /></p>
 
 # OpenGEO
 
-### 看清 AI 搜索怎么回答你的产品，把缺口改成能上线的好内容。
+### 看看 ChatGPT 和 Google AI 推不推荐你的产品、为什么推荐了竞品，以及具体该怎么改。
 
-**ChatGPT 推荐了竞品却没提你，Google AI Overview 把你的功能说岔了，回答底下引了好几篇合集贴偏偏没有你官网。**<br>
-把客户真会打出来的问法在 AI 搜索里跑一遍，完整存下回答原文和挂出来的参考网页，<br>
-拆解赢家页面怎么写的，对照原稿直接写出配套改稿，上线后再回原题复测变化。
+免费开源（MIT）的 **Cursor / Claude Code / Codex** 技能插件，附带可选本地看板。不用订阅，也不用另配 API Key。
 
-OpenGEO 是一个开源、运行在你自己电脑上的 AI 搜索可见性工具（MIT 协议，基于 Node.js 24）：在你自己的浏览器会话里采集真实的 ChatGPT 与 Google AI Overview 回答，分清「提到品牌」和「引用官网」，并对照被引用竞品页面基于真实事实给出针对性改稿策略。免月费、无云端账号，可直接复用现有的 Claude Code、Codex 或 Antigravity 免额外模型 API Key 运行，也支持在设置中按需自配 API Key。
-
-**[在线演示官网](https://getopengeo.com)** · **[竞品对比（Profound / Otterly / Peec）](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md)** · **[快速开始](#快速开始)** · **[适合你吗](#opengeo-适合你吗)** · **[工作方式](#工作方式)** · **[核心功能](#核心功能)** · **[文档](#文档)** · **[隐私与费用](#隐私与费用)** · **[English](README.md)**
+**[在线测站（免安装）](https://getopengeo.com)** · **[Notion.so 实测样板](https://getopengeo.com/report?lang=zh)** · **[skills.sh](https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check)** · **[English](README.md)**
 
 </div>
 
-https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
+## 30 秒上手
 
-<p align="center">
-  <em>45 秒产品介绍（真实浏览器采集、竞品引用对比、基于事实的改稿，免 API Key） · <a href="https://getopengeo.com">免费 5 秒体检</a> · <a href="https://getopengeo.com/report">在线互动报告（免登录）</a></em>
-</p>
-
-## 快速开始
-
-**在 Claude Code / Cursor / Codex 中 1 分钟快速体检（免 `npm install`、免额外 API Key）：**
+1. 安装一次技能插件：
 
 ```bash
 npx skills add cooleryu/opengeo
 ```
 
-该命令安装独立的 `ai-search-visibility-check` 技能（`plugin/skills/ai-search-visibility-check`）。装完前 10 秒即可免登录完成 `robots.txt` AI 搜索爬虫通行检测（`OAI-SearchBot`、`Googlebot`、`PerplexityBot`、`Claude-SearchBot`）、10 项静态 HTML 就绪度硬检与首屏清晰度挑刺；接着直接用你本机 Chrome/Edge（Node.js 22+）实测 1～3 道真实买家问题，分清品牌提及与官网引用，把你的页面和被引用赢家页面放进独立 6 项复核清单（`references/critic.md`）筛掉误报，并支持改完上线后一键 live 验收（`verify`）与复测战绩对比（`diff`）。如果你同时在本地运行下方的完整应用，该技能会自动探测 `http://127.0.0.1:4327`，零额外模型 API Key 直接驱动 SQLite 历史库与总览、问题监测、竞品对照三张看板。
+2. 直接对 **Cursor**、**Claude Code** 或 **Codex** 说：
 
-**完整本地应用**（Node.js 24 与 npm；无需 Docker，无需服务器）：
+> `帮我查一下 https://yourdomain.com 在 ChatGPT 和 Google AI 里能不能被推荐`
+
+*纯本地运行，会自动开一个干净的独立浏览器窗口，绝不碰你日常使用的 Chrome，未经你同意也不会改动任何代码。*
+
+https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
+
+<p align="center">
+  <em>45 秒产品演示 · <a href="https://getopengeo.com">先免安装在线测站</a> · <a href="https://getopengeo.com/report?lang=zh">浏览 Notion.so 实测样板</a></em>
+</p>
+
+## 跑完你能拿到什么
+
+1. **10 秒网页体检。** 先快速查清 AI 爬虫有没有被意外挡住，以及定价等关键信息有没有藏在 JavaScript 后面导致 AI 读不到。
+2. **真实的 ChatGPT 和 Google AI 回答。** 用你电脑上的真实浏览器跑买家会问的问题（不是调 API 瞎猜），清楚告诉你有没有提到你、有没有挂你官网链接、以及 AI 改推了哪些竞品。
+3. **竞品赢在哪里，砍掉没用的 SEO 废话。** 直接读 AI 实际引用的竞品页面并和你的页面逐项对比，自动筛掉连赢家都没做的无用建议。
+4. **能直接审核的改稿和复测。** 给出具体的页面与文案修改方案由你确认（同时标出你漏掉的第三方对比榜单），上线后帮你检查线上页面是否改到位，过阵子拿同一批问题复测看真实变化。
+
+## 为什么用 OpenGEO？
+
+* **免费开源、纯本地（MIT）**，替代每个月 100 到 500 美元的黑盒 AI 可见性付费工具。
+* **真回答、免手动复制**，不靠和网页版差异很大的模型 API，也不用花一小时自己开无痕窗口一条条复制粘贴。
+* **拿引用证据说话，不堆空泛清单**，动代码前你能看到每一条完整回答和每一个原始来源网址。
+
+## 可选本地看板
+
+如果除了技能插件，还想要保存历史记录和可视化界面，可以在本地启动 Web 应用（需 Node.js 24）：
 
 ```bash
 git clone https://github.com/cooleryu/opengeo.git && cd opengeo
@@ -40,107 +55,45 @@ npm install
 npm run dev
 ```
 
-打开 [http://127.0.0.1:4327](http://127.0.0.1:4327)。可直接通过 Claude Code、Codex 或 Antigravity 免额外模型 API Key 驱动建项、采集与看板更新，也可在设置里按需自配模型 API Key（详见[隐私与费用](#隐私与费用)）。
+打开 `http://localhost:4327`。本地看板启动后，上面的技能插件会自动把采集结果同步进去，依然不需要额外 API Key。
 
-不想手动敲命令？直接把 `https://github.com/cooleryu/opengeo` 发给 Claude Code、Cursor、Codex 或 Antigravity，让它按仓库说明帮你装好依赖、启动服务并打开页面。想先看清每个界面做什么，直接看 [快速上手指南](docs/getting-started.zh-CN.md)。
+![OpenGEO 概览页：分开统计品牌提及与官网引用、展示 ChatGPT 与 Google 对比以及客户常问问题列表](docs/images/overview.png)
 
-**启动后的三步闭环：**
+*概览看板：把 ChatGPT 和 Google 的品牌提及与官网引用分开统计，所有买家问题一目了然。*
 
-1. **生成核心问题清单**：读完公开页后，OpenGEO 会推导出客户常问的几类问题并精选核心题；你可以随时微调或补充真实买家问法。
-2. **采一轮回答并审改稿**：看清哪些问题漏掉了你，展开改前/改后对照逐篇审阅，只采用合适的草稿。
-3. **上线后原题复测**：内容上线后回到应用登记（或直接同步仓库文档到 GitHub），过阵子拿同一道题复测，前后两次记录留在同一条时间线上。
+![OpenGEO 问题详情：展示买家原始提问、ChatGPT 与 Google AI 完整回答、有没有提到你和挂你官网链接以及同题被推荐竞品](docs/images/question-answer.png)
 
-## OpenGEO 适合你吗？
+*点开任意问题即可查看 ChatGPT 或 Google AI 完整回答原文、有没有提到你和挂你官网链接，以及被推荐的竞品清单。*
 
-OpenGEO 写给独立 SaaS 团队、文档负责人和开源作者：把每一次真实回答原文和模型引用的网页摊开，让你先看到赢家凭什么被选中，再决定下一篇内容改什么，而不是只盯着一个抽象的曝光得分。
+## 技术细节与常见问题
 
-- **每条结论都挂回原始回答核对**：正文里提没提到品牌、来源里引没引到官网，各自独立判定，点开就能看到回答原文与 URL；正文没写就不算「已提及」。
-- **不仅给诊断建议，直接交付配套改稿**：针对缺口先去读取真正被引用的外部网页结构，再一次规划 1～3 篇互补改稿，改前改后同屏对照。
-- **按篇单独采用，不强迫批量发布**：每篇都经核对把关，由你逐篇决定「采用」或「暂不采用」；不采用的稿件绝不改动仓库或线上内容。
-- **项目资料、回答原文与接口密钥留在本地**：所有数据存在本机目录，仓库不上传任何隐私，用哪家模型也完全由你指定。
+<details>
+<summary>底层原理（爬虫检查、真实浏览器采集、证据复核）</summary>
 
-### 与其他 GEO 工具的区别
+1. **10 秒就绪检查**：抓取公开页面和 `robots.txt`，检查四大 AI 搜索爬虫（`OAI-SearchBot`、`Googlebot`、`PerplexityBot`、`Claude-SearchBot`）、WAF/403 拦截、静态 HTML 缺口（隐藏价格、纯 JS 内容、`noindex`、canonical）以及首屏表达清晰度。不依赖浏览器，任意环境可跑。
+2. **真实浏览器采集**：通过本地 CDP 驱动你电脑上已安装的 Chrome、Edge、Chromium 或 Brave，在 ChatGPT Temporary Chat 和 Google AI Overviews 中实测买家问题。遇到登录或人机验证自动暂停交给用户。
+3. **静态与渲染页面对照**：同时对比你和被引用竞品页面的原始 HTML 与 JS 渲染后 HTML。
+4. **独立 6 项证据复核**：仅对照保存下来的原始回答和页面快照审核候选建议，剔除无证据结论和低收益改动（例如被引用赢家都没写 Schema 时，不再让你盲目补 Schema）。
+5. **上线验收与同题复测**：发布后对线上 URL 跑实测校验（`verify`），后续复测按完全相同的问题逐题对比（`diff`）。
 
-| 你在对比的方案 | 它停在哪里 | OpenGEO 多做了什么 |
-| --- | --- | --- |
-| 按月订阅的云端看板（Otterly.AI、Profound、Peec AI） | 收月费，给出一份按题统计的曝光趋势与声量评分 | 同样跑核心问题清单，但每条结论都能点回保存的完整回答与具体引用网址 |
-| 自托管监测与爬虫器（Elmo、Gego、Limelit Open、OneGlanse、GEO/AEO Tracker） | 要么只通过模型 API 提问而不是真实消费者网页，要么依赖较重的 Docker 或付费爬虫栈且只停留在统计榜单 | 在你自己的浏览器会话里采集真实的 ChatGPT 与 Google AI Overview 回答，完整保存原文并抽出全部引用网址与竞品 |
-| 页面规则检查工具（robots.txt、llms.txt、Schema 校验） | 只告诉你自家页面缺了哪些技术标签 | 直接去读模型已经引用的高排名网页骨架，对比你的页面缺口后直接起草可发布的新版本 |
+不想使用 `npx skills`？可直接克隆仓库，让 Agent 读取 [plugin/skills/ai-search-visibility-check/SKILL.md](plugin/skills/ai-search-visibility-check/SKILL.md)。
 
-**不太适合的情况**：如果你只需要每天自动巡检上百个关键词、开箱直接收趋势周报，不希望配置自己的接口密钥，也不想在网页端补录回答，按月付费的托管平台会省事得多。如果你更在乎搞清楚 AI 到底引了谁的网页、证据留在自己手里、并且顺手拿到改稿，OpenGEO 更合拍。
+</details>
 
-## 工作方式
+<details>
+<summary>运行环境、支持引擎与隐私说明</summary>
 
-整个闭环只有四步：问题进去，真实回答与引用出来，拆解赢家结构后写出改稿，上线再用原题复查。中间每份证据与草稿都留在你的电脑上。
+* **运行环境**：技能脚本只需 **Node.js 22+**、零 npm 依赖（支持 Cursor、Claude Code、Codex 与 Antigravity）。第 1 步网页检查支持任意环境（含 SSH/CI）；浏览器自动采集需要 macOS、Linux 或 Windows 桌面图形环境及 Chrome、Edge、Chromium 或 Brave。可选本地看板需要 **Node.js 24**。
+* **支持的 AI 引擎**：自动采集覆盖 **ChatGPT**（Temporary Chat）与 **Google AI Overviews**（常规搜索结果顶部的 AI 摘要框；Google AI Mode 对话标签页暂不自动采集）。Gemini、Perplexity、Copilot 可在本地看板中手动粘贴回答与链接进行分析。
+* **隐私与浏览器安全**：所有回答、页面快照与本地历史仅保存在你自己的电脑上，不上传任何 OpenGEO 服务器。技能插件（`~/.opengeo-check/profile`）与本地看板（`data/browser-profile/`）各自使用独立的隔离浏览器配置，绝不打开你日常使用的 Chrome；暂停时完成的登录态只存在该隔离目录中，删除即可清空。
+* **免额外 API Key 说明**：通过 Coding Agent 驱动时直接复用你现有的 Agent 会话；只有当你不通过 Coding Agent、选择直接在本地 Web 界面里跑分析时，才需要在设置页填入可选的模型服务商 Key。
+* **使用边界**：AI 回答存在随机波动，Google AI Overviews 也并非每题必出。OpenGEO 绝不绕过登录墙或人机验证；如果你需要云端定时自动扫几百个词、完全不在本地跑，付费云端 SaaS 会更合适。
 
-```mermaid
-flowchart LR
-    A["写下客户真会搜索的问题"] --> B["逐平台提问并存下完整回答与引用网页"]
-    B --> C["挑出没提你或没引你官网的问题"]
-    C --> D["拆解被引用的赢家网页并生成配套改稿"]
-    D --> E["由你确认上线并用同一道题复测"]
-    E --> C
-```
+</details>
 
-![OpenGEO 概览页：顶部独立统计 AI 回答提及与官网引用，中间给出核心短板诊断，下方逐题展示各平台结果](docs/images/overview.png)
+## 文档与反馈
 
-*概览界面 — 品牌提及与官网引用分开呈现，中间卡片直观汇总待办改进突破口，下方列表逐题可回溯原文*
+* [Skill 完整规范 (EN)](plugin/skills/ai-search-visibility-check/SKILL.md) · [本地应用指南](docs/getting-started.zh-CN.md) · [对比 Profound / Otterly / Peec (EN)](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md) · [接口与数据契约 (EN)](docs/API/OPENGEO-CONTRACTS.md) · [English](README.md)
+* Bug 反馈或功能建议：[提交 Issue](https://github.com/cooleryu/opengeo/issues/new)。由 [cooleryu](https://github.com/cooleryu) 维护。
 
-## 核心功能
-
-### 买家问题与逐题原文留证
-
-核心英文买家问题统一放在同一份清单里管理，覆盖 ChatGPT 与 Google。跑完一轮后，点开任意一道题，回答详情里并排呈现「本次问法原句」、「AI 完整回答正文」、「抽出的竞品名单」以及每个条目的来源判定。把某家竞品设成主要对照，同一道题、同一种语言、同一个平台之间一眼分清差距来源。
-
-| 回答详情里的每一栏 | 帮你拍板的事 |
-| --- | --- |
-| 本次问法原句 | 每次复测保持一字不差，变化才说明改写真的生效 |
-| 完整回答原文 | 正文提没提品牌按原文核验，不再盲信评分表 |
-| 所有引用网页与竞品名单 | 看清今天到底是谁的哪几篇文章赢下了这道题 |
-| 与竞品同题对照 | 分清是「整个品类没人做这题」，还是「竞品某篇踩中了结构」 |
-
-![OpenGEO 回答详情页：同一道题下并排查看原始提问、模型完整回答以及被提名的竞品清单](docs/images/question-answer.png)
-
-*回答详情 — 点开任意一道监测题，同时查看 Google 与 ChatGPT 的真实回答正文以及同题被推荐的竞品*
-
-### 赢家网页拆解、改前改后对照与单篇采用
-
-发现某道题漏掉你后，OpenGEO 会先探测模型真正引用的外部页面——拆解它们用什么 H2 标题、首段怎么下定义、对比表怎么排——随后一次规划 1～3 篇角度互补的改稿，而不是把同一句话换着词写三遍。每篇展开都可对比「修改前原文」与「修改后新稿」，还可按需生成中文对照版本方便中文母语快速审阅核对；应用绝不替你私自发布任何内容。
-
-![OpenGEO 行动计划：顶部列出配套改进清单，正文提供改前改后对照与中文对照审阅，右下角按篇确认推送](docs/images/improvement-tracking.png)
-
-*行动计划 — 逐篇审阅英语原稿与中文对照版，确认后再单独发布或把仓库文档一键同步到 GitHub*
-
-### 支持的平台
-
-| 平台 | 采集方式 | 你能核对到的证据 |
-| --- | --- | --- |
-| ChatGPT、Google AI Overview | 在界面一键启动你本机的已登录浏览器会话，按接近真人的节奏跑完问题清单 | 真实登录用户看到的完整回答正文、提及情况与提取出的引用来源；若 Google 中途弹出人机验证，暂停交回给你本人确认后继续 |
-| 无痕窗口手动补录（备选） | 自己在无痕窗口按原题提问，并粘贴完整回答与引用来源链接 | 与浏览器采集统一汇入同一个项目库，按同一套标准核对品牌提及与前后对比 |
-
-不同会话返回的答案并不总是一致，Google AI Overview 也并非每题必出。应用一律按你这一轮真正采到的那一版原件做判断，因此前后复测只要守住同一入口就有参考价值。
-
-## 文档
-
-| 文档 | 内容 |
-| --- | --- |
-| [快速上手指南](docs/getting-started.zh-CN.md) | 从装好服务、创建项目、跑第一轮回答到原题复测的完整步骤 |
-| [接口与数据契约](docs/API/OPENGEO-CONTRACTS.md) | 各个界面的数据结构与本地接口说明，适合做二次开发时查阅 |
-| [Agent 提示词说明](skills/README.md) | 内置 Agent 如何生成问题、诊断差距并撰写改稿 |
-| [English README](README.md) | 本页面的英文版 |
-
-## 隐私与费用
-
-项目资料、采集下来的 AI 回答、以及你填写的模型接口密钥都只保存在你自己的电脑上，这个仓库不会把它们上传到任何第三方服务器。没有月费、没有按席位收费，也不需要托管账号，固定成本为 0。平时翻看历史回答、对比前后记录、阅读改稿本身不花钱；只有当你主动发起产品分析、采集回答、生成改进方案或原题复测时，应用才会用你自己的密钥向所选模型服务商发请求并产生对应账单。
-
-回答是在你自己的浏览器里采集的，不经过付费搜索接口；但每保存一条回答（每道题在每个平台各算一条），通常都要调用 2～3 次模型：先读懂回答页面（页面还没加载完时每次多读一遍），再核对回答有没有提到你、有没有引用你的网站。N 道题在 ChatGPT 与 Google 各跑一轮就是 2N 条回答，大约 4N～6N 次模型调用，按服务商价格计费。
-
-想先低成本试试：用「1 分钟快速检查」在 Google AI 概览问 1 道题，无需登录，看清它记录了什么，再跑完整一轮。
-
-## 反馈与维护
-
-使用中遇到问题、想增加新平台支持、或者对某个页面交互有建议，欢迎直接在 [Issues & Suggestions](https://github.com/cooleryu/opengeo/issues/new) 提出来，附上截图或保存的回答原文会更好定位。
-
-由 [cooleryu](https://github.com/cooleryu) 维护。
-
-OpenGEO 仓库位于 github.com/cooleryu/opengeo，与 Pupok462/open-geo、opengeo.work、同名 Chrome 扩展及 OSGeo OpenGeo Suite 无隶属关系。
+<sub>OpenGEO 维护于 github.com/cooleryu/opengeo，与 Pupok462/open-geo、opengeo.work、同名 Chrome 扩展及 OSGeo OpenGeo Suite 无隶属关系。</sub>
