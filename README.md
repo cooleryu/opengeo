@@ -12,14 +12,14 @@ OpenGEO runs the questions your customers actually type through ChatGPT and Goog
 
 Open source (MIT) and runs on your own machine with Node.js 24. No subscription, no seat pricing, no hosted account. Use it directly inside Claude Code, Codex, or Antigravity with no extra LLM API key, or configure an optional provider API key in Settings.
 
-**[Live Demo](https://getopengeo.com)** · **[90s Video (YouTube)](https://youtu.be/Dj8AopJg6SY)** · **[Compare vs Profound / Otterly / Peec](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md)** · **[Quick Start](#quick-start)** · **[Is OpenGEO for you](#is-opengeo-for-you)** · **[How it works](#how-it-works)** · **[Features](#features)** · **[Documentation](#documentation)** · **[Privacy & Cost](#privacy--cost)** · **[简体中文](README.zh-CN.md)**
+**[Live Demo](https://getopengeo.com)** · **[Compare vs Profound / Otterly / Peec](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md)** · **[Quick Start](#quick-start)** · **[Is OpenGEO for you](#is-opengeo-for-you)** · **[How it works](#how-it-works)** · **[Features](#features)** · **[Documentation](#documentation)** · **[Privacy & Cost](#privacy--cost)** · **[简体中文](README.zh-CN.md)**
 
 </div>
 
-https://github.com/user-attachments/assets/49595f80-6840-4854-a01b-7c04a91bfe61
+https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
 
 <p align="center">
-  <em>90-second walkthrough (live Notion audit + the local app) · Also on <a href="https://youtu.be/Dj8AopJg6SY">YouTube (1080p60)</a> · <a href="https://getopengeo.com/report">Interactive Notion report</a></em>
+  <em>45-second intro (real browser answers, rival page gaps, fact-checked fixes, no API key) · <a href="https://getopengeo.com">Free 5-second site check</a> · <a href="https://getopengeo.com/report">Interactive Notion report</a></em>
 </p>
 
 ## Quick Start

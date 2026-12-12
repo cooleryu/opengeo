@@ -12,14 +12,14 @@
 
 OpenGEO 是一个开源、运行在你自己电脑上的 AI 搜索可见性工具（MIT 协议，基于 Node.js 24）：在你自己的浏览器会话里采集真实的 ChatGPT 与 Google AI Overview 回答，分清「提到品牌」和「引用官网」，并对照被引用竞品页面基于真实事实给出针对性改稿策略。免月费、无云端账号，可直接复用现有的 Claude Code、Codex 或 Antigravity 免额外模型 API Key 运行，也支持在设置中按需自配 API Key。
 
-**[在线演示官网](https://getopengeo.com)** · **[90 秒演示视频 (YouTube)](https://youtu.be/Dj8AopJg6SY)** · **[竞品对比（Profound / Otterly / Peec）](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md)** · **[快速开始](#快速开始)** · **[适合你吗](#opengeo-适合你吗)** · **[工作方式](#工作方式)** · **[核心功能](#核心功能)** · **[文档](#文档)** · **[隐私与费用](#隐私与费用)** · **[English](README.md)**
+**[在线演示官网](https://getopengeo.com)** · **[竞品对比（Profound / Otterly / Peec）](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md)** · **[快速开始](#快速开始)** · **[适合你吗](#opengeo-适合你吗)** · **[工作方式](#工作方式)** · **[核心功能](#核心功能)** · **[文档](#文档)** · **[隐私与费用](#隐私与费用)** · **[English](README.md)**
 
 </div>
 
-https://github.com/user-attachments/assets/49595f80-6840-4854-a01b-7c04a91bfe61
+https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
 
 <p align="center">
-  <em>90 秒实操演示（Notion 真实 AI 检索实测 + 本地应用闭环） · <a href="https://youtu.be/Dj8AopJg6SY">YouTube 1080p60 版</a> · <a href="https://getopengeo.com/report">在线互动报告（免登录）</a></em>
+  <em>45 秒产品介绍（真实浏览器采集、竞品引用对比、基于事实的改稿，免 API Key） · <a href="https://getopengeo.com">免费 5 秒体检</a> · <a href="https://getopengeo.com/report">在线互动报告（免登录）</a></em>
 </p>
 
 ## 快速开始
