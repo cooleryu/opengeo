@@ -8,6 +8,7 @@ import {
 } from './connection-settings';
 import {
   collectDemandSignals,
+  DEFAULT_DATAFORSEO_BUDGET_USD,
   type DemandSignalCollectionInput,
   type DemandSignalCollectionResult,
   type RankedDemandSignal,
@@ -47,7 +48,7 @@ export type MarketPlanningRuntime = {
   dataForSeo?: Pick<DataForSeoCredentials, 'login' | 'password'> | null;
   /** Override L2 signal collection (used for deterministic offline unit tests). */
   collectSignals?: (input: DemandSignalCollectionInput) => Promise<DemandSignalCollectionResult>;
-  /** Hard budget cap in USD for optional DataForSEO calls per run (default $0.06). */
+  /** Hard budget cap in USD for optional DataForSEO calls per run (default $0.08). */
   maxSeoBudgetUsd?: number;
 };
 
@@ -286,7 +287,7 @@ function buildReviewedCandidates(
 /**
  * Market-grounded 5-layer question planner (Engineering x Multi-layer AI).
  * - L1 [AI]: Market modeling (personas, short seeds, pain verbs, real competitors from docs first).
- * - L2 [Engineering]: Dual-track demand signal collection (Free zero-key + optional DataForSEO <= $0.06) + self-correction.
+ * - L2 [Engineering]: Dual-track demand signal collection (Free zero-key + optional DataForSEO <= $0.08) + self-correction.
  * - L3+L4 [AI]: Denoise, JTBD cluster, concise natural query synthesis (4-14 words, no README stuffing), Query Fan-Out.
  * - L5 [Engineering + AI]: Deterministic signal hydration + lightweight README coverage check & final selection (<= 8).
  */
@@ -362,7 +363,7 @@ export async function generateMarketQuestionPlan(
       targetLanguage: targetLang,
       includeHn: marketModel.includeHn,
       dataForSeo: dfsCreds ? { login: dfsCreds.login, password: dfsCreds.password } : null,
-      maxBudgetUsd: runtime.maxSeoBudgetUsd ?? 0.06,
+      maxBudgetUsd: runtime.maxSeoBudgetUsd ?? DEFAULT_DATAFORSEO_BUDGET_USD,
     });
   }
   emitCheckpoint(l1Runtime, 'discovering', 'planning', step1Msg, {

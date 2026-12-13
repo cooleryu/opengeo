@@ -138,7 +138,7 @@ test('L2 -> L1 self-correction triggers when initial competitor has 0 sitemap hi
   assert.ok(requestedUrls.some(u => decodeURIComponent(u).toLowerCase().includes('profound alternatives')));
 });
 
-test('DataForSEO Pro track enriches signals, merges ranked keywords, and respects strict $0.06 budget cap', async () => {
+test('DataForSEO Pro track enriches signals, merges ranked keywords, respects budget cap, and warns explicitly on every skip', async () => {
   let rankedCalls = 0;
   let overviewCalls = 0;
   const fetcher: typeof fetch = async (input, init) => {
@@ -210,11 +210,124 @@ test('DataForSEO Pro track enriches signals, merges ranked keywords, and respect
   assert.equal(rankedCalls, 2, 'must stop before 3rd competitor to respect budget cap');
   assert.equal(overviewCalls, 0, 'must skip overview when remaining budget is below cost');
   assert.ok(result.costUsd <= 0.055);
+  assert.ok(
+    result.warnings.some(w => w.includes('budget cap') && w.includes('tryprofound.com')),
+    'must emit an explicit warning when ranked_keywords is skipped by budget cap',
+  );
+  assert.ok(
+    result.warnings.some(w => w.includes('budget cap') && w.includes('keyword_overview')),
+    'must emit an explicit warning when keyword_overview is skipped by budget cap',
+  );
   const fanoutSig = result.signals.find(s => s.keyword === 'query fan out tool');
   assert.ok(fanoutSig);
   assert.equal(fanoutSig.searchVolume, 140);
   assert.equal(fanoutSig.kd, 16);
   assert.equal(fanoutSig.competitorDomain, 'otterly.ai');
+});
+
+test('DataForSEO default $0.08 budget covers 3 competitors plus keyword_overview at post-July-2026 rates and reads tasks[].cost fallback', async () => {
+  let rankedCalls = 0;
+  let overviewCalls = 0;
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith('https://suggestqueries.google.com/')) {
+      return jsonResponse(['q', ['best ai visibility tools']]);
+    }
+    if (url.includes('/ranked_keywords/live')) {
+      rankedCalls++;
+      const body = JSON.parse(String(init?.body ?? '[]')) as Array<{ target?: string }>;
+      const domain = body[0]?.target ?? 'otterly.ai';
+      return jsonResponse({
+        status_code: 20000,
+        tasks: [{
+          status_code: 20000,
+          cost: 0.0144,
+          result: [{
+            items: [{
+              keyword_data: {
+                keyword: `${domain} review`,
+                keyword_info: { search_volume: 300, cpc: 12.5 },
+                search_intent_info: { main_intent: 'commercial' },
+                keyword_properties: { keyword_difficulty: 18 },
+              },
+              ranked_serp_element: { serp_item: { rank_group: 3, relative_url: '/review' } },
+            }],
+          }],
+        }],
+      });
+    }
+    if (url.includes('/keyword_overview/live')) {
+      overviewCalls++;
+      return jsonResponse({
+        status_code: 20000,
+        cost: 0.0174,
+        tasks: [{
+          status_code: 20000,
+          cost: 0.0174,
+          result: [{
+            items: [{
+              keyword: 'best ai visibility tools',
+              keyword_info: { search_volume: 590, cpc: 53.51 },
+              search_intent_info: { main_intent: 'commercial' },
+              keyword_properties: { keyword_difficulty: 9 },
+            }],
+          }],
+        }],
+      });
+    }
+    return textResponse('', 404);
+  };
+
+  const result = await collectDemandSignals({
+    seeds: ['ai visibility'],
+    competitors: [
+      { name: 'Otterly', domain: 'otterly.ai' },
+      { name: 'Peec', domain: 'peec.ai' },
+      { name: 'Profound', domain: 'tryprofound.com' },
+    ],
+    includeHn: false,
+    dataForSeo: { login: 'demo', password: 'secret' },
+    fetcher,
+  });
+
+  assert.equal(result.trackUsed, 'dataforseo');
+  assert.equal(rankedCalls, 3, 'default $0.08 budget must cover all 3 competitors');
+  assert.equal(overviewCalls, 1, 'default $0.08 budget must cover keyword_overview after 3 competitors');
+  assert.equal(result.costUsd, 0.0606);
+  assert.equal(result.warnings.some(w => w.includes('budget cap')), false);
+});
+
+test('DataForSEO stops cleanly on 40203 daily spending limit embedded in HTTP 200 response', async () => {
+  let dfsCalls = 0;
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith('https://suggestqueries.google.com/')) {
+      return jsonResponse(['q', ['best ai visibility tools']]);
+    }
+    if (url.includes('api.dataforseo.com')) {
+      dfsCalls++;
+      return jsonResponse({
+        status_code: 20000,
+        cost: 0,
+        tasks: [{ status_code: 40203, status_message: 'You have reached your daily spending limit.' }],
+      }, 200);
+    }
+    return textResponse('', 404);
+  };
+
+  const result = await collectDemandSignals({
+    seeds: ['ai visibility'],
+    competitors: [
+      { name: 'Otterly', domain: 'otterly.ai' },
+      { name: 'Peec', domain: 'peec.ai' },
+    ],
+    includeHn: false,
+    dataForSeo: { login: 'demo', password: 'secret' },
+    fetcher,
+  });
+
+  assert.equal(dfsCalls, 1, 'must stop immediately after 40203 daily limit without retrying remaining endpoints');
+  assert.ok(result.warnings.some(w => /daily spending limit/i.test(w)));
 });
 
 test('gracefully degrades without throwing when offline or DataForSEO returns 40104 verification error', async () => {

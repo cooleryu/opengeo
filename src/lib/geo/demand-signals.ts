@@ -27,6 +27,8 @@ export interface DemandSignalCollectionResult {
 
 const DEFAULT_TIMEOUT_MS = 7000;
 const DATAFORSEO_TIMEOUT_MS = 20000;
+export const DEFAULT_DATAFORSEO_BUDGET_USD = 0.08;
+const ESTIMATED_DATAFORSEO_CALL_COST_USD = 0.018;
 const USER_AGENT = 'OpenGEO-DemandSignals/1.0 (+https://github.com/cooleryu/OpenGEO)';
 const SOURCE_PRIORITY: Record<QuestionDemandSignalSource, number> = {
   dataforseo_ranked: 5, dataforseo_overview: 4, csv_import: 4,
@@ -182,12 +184,17 @@ type DfsResponse = {
   }>;
 };
 
+function isDataForSeoAccountStop(statusCode?: number, error?: string): boolean {
+  if (statusCode === 40104 || statusCode === 40200 || statusCode === 40203) return true;
+  return Boolean(error && /verify|auth|credit|balance|daily limit|payment/i.test(error));
+}
+
 async function callDataForSeo(
   fetcher: typeof fetch,
   creds: { login: string; password: string },
   endpoint: string,
   payload: unknown[],
-): Promise<{ ok: boolean; cost: number; items: Array<Record<string, unknown>>; error?: string }> {
+): Promise<{ ok: boolean; cost: number; items: Array<Record<string, unknown>>; statusCode?: number; error?: string }> {
   const auth = 'Basic ' + Buffer.from(`${creds.login}:${creds.password}`).toString('base64');
   try {
     const res = await fetcher(`https://api.dataforseo.com${endpoint}`, {
@@ -197,17 +204,22 @@ async function callDataForSeo(
       signal: AbortSignal.timeout(DATAFORSEO_TIMEOUT_MS),
     });
     const data = (await res.json()) as DfsResponse;
-    const cost = typeof data?.cost === 'number' ? data.cost : 0;
+    const taskCostSum = Array.isArray(data?.tasks)
+      ? data.tasks.reduce((sum, item) => sum + (typeof item?.cost === 'number' ? item.cost : 0), 0)
+      : 0;
+    const cost = typeof data?.cost === 'number' && data.cost > 0 ? data.cost : taskCostSum;
     const task = data?.tasks?.[0];
+    const statusCode = typeof task?.status_code === 'number' ? task.status_code : data?.status_code;
     if (!res.ok || data?.status_code !== 20000 || (task?.status_code && task.status_code !== 20000)) {
       return {
         ok: false,
         cost,
         items: [],
+        statusCode,
         error: task?.status_message || data?.status_message || `HTTP ${res.status}`,
       };
     }
-    return { ok: true, cost, items: task?.result?.[0]?.items ?? [] };
+    return { ok: true, cost, items: task?.result?.[0]?.items ?? [], statusCode };
   } catch (err) {
     return { ok: false, cost: 0, items: [], error: err instanceof Error ? err.message : 'network error' };
   }
@@ -287,7 +299,7 @@ function computeSignalScore(sig: {
 export async function collectDemandSignals(input: DemandSignalCollectionInput): Promise<DemandSignalCollectionResult> {
   const fetcher = input.fetcher ?? globalThis.fetch;
   const lang = input.targetLanguage ?? 'en';
-  const maxBudgetUsd = input.maxBudgetUsd ?? 0.06;
+  const maxBudgetUsd = input.maxBudgetUsd ?? DEFAULT_DATAFORSEO_BUDGET_USD;
   const warnings: string[] = [];
   let costUsd = 0;
   let trackUsed: 'dataforseo' | 'free' = 'free';
@@ -394,8 +406,17 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
 
     // B1: Competitor ranked keywords (up to 2-3 domains within budget)
     let rankedSuccessCount = 0;
-    for (const domain of validDomains.slice(0, 3)) {
-      if (costUsd + 0.016 > maxBudgetUsd) break;
+    let accountStopped = false;
+    const targetDomains = validDomains.slice(0, 3);
+    for (let i = 0; i < targetDomains.length; i++) {
+      const domain = targetDomains[i];
+      if (costUsd + ESTIMATED_DATAFORSEO_CALL_COST_USD > maxBudgetUsd) {
+        const skippedDomains = targetDomains.slice(i);
+        warnings.push(
+          `DataForSEO budget cap ($${maxBudgetUsd.toFixed(3)}) reached at $${costUsd.toFixed(4)}; skipped ranked_keywords for ${skippedDomains.join(', ')}.`,
+        );
+        break;
+      }
       const res = await callDataForSeo(fetcher, dfsCreds, '/v3/dataforseo_labs/google/ranked_keywords/live', [{
         target: domain,
         location_code: locationCode,
@@ -407,8 +428,11 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
       costUsd += res.cost;
       if (!res.ok) {
         warnings.push(`DataForSEO ranked_keywords(${domain}): ${res.error}`);
-        // Stop early on auth/verification errors rather than burning repeated failed calls.
-        if (res.error && /verify|auth|credit|balance/i.test(res.error)) break;
+        // Stop early on auth/verification/daily-limit errors rather than burning repeated failed calls.
+        if (isDataForSeoAccountStop(res.statusCode, res.error)) {
+          accountStopped = true;
+          break;
+        }
         continue;
       }
       trackUsed = 'dataforseo';
@@ -437,18 +461,21 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
       }
     }
 
-    // B2: Batch keyword_overview enrichment on top autocomplete + seed keywords (single cheap call ~$0.015)
-    const shouldEnrich = costUsd + 0.016 <= maxBudgetUsd && !warnings.some(w => /verify|auth|credit|balance/i.test(w));
-    if (shouldEnrich) {
-      const candidateBatch = [
-        ...input.seeds.map(cleanKeyword),
-        ...[...pool.values()]
-          .filter(s => s.source === 'google_autocomplete' && s.searchVolume === undefined)
-          .map(s => s.keyword),
-      ]
-        .filter(kw => kw.length >= 3 && kw.length <= 75 && kw.split(/\s+/).length <= 8);
-      const dedupedBatch = [...new Set(candidateBatch.map(kw => kw.toLowerCase()))].slice(0, 45);
-      if (dedupedBatch.length > 0) {
+    // B2: Batch keyword_overview enrichment on top autocomplete + seed keywords (single call ~$0.012-$0.018)
+    const candidateBatch = [
+      ...input.seeds.map(cleanKeyword),
+      ...[...pool.values()]
+        .filter(s => s.source === 'google_autocomplete' && s.searchVolume === undefined)
+        .map(s => s.keyword),
+    ]
+      .filter(kw => kw.length >= 3 && kw.length <= 75 && kw.split(/\s+/).length <= 8);
+    const dedupedBatch = [...new Set(candidateBatch.map(kw => kw.toLowerCase()))].slice(0, 45);
+    if (dedupedBatch.length > 0 && !accountStopped) {
+      if (costUsd + ESTIMATED_DATAFORSEO_CALL_COST_USD > maxBudgetUsd) {
+        warnings.push(
+          `DataForSEO budget cap ($${maxBudgetUsd.toFixed(3)}) reached at $${costUsd.toFixed(4)}; skipped keyword_overview for ${dedupedBatch.length} keywords.`,
+        );
+      } else {
         const res = await callDataForSeo(fetcher, dfsCreds, '/v3/dataforseo_labs/google/keyword_overview/live', [{
           keywords: dedupedBatch,
           location_code: locationCode,
