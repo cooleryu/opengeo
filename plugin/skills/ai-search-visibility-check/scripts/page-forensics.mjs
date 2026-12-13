@@ -13,6 +13,15 @@
 /**
  * @typedef {'price_blank_in_static' | 'content_only_after_js' | 'no_jsonld' | 'noindex' | 'canonical_elsewhere' | 'table_names_rival'} ForensicsFlagCode
  * @typedef {{ code: ForensicsFlagCode, status: 'detected' | 'unknown', evidence: string }} ForensicsFlag
+ * @typedef {'heading' | 'list' | 'comparison' | 'body'} EntityMentionContext
+ * @typedef {{
+ *   name: string,
+ *   role: 'brand' | 'rival',
+ *   mentioned: boolean,
+ *   count: number,
+ *   contexts: EntityMentionContext[],
+ *   firstExcerpt: string,
+ * }} EntityMention
  * @typedef {{ lang: string, href: string }} HreflangLink
  * @typedef {{ title: string, metaDescription: string, canonical: string, robots: string, hreflang: HreflangLink[] }} PageHead
  * @typedef {{ renderedAvailable: boolean, truncated: boolean, blocked: boolean, structureSource: 'static' | 'rendered' }} ForensicsCoverage
@@ -25,6 +34,7 @@
  *   wordCount: { static: number, rendered: number | null },
  *   firstBlocks: string[],
  *   priceLines: { static: string[], rendered: string[] | null },
+ *   entityMentions: EntityMention[],
  *   coverage: ForensicsCoverage,
  *   flags: ForensicsFlag[],
  * }} PageForensicsResult
@@ -32,6 +42,7 @@
  *   url: string,
  *   staticHtml: string,
  *   renderedHtml?: string | null,
+ *   brandNames?: string[],
  *   rivalNames?: string[],
  *   truncated?: boolean,
  *   blocked?: boolean,
@@ -57,7 +68,10 @@ const MAX_PRICE_LINES = 12;
 const MAX_JSONLD_TYPES = 20;
 const MAX_HREFLANG = 20;
 const MAX_RIVALS = 12;
+const MAX_ENTITIES = 20;
 const MAX_RIVAL_FLAGS = 5;
+const MAX_LIST_ITEMS = 600;
+const LIST_ITEM_RE = /<li\b[^>]*>([\s\S]*?)(?=<\/li\s*>|<li\b|<\/[uo]l\s*>|$)/gi;
 /** A <main> with fewer words than this is likely a shell; fall back to the whole body. */
 const MAIN_MIN_WORDS = 50;
 /** Static HTML this thin, beside a rendered copy at least 3x larger, means content arrives by JavaScript. */
@@ -473,6 +487,111 @@ function rivalMatchers(names) {
     }));
 }
 
+function entityMatchers(brandNames, rivalNames) {
+  const seen = new Set();
+  const out = [];
+  const add = (rawNames, role) => {
+    for (const raw of Array.isArray(rawNames) ? rawNames : []) {
+      if (out.length >= MAX_ENTITIES) return;
+      const name = oneLine(raw);
+      if (name.length < 2 || name.length > 80) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const pattern = `(?:^|[^\\p{L}\\p{N}])${escapeRegExp(name)}(?=$|[^\\p{L}\\p{N}])`;
+      out.push({
+        name,
+        role,
+        re: new RegExp(pattern, 'iu'),
+        globalRe: new RegExp(pattern, 'giu'),
+      });
+    }
+  };
+  add(brandNames, 'brand');
+  add(rivalNames, 'rival');
+  return out;
+}
+
+function extractListItemTexts(fragment) {
+  const texts = [];
+  let count = 0;
+  for (const match of fragment.matchAll(LIST_ITEM_RE)) {
+    if (count >= MAX_LIST_ITEMS) break;
+    count += 1;
+    const itemText = toBlocks(match[1]).map((block) => block.text).join(' ');
+    if (itemText) texts.push(itemText);
+  }
+  return texts;
+}
+
+function scanEntityView(view, matchers) {
+  const comparisonFound = new Map();
+  collectRivalMentions(view, matchers, comparisonFound);
+  const listTexts = extractListItemTexts(view.fragment);
+  const perName = new Map();
+
+  for (const matcher of matchers) {
+    let count = 0;
+    const contexts = new Set();
+    let firstExcerpt = '';
+
+    for (const block of view.blocks) {
+      matcher.globalRe.lastIndex = 0;
+      const hits = block.text.match(matcher.globalRe);
+      if (!hits || !hits.length) continue;
+      count += hits.length;
+      if (!firstExcerpt) firstExcerpt = clip(block.text, 160);
+      if (block.level > 0) contexts.add('heading');
+      else contexts.add('body');
+    }
+
+    for (const itemText of listTexts) {
+      if (matcher.re.test(itemText)) {
+        contexts.add('list');
+        if (!firstExcerpt) firstExcerpt = clip(itemText, 160);
+        break;
+      }
+    }
+
+    if (comparisonFound.has(matcher.name)) {
+      contexts.add('comparison');
+      if (!firstExcerpt) firstExcerpt = clip(comparisonFound.get(matcher.name), 160);
+    }
+
+    perName.set(matcher.name, { count, contexts, firstExcerpt });
+  }
+  return perName;
+}
+
+/**
+ * Reports where each requested brand or rival appears across headings, list items, comparison blocks,
+ * and visible body copy so third-party listicle/directory presence checks work without paid APIs.
+ */
+function collectEntityMentions(staticView, renderedView, brandNames, rivalNames, blocked) {
+  const matchers = entityMatchers(brandNames, rivalNames);
+  if (!matchers.length || blocked) return [];
+  const staticScan = scanEntityView(staticView, matchers);
+  const renderedScan = renderedView ? scanEntityView(renderedView, matchers) : null;
+  const order = ['comparison', 'heading', 'list', 'body'];
+
+  return matchers.map((matcher) => {
+    const s = staticScan.get(matcher.name);
+    const r = renderedScan?.get(matcher.name);
+    const count = Math.max(s?.count ?? 0, r?.count ?? 0);
+    const mergedContexts = new Set([...(s?.contexts ?? []), ...(r?.contexts ?? [])]);
+    const contexts = order.filter((ctx) => mergedContexts.has(ctx));
+    const firstExcerpt = s?.firstExcerpt || r?.firstExcerpt || '';
+    return {
+      name: matcher.name,
+      role: matcher.role,
+      mentioned: count > 0 || contexts.length > 0,
+      count,
+      contexts,
+      firstExcerpt,
+    };
+  });
+}
+
 function isComparisonContainer(attrSource) {
   if (!attrSource || !attrSource.trim()) return false;
   return Object.entries(parseAttributes(attrSource)).some(
@@ -608,6 +727,13 @@ export function analyzePage(input) {
       flags.push(flag('table_names_rival', 'detected', `${name} (${evidence})`));
     }
   }
+  const entityMentions = collectEntityMentions(
+    staticView,
+    renderedView,
+    input?.brandNames,
+    input?.rivalNames,
+    blocked,
+  );
 
   return {
     url,
@@ -627,6 +753,7 @@ export function analyzePage(input) {
       static: staticPrices.lines.slice(0, MAX_PRICE_LINES),
       rendered: renderedPrices ? renderedPrices.lines.slice(0, MAX_PRICE_LINES) : null,
     },
+    entityMentions,
     coverage: { renderedAvailable, truncated, blocked, structureSource },
     flags,
   };

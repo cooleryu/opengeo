@@ -861,27 +861,56 @@ function emptyScoreBucket() {
     mentionsBefore: 0,
     mentionsAfter: 0,
     mentionsDelta: 0,
+    mentionRunsBefore: 0,
+    mentionRunsAfter: 0,
+    mentionHitsBefore: 0,
+    mentionHitsAfter: 0,
     comparableCitations: 0,
     citationsBefore: 0,
     citationsAfter: 0,
     citationsDelta: 0,
+    citationRunsBefore: 0,
+    citationRunsAfter: 0,
+    citationHitsBefore: 0,
+    citationHitsAfter: 0,
+    hasRepeatRuns: false,
   };
+}
+
+function roundRate(rate) {
+  return Math.round(rate * 1000) / 1000;
+}
+
+function rateChange(comparable, beforeRate, afterRate) {
+  if (!comparable) return 'not_comparable';
+  if (afterRate > beforeRate) return 'gained';
+  if (afterRate < beforeRate) return 'lost';
+  return 'unchanged';
+}
+
+function groupRowsByPrompt(rows) {
+  const map = new Map();
+  for (const row of rows) {
+    const key = promptKeyOf(row);
+    if (key.endsWith('::')) continue;
+    const bucket = map.get(key);
+    if (bucket) bucket.push(row);
+    else map.set(key, [row]);
+  }
+  return map;
+}
+
+function sharedNormalizedValue(rows, selector) {
+  const values = new Set(rows.map(selector));
+  if (values.size !== 1) return null;
+  return [...values][0];
 }
 
 export function diffCaptures(beforeCapture, afterCapture) {
   const beforeRows = captureRowsOf(beforeCapture);
   const afterRows = captureRowsOf(afterCapture);
-  const beforeMap = new Map();
-  const afterMap = new Map();
-
-  for (const row of beforeRows) {
-    const key = promptKeyOf(row);
-    if (!key.endsWith('::')) beforeMap.set(key, row);
-  }
-  for (const row of afterRows) {
-    const key = promptKeyOf(row);
-    if (!key.endsWith('::')) afterMap.set(key, row);
-  }
+  const beforeMap = groupRowsByPrompt(beforeRows);
+  const afterMap = groupRowsByPrompt(afterRows);
 
   const allKeys = [...new Set([...beforeMap.keys(), ...afterMap.keys()])];
   const overall = emptyScoreBucket();
@@ -891,55 +920,72 @@ export function diffCaptures(beforeCapture, afterCapture) {
   const brandPrompts = [];
 
   for (const key of allKeys) {
-    const prev = beforeMap.get(key) ?? null;
-    const next = afterMap.get(key) ?? null;
-    const ref = next ?? prev;
+    const prevRows = beforeMap.get(key) ?? [];
+    const nextRows = afterMap.get(key) ?? [];
+    const ref = nextRows[nextRows.length - 1] ?? prevRows[prevRows.length - 1];
     const engine = String(ref?.engine ?? 'unknown').toLowerCase();
     const language = normalizeLanguage(ref?.language);
     const query = String(ref?.query ?? '');
 
-    if (!prev || !next) {
-      excluded.push({ engine, language, query, reason: prev ? 'only_in_before' : 'only_in_after' });
+    if (!prevRows.length || !nextRows.length) {
+      excluded.push({ engine, language, query, reason: prevRows.length ? 'only_in_before' : 'only_in_after' });
       continue;
     }
 
-    const isBrand = Boolean(prev.queryContainsBrand || next.queryContainsBrand);
-    if (!isUsableCaptureRow(prev) || !isUsableCaptureRow(next)) {
+    const usablePrev = prevRows.filter(isUsableCaptureRow);
+    const usableNext = nextRows.filter(isUsableCaptureRow);
+    if (!usablePrev.length || !usableNext.length) {
       excluded.push({
         engine,
         language,
         query,
         reason: 'not_comparable_answer',
-        beforeScope: prev.answerScope ?? null,
-        afterScope: next.answerScope ?? null,
+        beforeScope: prevRows[prevRows.length - 1]?.answerScope ?? null,
+        afterScope: nextRows[nextRows.length - 1]?.answerScope ?? null,
       });
       continue;
     }
 
-    const prevBrand = normalizeBrandName(prev.brandChecked);
-    const nextBrand = normalizeBrandName(next.brandChecked);
-    const brandMatches = prevBrand === nextBrand;
-    const mentionComparable =
-      typeof prev.brandHintInPageText === 'boolean' &&
-      typeof next.brandHintInPageText === 'boolean' &&
-      brandMatches;
-    const mentionBefore = mentionComparable ? prev.brandHintInPageText : null;
-    const mentionAfter = mentionComparable ? next.brandHintInPageText : null;
+    const isBrand = usablePrev.some((r) => r.queryContainsBrand) || usableNext.some((r) => r.queryContainsBrand);
+    const beforeRuns = usablePrev.length;
+    const afterRuns = usableNext.length;
 
-    const prevDomainKey = normalizeDomainList(prev.officialDomainChecked);
-    const nextDomainKey = normalizeDomainList(next.officialDomainChecked);
+    const prevBrand = sharedNormalizedValue(usablePrev, (r) => normalizeBrandName(r.brandChecked));
+    const nextBrand = sharedNormalizedValue(usableNext, (r) => normalizeBrandName(r.brandChecked));
+    const brandMatches = prevBrand !== null && nextBrand !== null && prevBrand === nextBrand;
+    const mentionComparable =
+      usablePrev.every((r) => typeof r.brandHintInPageText === 'boolean') &&
+      usableNext.every((r) => typeof r.brandHintInPageText === 'boolean') &&
+      brandMatches;
+    const mentionBeforeHits = mentionComparable ? usablePrev.filter((r) => r.brandHintInPageText).length : null;
+    const mentionAfterHits = mentionComparable ? usableNext.filter((r) => r.brandHintInPageText).length : null;
+    const mentionBeforeRate = mentionComparable ? mentionBeforeHits / beforeRuns : null;
+    const mentionAfterRate = mentionComparable ? mentionAfterHits / afterRuns : null;
+    const mentionBefore = mentionComparable ? mentionBeforeHits > 0 : null;
+    const mentionAfter = mentionComparable ? mentionAfterHits > 0 : null;
+
+    const prevDomainKey = sharedNormalizedValue(usablePrev, (r) => normalizeDomainList(r.officialDomainChecked));
+    const nextDomainKey = sharedNormalizedValue(usableNext, (r) => normalizeDomainList(r.officialDomainChecked));
     const citationsComparable =
-      prev.citationsPresent === true &&
-      next.citationsPresent === true &&
+      usablePrev.every((r) => r.citationsPresent === true) &&
+      usableNext.every((r) => r.citationsPresent === true) &&
       Boolean(prevDomainKey) &&
       prevDomainKey === nextDomainKey;
-    const prevOfficial = officialUrlsOf(prev);
-    const nextOfficial = officialUrlsOf(next);
-    const citedBefore = citationsComparable ? prevOfficial.length > 0 : null;
-    const citedAfter = citationsComparable ? nextOfficial.length > 0 : null;
+    const prevOfficial = [...new Set(usablePrev.flatMap(officialUrlsOf))];
+    const nextOfficial = [...new Set(usableNext.flatMap(officialUrlsOf))];
+    const citationBeforeHits = citationsComparable
+      ? usablePrev.filter((r) => officialUrlsOf(r).length > 0).length
+      : null;
+    const citationAfterHits = citationsComparable
+      ? usableNext.filter((r) => officialUrlsOf(r).length > 0).length
+      : null;
+    const citationBeforeRate = citationsComparable ? citationBeforeHits / beforeRuns : null;
+    const citationAfterRate = citationsComparable ? citationAfterHits / afterRuns : null;
+    const citedBefore = citationsComparable ? citationBeforeHits > 0 : null;
+    const citedAfter = citationsComparable ? citationAfterHits > 0 : null;
 
-    const prevDomains = new Set(competitorDomainsOf(prev));
-    const nextDomains = new Set(competitorDomainsOf(next));
+    const prevDomains = new Set(usablePrev.flatMap(competitorDomainsOf));
+    const nextDomains = new Set(usableNext.flatMap(competitorDomainsOf));
     const addedOfficialUrls = citationsComparable ? nextOfficial.filter((url) => !prevOfficial.includes(url)) : [];
     const removedOfficialUrls = citationsComparable ? prevOfficial.filter((url) => !nextOfficial.includes(url)) : [];
     const addedCompetitorDomains = [...nextDomains].filter((d) => !prevDomains.has(d));
@@ -949,29 +995,31 @@ export function diffCaptures(beforeCapture, afterCapture) {
       engine,
       language,
       query,
+      beforeRuns,
+      afterRuns,
       mention: {
         comparable: mentionComparable,
         before: mentionBefore,
         after: mentionAfter,
-        change: !mentionComparable
-          ? 'not_comparable'
-          : mentionBefore === mentionAfter
-            ? 'unchanged'
-            : mentionAfter
-              ? 'gained'
-              : 'lost',
+        beforeHits: mentionBeforeHits,
+        beforeRuns,
+        afterHits: mentionAfterHits,
+        afterRuns,
+        beforeRate: mentionComparable ? roundRate(mentionBeforeRate) : null,
+        afterRate: mentionComparable ? roundRate(mentionAfterRate) : null,
+        change: rateChange(mentionComparable, mentionBeforeRate, mentionAfterRate),
       },
       citation: {
         comparable: citationsComparable,
         before: citedBefore,
         after: citedAfter,
-        change: !citationsComparable
-          ? 'not_comparable'
-          : citedBefore === citedAfter
-            ? 'unchanged'
-            : citedAfter
-              ? 'gained'
-              : 'lost',
+        beforeHits: citationBeforeHits,
+        beforeRuns,
+        afterHits: citationAfterHits,
+        afterRuns,
+        beforeRate: citationsComparable ? roundRate(citationBeforeRate) : null,
+        afterRate: citationsComparable ? roundRate(citationAfterRate) : null,
+        change: rateChange(citationsComparable, citationBeforeRate, citationAfterRate),
       },
       addedOfficialUrls,
       removedOfficialUrls,
@@ -986,19 +1034,29 @@ export function diffCaptures(beforeCapture, afterCapture) {
 
     promptChanges.push(entry);
     if (!byEngine[engine]) byEngine[engine] = emptyScoreBucket();
+    const isRepeat = beforeRuns > 1 || afterRuns > 1;
     for (const bucket of [overall, byEngine[engine]]) {
       bucket.comparablePrompts += 1;
+      if (isRepeat) bucket.hasRepeatRuns = true;
       if (mentionComparable) {
         bucket.comparableMentions += 1;
         if (mentionBefore) bucket.mentionsBefore += 1;
         if (mentionAfter) bucket.mentionsAfter += 1;
         bucket.mentionsDelta = bucket.mentionsAfter - bucket.mentionsBefore;
+        bucket.mentionRunsBefore += beforeRuns;
+        bucket.mentionRunsAfter += afterRuns;
+        bucket.mentionHitsBefore += mentionBeforeHits;
+        bucket.mentionHitsAfter += mentionAfterHits;
       }
       if (citationsComparable) {
         bucket.comparableCitations += 1;
         if (citedBefore) bucket.citationsBefore += 1;
         if (citedAfter) bucket.citationsAfter += 1;
         bucket.citationsDelta = bucket.citationsAfter - bucket.citationsBefore;
+        bucket.citationRunsBefore += beforeRuns;
+        bucket.citationRunsAfter += afterRuns;
+        bucket.citationHitsBefore += citationBeforeHits;
+        bucket.citationHitsAfter += citationAfterHits;
       }
     }
   }
@@ -1019,6 +1077,12 @@ function signed(n) {
   return n > 0 ? `+${n}` : String(n);
 }
 
+function formatRunPair(hitsBefore, runsBefore, hitsAfter, runsAfter) {
+  const pctBefore = runsBefore > 0 ? Math.round((hitsBefore / runsBefore) * 100) : 0;
+  const pctAfter = runsAfter > 0 ? Math.round((hitsAfter / runsAfter) * 100) : 0;
+  return `${hitsBefore}/${runsBefore} (${pctBefore}%) -> ${hitsAfter}/${runsAfter} (${pctAfter}%)`;
+}
+
 export function renderDiffMarkdown(diff) {
   const lines = ['# AI Search Visibility Diff (Comparable Prompts Only)', ''];
   const o = diff.overall;
@@ -1026,34 +1090,51 @@ export function renderDiffMarkdown(diff) {
     lines.push('No comparable non-branded prompts found between the two capture files.');
   } else {
     if (o.comparableMentions > 0) {
+      const runNote = o.hasRepeatRuns
+        ? ` · runs: ${formatRunPair(o.mentionHitsBefore, o.mentionRunsBefore, o.mentionHitsAfter, o.mentionRunsAfter)}`
+        : '';
       lines.push(
-        `- **Brand mentions (overall)**: ${o.mentionsBefore}/${o.comparableMentions} -> ${o.mentionsAfter}/${o.comparableMentions} (${signed(o.mentionsDelta)})`,
+        `- **Brand mentions (overall)**: ${o.mentionsBefore}/${o.comparableMentions} -> ${o.mentionsAfter}/${o.comparableMentions} (${signed(o.mentionsDelta)})${runNote}`,
       );
     } else {
       lines.push('- **Brand mentions (overall)**: not comparable (missing or mismatched `--brand` across rounds).');
     }
     if (o.comparableCitations > 0) {
+      const runNote = o.hasRepeatRuns
+        ? ` · runs: ${formatRunPair(o.citationHitsBefore, o.citationRunsBefore, o.citationHitsAfter, o.citationRunsAfter)}`
+        : '';
       lines.push(
-        `- **Official citations (overall)**: ${o.citationsBefore}/${o.comparableCitations} -> ${o.citationsAfter}/${o.comparableCitations} (${signed(o.citationsDelta)})`,
+        `- **Official citations (overall)**: ${o.citationsBefore}/${o.comparableCitations} -> ${o.citationsAfter}/${o.comparableCitations} (${signed(o.citationsDelta)})${runNote}`,
       );
     }
     for (const [engine, bucket] of Object.entries(diff.byEngine)) {
+      const mRun = bucket.hasRepeatRuns
+        ? ` [${formatRunPair(bucket.mentionHitsBefore, bucket.mentionRunsBefore, bucket.mentionHitsAfter, bucket.mentionRunsAfter)}]`
+        : '';
       const mPart = bucket.comparableMentions > 0
-        ? `mentions ${bucket.mentionsBefore}/${bucket.comparableMentions} -> ${bucket.mentionsAfter}/${bucket.comparableMentions} (${signed(bucket.mentionsDelta)})`
+        ? `mentions ${bucket.mentionsBefore}/${bucket.comparableMentions} -> ${bucket.mentionsAfter}/${bucket.comparableMentions} (${signed(bucket.mentionsDelta)})${mRun}`
         : 'mentions n/a';
+      const cRun = bucket.hasRepeatRuns
+        ? ` [${formatRunPair(bucket.citationHitsBefore, bucket.citationRunsBefore, bucket.citationHitsAfter, bucket.citationRunsAfter)}]`
+        : '';
       const citPart = bucket.comparableCitations > 0
-        ? ` · citations ${bucket.citationsBefore}/${bucket.comparableCitations} -> ${bucket.citationsAfter}/${bucket.comparableCitations} (${signed(bucket.citationsDelta)})`
+        ? ` · citations ${bucket.citationsBefore}/${bucket.comparableCitations} -> ${bucket.citationsAfter}/${bucket.comparableCitations} (${signed(bucket.citationsDelta)})${cRun}`
         : '';
       lines.push(`- **${engine}**: ${mPart}${citPart}`);
     }
     lines.push('', '## Per-Prompt Changes', '');
     for (const item of diff.promptChanges) {
-      const mLabel = item.mention.comparable
-        ? `${item.mention.before ? 'yes' : 'no'} -> ${item.mention.after ? 'yes' : 'no'}`
-        : 'n/a';
-      const cLabel = item.citation.comparable
-        ? `${item.citation.before ? 'yes' : 'no'} -> ${item.citation.after ? 'yes' : 'no'}`
-        : 'n/a';
+      const isRepeat = (item.beforeRuns ?? 1) > 1 || (item.afterRuns ?? 1) > 1;
+      const mLabel = !item.mention.comparable
+        ? 'n/a'
+        : isRepeat
+          ? formatRunPair(item.mention.beforeHits, item.mention.beforeRuns, item.mention.afterHits, item.mention.afterRuns)
+          : `${item.mention.before ? 'yes' : 'no'} -> ${item.mention.after ? 'yes' : 'no'}`;
+      const cLabel = !item.citation.comparable
+        ? 'n/a'
+        : isRepeat
+          ? formatRunPair(item.citation.beforeHits, item.citation.beforeRuns, item.citation.afterHits, item.citation.afterRuns)
+          : `${item.citation.before ? 'yes' : 'no'} -> ${item.citation.after ? 'yes' : 'no'}`;
       const extras = [];
       if (item.addedOfficialUrls.length) extras.push(`+cited: ${item.addedOfficialUrls.join(', ')}`);
       if (item.removedOfficialUrls.length) extras.push(`-cited: ${item.removedOfficialUrls.join(', ')}`);

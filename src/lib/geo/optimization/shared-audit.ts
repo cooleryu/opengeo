@@ -21,6 +21,8 @@ export {
 } from '../../../../plugin/skills/ai-search-visibility-check/scripts/page-forensics.mjs';
 export type {
   AnalyzePageInput,
+  EntityMention,
+  EntityMentionContext,
   ForensicsCoverage,
   ForensicsFlag,
   ForensicsFlagCode,

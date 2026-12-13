@@ -15,7 +15,7 @@ import {
   analyzePage,
   hasStaticPricePlaceholder,
 } from '../plugin/skills/ai-search-visibility-check/scripts/page-forensics.mjs';
-import { isSafeCdpRequestUrl } from '../plugin/skills/ai-search-visibility-check/scripts/opengeo-audit.mjs';
+import { isSafeCdpRequestUrl, parseAuditArgs } from '../plugin/skills/ai-search-visibility-check/scripts/opengeo-audit.mjs';
 
 const CLI = fileURLToPath(new URL('../plugin/skills/ai-search-visibility-check/scripts/opengeo-audit.mjs', import.meta.url));
 
@@ -569,4 +569,72 @@ test('the app reads the same critic checklist and audit core as the skill', asyn
   assert.equal(shared.analyzePage, analyzePage);
   assert.equal(shared.validateAudit, validateAudit);
   assert.equal(shared.AUDIT_SCHEMA_VERSION, 1);
+});
+
+test('entityMentions detects brand and rival presence across list items, headings, and body without polluting table_names_rival', () => {
+  const listicleHtml = `<html><head><title>Best Free AI Visibility Tools (2026)</title></head><body><main>
+    <h1>Best Free AI Visibility Tools</h1>
+    <p>Independent roundup of tools that track brand mentions in ChatGPT and Google AI.</p>
+    <ol>
+      <li><h2>1. RivalVoice</h2><p>RivalVoice offers a free checker and paid plans starting at $99 / month.</p></li>
+      <li><strong>QuietType</strong> — browser extension for checking AI search citations.</li>
+      <li><strong>ThirdTool</strong> — quick spot checks with email signup.</li>
+    </ol>
+    <p>Some teams also self-host ExampleDictate locally.</p>
+    <div aria-hidden="true"><ul><li>HiddenTool should not count</li></ul></div>
+    <p>${WORDS}</p>
+  </main></body></html>`;
+
+  const result = analyzePage({
+    url: 'https://directory.example/free-ai-visibility-tools',
+    staticHtml: listicleHtml,
+    brandNames: ['ExampleDictate', 'MissingBrand'],
+    rivalNames: ['RivalVoice', 'QuietType', 'HiddenTool'],
+  });
+
+  // Ordinary listicles and body mentions do not trigger table_names_rival.
+  assert.equal(result.flags.filter((f) => f.code === 'table_names_rival').length, 0);
+
+  const byName = new Map(result.entityMentions.map((item) => [item.name, item]));
+  assert.deepEqual(byName.get('ExampleDictate'), {
+    name: 'ExampleDictate',
+    role: 'brand',
+    mentioned: true,
+    count: 1,
+    contexts: ['body'],
+    firstExcerpt: 'Some teams also self-host ExampleDictate locally.',
+  });
+  assert.deepEqual(byName.get('MissingBrand'), {
+    name: 'MissingBrand',
+    role: 'brand',
+    mentioned: false,
+    count: 0,
+    contexts: [],
+    firstExcerpt: '',
+  });
+  assert.equal(byName.get('RivalVoice')?.role, 'rival');
+  assert.equal(byName.get('RivalVoice')?.mentioned, true);
+  assert.equal(byName.get('RivalVoice')?.count, 2);
+  assert.deepEqual(byName.get('RivalVoice')?.contexts, ['heading', 'list', 'body']);
+
+  assert.equal(byName.get('QuietType')?.mentioned, true);
+  assert.deepEqual(byName.get('QuietType')?.contexts, ['list', 'body']);
+
+  assert.equal(byName.get('HiddenTool')?.mentioned, false);
+  assert.equal(byName.get('HiddenTool')?.count, 0);
+
+  // Blocked pages never claim entities are absent.
+  const blocked = analyzePage({
+    url: 'https://directory.example/walled',
+    staticHtml: '<html><head><title>Just a moment...</title></head><body><p>Checking your browser.</p></body></html>',
+    brandNames: ['ExampleDictate'],
+    rivalNames: ['RivalVoice'],
+  });
+  assert.deepEqual(blocked.entityMentions, []);
+
+  // CLI parses repeatable --brand and --rival options for page checks.
+  const parsed = parseAuditArgs(['page', '--url', 'https://directory.example/', '--brand', 'ExampleDictate', '--rival', 'RivalVoice', '--rival', 'QuietType']);
+  assert.equal(parsed.command, 'page');
+  assert.deepEqual(parsed.options.brand, ['ExampleDictate']);
+  assert.deepEqual(parsed.options.rival, ['RivalVoice', 'QuietType']);
 });

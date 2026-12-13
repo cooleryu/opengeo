@@ -62,7 +62,7 @@ const BLOCKED_STATUSES = new Set([401, 403, 429, 503]);
 const LOCAL_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa'];
 
 const COMMANDS = {
-  page: { values: ['url', 'cdp-url', 'out'], repeat: ['rival'], flags: ['no-robots'] },
+  page: { values: ['url', 'cdp-url', 'out'], repeat: ['brand', 'rival'], flags: ['no-robots'] },
   verify: { values: ['file', 'cdp-url', 'format', 'out'], repeat: ['rival'], flags: ['no-robots'] },
   diff: { values: ['before', 'after', 'format', 'out'], repeat: [], flags: [] },
   report: { values: ['file', 'format'], repeat: [], flags: [] },
@@ -94,7 +94,7 @@ export function usageText() {
     'Usage: node opengeo-audit.mjs <command> [subcommand] [options]',
     '',
     'Commands (standalone + local OpenGEO dashboard on http://127.0.0.1):',
-    '  page --url <https://...> [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--out <file>]',
+    '  page --url <https://...> [--brand <name> ...] [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--out <file>]',
     '      Instant AI crawler check (robots.txt), 10-point readiness scan, and raw-HTML page forensics (--cdp-url adds rendered HTML).',
     '  verify --file <audit.json> [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--format json|md] [--out <file>]',
     '      Re-check live pages against every non-dropped assertion in audit.json after you deploy fixes.',
@@ -141,7 +141,7 @@ export function parseAuditArgs(argv) {
     subcommand = rest[0];
     startIndex = 1;
   }
-  const options = { rival: [] };
+  const options = { brand: [], rival: [] };
   for (let i = startIndex; i < rest.length; i += 1) {
     const token = rest[i];
     if (token === '--help' || token === '-h') return { command: 'help', subcommand: null, options: {} };
@@ -570,7 +570,7 @@ async function renderWithCdp(cdpBase, url) {
   }
 }
 
-async function inspectLivePage({ url, rivalNames = [], cdpUrl = '', includeRobots = true }) {
+async function inspectLivePage({ url, brandNames = [], rivalNames = [], cdpUrl = '', includeRobots = true }) {
   const fetched = await fetchStaticHtml(url);
   let robots = null;
   if (includeRobots) {
@@ -596,6 +596,7 @@ async function inspectLivePage({ url, rivalNames = [], cdpUrl = '', includeRobot
     url: fetched.finalUrl,
     staticHtml: fetched.html,
     renderedHtml,
+    brandNames,
     rivalNames,
     truncated: fetched.truncated,
     blocked: fetched.blocked,
@@ -628,6 +629,7 @@ async function commandPage(options) {
   const url = requireOption(options.url, '--url');
   const inspected = await inspectLivePage({
     url,
+    brandNames: options.brand,
     rivalNames: options.rival,
     cdpUrl: options.cdpUrl,
     includeRobots: !options.noRobots,

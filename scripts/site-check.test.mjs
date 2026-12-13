@@ -523,3 +523,81 @@ test('diffCaptures excludes page-scope fallbacks, language mismatches, null bran
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('diffCaptures aggregates repeat runs per prompt into X/N rates instead of overwriting prior runs', () => {
+  const mkRow = (overrides) => ({
+    engine: 'chatgpt',
+    language: 'en',
+    query: 'free ai visibility tools',
+    capturedAt: '2026-12-01T00:00:00Z',
+    answerScope: 'assistant',
+    answerComplete: true,
+    brandChecked: 'Acme',
+    brandHintInPageText: false,
+    queryContainsBrand: false,
+    citationsPresent: true,
+    officialDomainChecked: 'acme.example',
+    officialLinkMatches: [],
+    externalDomains: [{ domain: 'rival.example', count: 1 }],
+    ...overrides,
+  });
+
+  const before = {
+    results: [
+      // Prompt 1: 0/3 mentions, 0/3 citations
+      mkRow({ brandHintInPageText: false }),
+      mkRow({ brandHintInPageText: false }),
+      mkRow({ brandHintInPageText: false }),
+      // Prompt 2: 1/2 mentions
+      mkRow({ query: 'acme alternatives', brandHintInPageText: true }),
+      mkRow({ query: 'acme alternatives', brandHintInPageText: false }),
+    ],
+  };
+
+  const after = {
+    results: [
+      // Prompt 1: 2/3 mentions, 1/3 citations, plus 1 unusable page-scope fallback that should be ignored
+      mkRow({ capturedAt: '2026-12-15T00:00:00Z', brandHintInPageText: true, officialLinkMatches: [{ n: 1, text: 'Acme', url: 'https://acme.example/free' }] }),
+      mkRow({ capturedAt: '2026-12-15T00:00:00Z', brandHintInPageText: false }),
+      mkRow({ capturedAt: '2026-12-15T00:00:00Z', brandHintInPageText: true }),
+      mkRow({ capturedAt: '2026-12-15T00:00:00Z', answerScope: 'page', brandHintInPageText: false }),
+      // Prompt 2: 2/2 mentions (rate improved 50% -> 100%)
+      mkRow({ query: 'acme alternatives', capturedAt: '2026-12-15T00:00:00Z', brandHintInPageText: true }),
+      mkRow({ query: 'acme alternatives', capturedAt: '2026-12-15T00:00:00Z', brandHintInPageText: true }),
+    ],
+  };
+
+  const diff = diffCaptures(before, after);
+  assert.equal(diff.overall.comparablePrompts, 2);
+  assert.equal(diff.overall.hasRepeatRuns, true);
+  assert.equal(diff.overall.mentionHitsBefore, 1);
+  assert.equal(diff.overall.mentionRunsBefore, 5);
+  assert.equal(diff.overall.mentionHitsAfter, 4);
+  assert.equal(diff.overall.mentionRunsAfter, 5);
+  assert.equal(diff.overall.citationHitsBefore, 0);
+  assert.equal(diff.overall.citationHitsAfter, 1);
+
+  const p1 = diff.promptChanges.find((row) => row.query === 'free ai visibility tools');
+  assert.equal(p1?.beforeRuns, 3);
+  assert.equal(p1?.afterRuns, 3);
+  assert.equal(p1?.mention.beforeHits, 0);
+  assert.equal(p1?.mention.afterHits, 2);
+  assert.equal(p1?.mention.beforeRate, 0);
+  assert.equal(p1?.mention.afterRate, 0.667);
+  assert.equal(p1?.mention.change, 'gained');
+  assert.equal(p1?.citation.beforeHits, 0);
+  assert.equal(p1?.citation.afterHits, 1);
+  assert.equal(p1?.citation.change, 'gained');
+
+  const p2 = diff.promptChanges.find((row) => row.query === 'acme alternatives');
+  assert.equal(p2?.mention.beforeHits, 1);
+  assert.equal(p2?.mention.beforeRuns, 2);
+  assert.equal(p2?.mention.afterHits, 2);
+  assert.equal(p2?.mention.afterRuns, 2);
+  assert.equal(p2?.mention.change, 'gained');
+
+  const md = renderDiffMarkdown(diff);
+  assert.match(md, /runs: 1\/5 \(20%\) -> 4\/5 \(80%\)/);
+  assert.match(md, /0\/3 \(0%\) -> 2\/3 \(67%\)/);
+  assert.match(md, /1\/2 \(50%\) -> 2\/2 \(100%\)/);
+});
