@@ -12,7 +12,13 @@ type OverviewMentionCardProps = {
   sourceOnly: boolean;
   officialMetrics: ReturnType<typeof getResearchMetrics>;
   mention: MetricSummary;
-  mentionDisplay: { primary: string; qualifier?: string; subline: string; ringCenter: string };
+  mentionDisplay: {
+    primary: string;
+    qualifier?: string;
+    subline: string;
+    ringCenter: string;
+    isCalmZero?: boolean;
+  };
   brandSplit: { yes: number; total: number };
   discoverySplit: { yes: number; total: number };
   brandLabel: string;
@@ -59,19 +65,26 @@ export function OverviewMentionCard({
           </span>
         </div>
 
-        <div className="pov-gauge-row">
-          <DonutRing
-            yes={sourceOnly ? officialMetrics.found : mention.yes}
-            unknown={sourceOnly ? 0 : mention.unknown}
-            total={sourceOnly ? officialMetrics.completed : mention.completed}
-            centerText={mentionDisplay.ringCenter}
-          />
+        <div className={`pov-gauge-row ${mentionDisplay.isCalmZero ? 'is-calm-zero' : ''}`.trim()}>
+          {!mentionDisplay.isCalmZero && (
+            <DonutRing
+              yes={sourceOnly ? officialMetrics.found : mention.yes}
+              unknown={sourceOnly ? 0 : mention.unknown}
+              total={sourceOnly ? officialMetrics.completed : mention.completed}
+              centerText={mentionDisplay.ringCenter}
+            />
+          )}
           <div className="pov-gauge-copy">
             <div className="pov-metric-value">
               {mentionDisplay.qualifier && (
                 <em className="pov-qualifier">{mentionDisplay.qualifier}</em>
               )}
-              <strong>{mentionDisplay.primary}</strong>
+              <strong className={mentionDisplay.isCalmZero ? 'is-calm-zero' : undefined}>
+                {mentionDisplay.primary}
+              </strong>
+              {mentionDisplay.isCalmZero && (
+                <span className="pov-zero-fraction">{mentionDisplay.ringCenter}</span>
+              )}
             </div>
             <p className="pov-metric-sub">{mentionDisplay.subline}</p>
           </div>

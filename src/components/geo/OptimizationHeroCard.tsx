@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { HumanProgressStep } from '@/lib/agent-hub';
 import type { OptimizationRunStatus } from '@/lib/geo/db/schema';
-import { inferContentLang } from '@/lib/geo/i18n';
+import { inferContentLang, plural } from '@/lib/geo/i18n';
 import {
   fetchOptimizationSnapshot,
   readCachedOptimizationSnapshot,
@@ -874,67 +874,56 @@ export default function OptimizationHeroCard({
       );
     }
 
+    const liveShippedCount = run.deliverables.filter(
+      (d) => d.status === 'applied' && d.appliedRecord?.mode !== 'local_file',
+    ).length;
+    const hasLiveShippedProgress = !hasImprovement && !tooSmall && liveShippedCount > 0;
+    const isFlatZero = beforeM === 0 && afterM === 0 && beforeC === 0 && afterC === 0;
+    const multiScopeNote =
+      questionCount > 0 && compared > questionCount * 2
+        ? (isEn ? ' (across tracked languages & rounds)' : '（含跨语言与多轮跟踪题）')
+        : '';
+    const stageToneClass = hasImprovement ? 'is-completed' : hasLiveShippedProgress ? 'is-progress' : 'is-warn';
+    const eyebrowToneClass = hasImprovement ? '' : hasLiveShippedProgress ? 'is-progress' : 'is-warn';
+    const eyebrowText = hasImprovement
+      ? (isEn ? 'Retest completed' : '本轮改进已完成复测')
+      : tooSmall
+        ? (isEn ? 'Retest · Too small to call' : '复测 · 变化太小，暂不下结论')
+        : hasLiveShippedProgress
+          ? (isEn
+              ? `${plural('en', liveShippedCount, { one: '{n} update live', other: '{n} updates live' })} · Retested`
+              : `已上线 ${liveShippedCount} 项改动 · 本轮已复测`)
+          : (isEn ? 'Retest · No lift yet' : '收录期后复测 · 暂未见明显提升');
+    const headlineText = hasImprovement
+      ? (isEn ? 'Before vs after comparison shows movement' : '已完成改进前后的同题表现对比')
+      : tooSmall
+        ? (isEn ? 'Up by one answer: within normal run-to-run variation' : '只多了 1 条，仍在回答正常波动范围内')
+        : hasLiveShippedProgress
+          ? (isEn ? 'Shipped updates are live; AI answers have not shifted yet' : `已上线 ${liveShippedCount} 项改动，AI 回答暂未出现新增提及或引用`)
+          : (isEn ? 'No mention or citation lift yet' : '本轮复测暂未出现新增提及或引用');
+    const bodyText = !retestSummary
+      ? run.statusMessage || (isEn ? 'Inspect answer-by-answer comparisons or start a new round.' : '可查看逐题回答对比，或针对其余未提及问题开启下一轮改进。')
+      : hasImprovement
+        ? (isEn ? `Retested ${compared} answers${multiScopeNote}: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}.` : `共复测 ${compared} 条问答${multiScopeNote}：AI 提及从 ${beforeM} 条变为 ${afterM} 条，官网被引用从 ${beforeC} 条变为 ${afterC} 条。`)
+        : tooSmall
+          ? (isEn ? `Retested ${compared} answers${multiScopeNote}: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. A single answer can change between runs on its own, so let your next round confirm it before counting it as a win.` : `共复测 ${compared} 条问答${multiScopeNote}：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。单条回答在两次运行之间本来就可能变化，等下一轮确认后再算成效。`)
+          : isFlatZero
+            ? (isEn ? `Checked ${compared} retested answers${multiScopeNote} with no brand mentions or site citations yet. Open Action Plan to review shipped items and pick the next move.` : `本轮累计复测 ${compared} 条回答${multiScopeNote}，暂未出现品牌提及或官网引用。打开「行动计划」核对已上线记录并决定下一步动作。`)
+            : (isEn ? `Retested ${compared} answers${multiScopeNote}: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. Open Action Plan to review shipped items and pick the next move.` : `共复测 ${compared} 条问答${multiScopeNote}：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。打开「行动计划」查看已上线记录并决定下一步动作。`);
+
     return (
-      <section
-        className={`ohc-stage ${hasImprovement ? 'is-completed' : 'is-warn'}`}
-        aria-label={isEn ? 'Optimization retest summary' : '本轮复测结果'}
-      >
+      <section className={`ohc-stage ${stageToneClass}`} aria-label={isEn ? 'Optimization retest summary' : '本轮复测结果'}>
         <div className="ohc-single-layout">
           <div className="ohc-story">
-            <div className={`ohc-eyebrow ${hasImprovement ? '' : 'is-warn'}`.trim()}>
-              {hasImprovement ? <Check size={13} /> : <Clock size={13} />}
-              <span>
-                {hasImprovement
-                  ? isEn
-                    ? 'Retest completed'
-                    : '本轮改进已完成复测'
-                  : tooSmall
-                    ? isEn
-                      ? 'Retest · Too small to call'
-                      : '复测 · 变化太小，暂不下结论'
-                    : isEn
-                      ? 'Retest · No lift after indexing window'
-                      : '收录期后复测 · 暂未见明显提升'}
-              </span>
+            <div className={`ohc-eyebrow ${eyebrowToneClass}`.trim()}>
+              {hasImprovement || hasLiveShippedProgress ? <Check size={13} /> : <Clock size={13} />}
+              <span>{eyebrowText}</span>
             </div>
-            <h2 className="ohc-headline">
-              {hasImprovement
-                ? isEn
-                  ? 'Before vs after comparison shows movement'
-                  : '已完成改进前后的同题表现对比'
-                : tooSmall
-                  ? isEn
-                    ? 'Up by one answer: within normal run-to-run variation'
-                    : '只多了 1 条，仍在回答正常波动范围内'
-                  : isEn
-                    ? 'No mention or citation lift yet'
-                    : '本轮上线并复测后，暂未出现新增提及或引用'}
-            </h2>
-            <p className="ohc-why">
-              {retestSummary
-                ? isEn
-                  ? hasImprovement
-                    ? `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}.`
-                    : tooSmall
-                      ? `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. A single answer can change between runs on its own, so let your next round confirm it before counting it as a win.`
-                      : `Retested ${compared} answers: mentions ${beforeM} → ${afterM}, site cited ${beforeC} → ${afterC}. Open Action Plan to review shipped items and pick the next move.`
-                  : hasImprovement
-                    ? `共复测 ${compared} 条问答：AI 提及从 ${beforeM} 条变为 ${afterM} 条，官网被引用从 ${beforeC} 条变为 ${afterC} 条。`
-                    : tooSmall
-                      ? `共复测 ${compared} 条问答：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。单条回答在两次运行之间本来就可能变化，等下一轮确认后再算成效。`
-                      : `共复测 ${compared} 条问答：提及 ${beforeM} → ${afterM} 条，官网被引用 ${beforeC} → ${afterC} 条。打开「行动计划」查看已上线记录并决定下一步动作。`
-                : run.statusMessage ||
-                  (isEn
-                    ? 'Inspect answer-by-answer comparisons or start a new round.'
-                    : '可查看逐题回答对比，或针对其余未提及问题开启下一轮改进。')}
-            </p>
+            <h2 className="ohc-headline">{headlineText}</h2>
+            <p className="ohc-why">{bodyText}</p>
             {renderTopCitedStrip(visibleCitedSources, isEn)}
           </div>
-          <button
-            type="button"
-            className="ohc-cta-primary"
-            onClick={() => onOpenStudio(run.id)}
-          >
+          <button type="button" className="ohc-cta-primary" onClick={() => onOpenStudio(run.id)}>
             <span>{isEn ? 'Open Action Plan' : '查看行动计划'}</span>
             <ArrowRight size={16} />
           </button>

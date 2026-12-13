@@ -14,6 +14,11 @@
   background: #fffdf8;
 }
 
+.ohc-stage.is-progress {
+  border-color: #bfdbfe;
+  background: #f8fbff;
+}
+
 .ohc-loading-row {
   display: flex;
   align-items: center;
@@ -73,6 +78,12 @@
   background: #fffbeb;
   border-color: #fde68a;
   color: #92400e;
+}
+
+.ohc-eyebrow.is-progress {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
 }
 
 .ohc-stage .ohc-headline {

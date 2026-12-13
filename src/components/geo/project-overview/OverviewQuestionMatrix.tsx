@@ -57,6 +57,10 @@ export function OverviewQuestionMatrix({
         const searchedCount = tileItems.filter(
           (item) => item.state !== 'unmeasured',
         ).length;
+        const pendingCount = tileItems.filter(
+          (item) => item.state === 'pending',
+        ).length;
+        const verifiedCount = searchedCount - pendingCount;
         const hitCount = tileItems.filter(
           (item) => item.state === 'found',
         ).length;
@@ -154,11 +158,11 @@ export function OverviewQuestionMatrix({
 
               <button
                 type="button"
-                className={`pov-tile-total ${hitCount > 0 ? 'has-found' : ''}`}
+                className={`pov-tile-total ${hitCount > 0 ? 'has-found' : pendingCount > 0 && verifiedCount === 0 ? 'is-pending' : ''}`.trim()}
                 title={
                   isEn
-                    ? `${searchedCount} platforms tested, ${hitCount} mentioned you`
-                    : `已测 ${searchedCount} 个平台，${hitCount} 个提到你`
+                    ? `${verifiedCount} verified, ${hitCount} mentioned you${pendingCount > 0 ? `, ${pendingCount} pending` : ''}`
+                    : `已核对 ${verifiedCount} 个平台，${hitCount} 个提到你${pendingCount > 0 ? `，${pendingCount} 个待核` : ''}`
                 }
                 onClick={() =>
                   onQuestion(
@@ -169,8 +173,25 @@ export function OverviewQuestionMatrix({
                   )
                 }
               >
-                <strong>{searchedCount ? hitCount : '—'}</strong>
-                <span>/ {searchedCount}</span>
+                {searchedCount === 0 ? (
+                  <span className="pov-tile-stage">{isEn ? 'Not tested' : '尚未搜索'}</span>
+                ) : hitCount > 0 ? (
+                  <>
+                    <span className="pov-tile-stage">{isEn ? 'Mentioned' : '已提及'}</span>
+                    <strong>
+                      {hitCount}/{verifiedCount || searchedCount}
+                    </strong>
+                  </>
+                ) : verifiedCount === 0 ? (
+                  <span className="pov-tile-stage">{isEn ? 'Analyzing' : '待核对'}</span>
+                ) : (
+                  <>
+                    <span className="pov-tile-stage">{isEn ? 'Not yet' : '暂未命中'}</span>
+                    <strong>
+                      0/{verifiedCount}
+                    </strong>
+                  </>
+                )}
               </button>
             </div>
           </div>

@@ -53,6 +53,8 @@ export function overviewObservationDates(rows: ResearchRow[], isEn = false): str
  * Same-denominator rate formatter:
  * Ensures e.g. `2 / 15` always displays `13.3%` (and `1 / 10` displays `10%`),
  * eliminating the confusing question-weighted `4.2%` mismatch.
+ * When confirmed positives are 0, displays a calm zero-state on the verified denominator
+ * so the KPI card matches the Hero scoreboard and surfaces pending items explicitly.
  */
 export function formatDirectMetric(
   metric: MetricSummary,
@@ -64,6 +66,7 @@ export function formatDirectMetric(
   qualifier?: string;
   subline: string;
   ringCenter: string;
+  isCalmZero?: boolean;
 } {
   if (metric.completed <= 0) {
     return {
@@ -83,7 +86,23 @@ export function formatDirectMetric(
   const positiveVerb = isEn
     ? (metricKind === 'citation' ? 'cited your site' : 'mentioned your brand')
     : (metricKind === 'citation' ? '附上你的官网' : '提到你');
+  const verifiedTotal = metric.yes + metric.no;
   const directPct = Number(((metric.yes / metric.completed) * 100).toFixed(1));
+  if (metric.yes === 0 && verifiedTotal > 0) {
+    return {
+      primary: isEn ? 'None yet' : '尚未命中',
+      subline:
+        metric.unknown === 0
+          ? isEn
+            ? `0 of ${verifiedTotal} verified answers ${positiveVerb}`
+            : `${verifiedTotal} 条已核对回答暂未${metricKind === 'citation' ? '引用官网' : '提到你'}`
+          : isEn
+            ? `0 of ${verifiedTotal} verified · ${metric.unknown} ${unknownBadge}`
+            : `${verifiedTotal} 条已核对均未见 · 另 ${metric.unknown} 条${unknownBadge}`,
+      ringCenter: `0/${verifiedTotal}`,
+      isCalmZero: true,
+    };
+  }
   if (metric.unknown === 0) {
     return {
       primary: `${directPct}%`,
@@ -103,36 +122,42 @@ export function formatDirectMetric(
       ringCenter: `${metric.yes}/${metric.completed}`,
     };
   }
-  const verifiedNo = metric.yes + metric.no;
-  if (verifiedNo === 0) {
-    if (!hasUnaudited) {
-      return {
-        primary: couldNotVerify,
-        subline: isEn
-          ? `${plural('en', metric.unknown, { one: '{n} answer', other: '{n} answers' })} could not be verified`
-          : `${metric.unknown} 条回答无法确认`,
-        ringCenter: '?',
-      };
-    }
-    const unknownReason = isEn
-      ? metricKind === 'citation'
-        ? `Analyzing citation links in ${plural('en', metric.unknown, { one: '{n} answer', other: '{n} answers' })}`
-        : `Analyzing mentions in ${plural('en', metric.unknown, { one: '{n} answer', other: '{n} answers' })}`
-      : metricKind === 'citation'
-        ? `正在核对 ${metric.unknown} 条回答的链接归属`
-        : `正在核对 ${metric.unknown} 条回答的品牌提及`;
+  if (!hasUnaudited) {
     return {
-      primary: isEn ? 'Analyzing' : '分析中',
-      subline: unknownReason,
-      ringCenter: isEn ? '…' : '分析',
+      primary: couldNotVerify,
+      subline: isEn
+        ? `${plural('en', metric.unknown, { one: '{n} answer', other: '{n} answers' })} could not be verified`
+        : `${metric.unknown} 条回答无法确认`,
+      ringCenter: '?',
     };
   }
+  const unknownReason = isEn
+    ? metricKind === 'citation'
+      ? `Analyzing citation links in ${plural('en', metric.unknown, { one: '{n} answer', other: '{n} answers' })}`
+      : `Analyzing mentions in ${plural('en', metric.unknown, { one: '{n} answer', other: '{n} answers' })}`
+    : metricKind === 'citation'
+      ? `正在核对 ${metric.unknown} 条回答的链接归属`
+      : `正在核对 ${metric.unknown} 条回答的品牌提及`;
   return {
-    primary: '0%',
+    primary: isEn ? 'Analyzing' : '分析中',
+    subline: unknownReason,
+    ringCenter: isEn ? '…' : '分析',
+  };
+}
+
+export function formatSourceOnlyMetric(
+  officialMetrics: { found: number; completed: number; rate: number | null },
+  isEn: boolean,
+): { primary: string; qualifier?: string; subline: string; ringCenter: string; isCalmZero?: boolean } {
+  const isCalmZero = officialMetrics.completed > 0 && officialMetrics.found === 0;
+  return {
+    primary: isCalmZero ? (isEn ? 'None yet' : '尚未命中') : pct(officialMetrics.rate),
+    qualifier: undefined,
     subline: isEn
-      ? `${verifiedNo} verified not found · ${metric.unknown} ${unknownBadge}`
-      : `${verifiedNo} 条确认未见 · ${metric.unknown} 条${unknownBadge}`,
-    ringCenter: `0/${metric.completed}`,
+      ? `${officialMetrics.found} of ${officialMetrics.completed} search results included your site`
+      : `${officialMetrics.completed} 条搜索记录中，${officialMetrics.found} 条找到官网`,
+    ringCenter: `${officialMetrics.found}/${officialMetrics.completed}`,
+    isCalmZero,
   };
 }
 

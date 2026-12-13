@@ -218,13 +218,23 @@ export function OverviewInsightsHero({
                 {competitorSnapshot.ownCitationYes}
                 <small>/{competitorSnapshot.measuredAnswers}</small>
               </span>
-              <span className="pov-hero-stat-label">{t('term.siteCited')}</span>
+              <span className="pov-hero-stat-label">
+                {t('term.siteCited')}
+                {citation.unknown > 0 && (
+                  <em className="pov-hero-pending">
+                    {isEn ? ` · ${citation.unknown} pending` : ` · 另 ${citation.unknown} 条待核`}
+                  </em>
+                )}
+              </span>
             </div>
           </div>
 
           {perEngineSnapshot.length > 0 && (
             <div className="pov-hero-engines">
-              {perEngineSnapshot.map((item) => (
+              {perEngineSnapshot.map((item) => {
+                const engineStat = platformStats.find((stat) => stat.engine === item.engine);
+                const pendingCount = engineStat?.unknownCount ?? 0;
+                return (
                 <button
                   key={item.engine}
                   type="button"
@@ -245,8 +255,8 @@ export function OverviewInsightsHero({
                   </span>
                   <span className="pov-hero-engine-val">
                     {isEn
-                      ? `You ${item.ownMentionYes}/${item.measured}`
-                      : `我方 ${item.ownMentionYes}/${item.measured}`}
+                      ? `You ${item.ownMentionYes}/${item.measured}${pendingCount > 0 ? ` (+${pendingCount} pend)` : ''}`
+                      : `我方 ${item.ownMentionYes}/${item.measured}${pendingCount > 0 ? `（${pendingCount} 待核）` : ''}`}
                     {item.topWinner && (
                       <em>
                         {isEn ? (
@@ -268,7 +278,8 @@ export function OverviewInsightsHero({
                     )}
                   </span>
                 </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

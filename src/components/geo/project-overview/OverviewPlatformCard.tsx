@@ -48,10 +48,25 @@ export function OverviewPlatformCard({
       <div className="pov-platform-rows">
         {platformStats.map((item) => {
           const active = selectedEngine === item.engine;
+          const verifiedCount = Math.max(0, item.totalCount - item.unknownCount);
           const widthPct =
-            item.totalCount > 0
-              ? Math.round((item.yesCount / item.totalCount) * 100)
+            verifiedCount > 0
+              ? Math.round((item.yesCount / verifiedCount) * 100)
               : 0;
+          const isZeroRate = item.rate === 0;
+          const isMutedStat = isZeroRate || item.rate === null;
+          const statText =
+            item.rate !== null && item.rate > 0
+              ? pct(item.rate)
+              : item.unknownCount > 0 && item.yesCount === 0
+                ? isEn
+                  ? `${item.unknownCount} pend`
+                  : `${item.unknownCount} 待核`
+                : isZeroRate
+                  ? isEn
+                    ? 'None'
+                    : '未命中'
+                  : '—';
           return (
             <button
               key={item.engine}
@@ -76,14 +91,10 @@ export function OverviewPlatformCard({
               </span>
               <span className="pov-platform-stat">
                 <em>
-                  {item.yesCount}/{item.totalCount}
+                  {item.yesCount}/{verifiedCount}
                 </em>
-                <strong>
-                  {item.rate !== null
-                    ? pct(item.rate)
-                    : item.unknownCount > 0
-                      ? (isEn ? 'Pend' : '待核')
-                      : '—'}
+                <strong className={isMutedStat ? 'is-muted' : undefined}>
+                  {statText}
                 </strong>
               </span>
             </button>

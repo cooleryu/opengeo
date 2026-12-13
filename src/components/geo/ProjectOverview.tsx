@@ -41,8 +41,8 @@ import {
   DEFAULT_VISIBLE_QUESTIONS,
   type FocusFilter,
   formatDirectMetric,
+  formatSourceOnlyMetric,
   overviewObservationDates,
-  pct,
   unavailableMetric,
 } from './project-overview/overview-format';
 import { buildSituationVerdict } from './project-overview/situation-verdict';
@@ -316,7 +316,7 @@ export default function ProjectOverview({
       return { yes: m.found, total: m.completed };
     }
     const m = summarizeMetric(subset, 'mention');
-    return { yes: m.yes, total: m.completed };
+    return { yes: m.yes, total: m.yes + m.no };
   };
   const brandLabel = project?.name?.trim() || (isEn ? 'your brand' : '品牌名');
   const discoverySplit = splitCounts(
@@ -467,14 +467,7 @@ export default function ProjectOverview({
   const couldNotVerifyLabel = t('term.couldNotVerify');
 
   const mentionDisplay = sourceOnly
-    ? {
-        primary: pct(officialMetrics.rate),
-        qualifier: undefined,
-        subline: isEn
-          ? `${officialMetrics.found} of ${officialMetrics.completed} search results included your site`
-          : `${officialMetrics.completed} 条搜索记录中，${officialMetrics.found} 条找到官网`,
-        ringCenter: `${officialMetrics.found}/${officialMetrics.completed}`,
-      }
+    ? formatSourceOnlyMetric(officialMetrics, isEn)
     : formatDirectMetric(mention, 'mention', isEn, {
         unauditedCount: unauditedAiCount,
         couldNotVerifyLabel,

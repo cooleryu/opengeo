@@ -10,7 +10,13 @@ type OverviewCitationCardProps = {
   sourceOnly: boolean;
   jumpSources: () => void;
   citation: MetricSummary;
-  citationDisplay: { primary: string; qualifier?: string; subline: string; ringCenter: string };
+  citationDisplay: {
+    primary: string;
+    qualifier?: string;
+    subline: string;
+    ringCenter: string;
+    isCalmZero?: boolean;
+  };
 };
 
 export function OverviewCitationCard({
@@ -33,13 +39,15 @@ export function OverviewCitationCard({
         <span>{t('overview.officialCitation')}</span>
       </div>
 
-      <div className="pov-gauge-row">
-        <DonutRing
-          yes={sourceOnly ? 0 : citation.yes}
-          unknown={sourceOnly ? 0 : citation.unknown}
-          total={sourceOnly ? 0 : citation.completed}
-          centerText={sourceOnly ? '—' : citationDisplay.ringCenter}
-        />
+      <div className={`pov-gauge-row ${!sourceOnly && citationDisplay.isCalmZero ? 'is-calm-zero' : ''}`.trim()}>
+        {!(!sourceOnly && citationDisplay.isCalmZero) && (
+          <DonutRing
+            yes={sourceOnly ? 0 : citation.yes}
+            unknown={sourceOnly ? 0 : citation.unknown}
+            total={sourceOnly ? 0 : citation.completed}
+            centerText={sourceOnly ? '—' : citationDisplay.ringCenter}
+          />
+        )}
         <div className="pov-gauge-copy">
           <div className="pov-metric-value">
             {sourceOnly ? (
@@ -51,7 +59,12 @@ export function OverviewCitationCard({
                     {citationDisplay.qualifier}
                   </em>
                 )}
-                <strong>{citationDisplay.primary}</strong>
+                <strong className={citationDisplay.isCalmZero ? 'is-calm-zero' : undefined}>
+                  {citationDisplay.primary}
+                </strong>
+                {citationDisplay.isCalmZero && (
+                  <span className="pov-zero-fraction">{citationDisplay.ringCenter}</span>
+                )}
               </>
             )}
           </div>
