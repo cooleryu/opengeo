@@ -13,7 +13,7 @@
   <a href="https://getopengeo.com"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E6%B5%8B%E7%AB%99-getopengeo.com-2563eb?style=flat-square" alt="在线测站" /></a>
 </p>
 
-免费开源的 **Cursor / Claude Code / Codex** 技能插件，附带可选本地看板。不用订阅，也不用另配 API Key。
+OpenGEO（[getopengeo.com](https://getopengeo.com)）是一款 MIT 协议的免费开源 **AI 搜索可见度（GEO）检查工具**，支持作为 **Cursor / Claude Code / Codex** 技能插件运行，并附带可选本地看板。不用订阅，也不用另配 API Key。
 
 **[在线测站（免安装）](https://getopengeo.com)** · **[Notion.so 实测样板](https://getopengeo.com/report?lang=zh)** · **[English](README.md)**
 

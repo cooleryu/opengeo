@@ -13,7 +13,7 @@
   <a href="https://getopengeo.com"><img src="https://img.shields.io/badge/web%20check-getopengeo.com-2563eb?style=flat-square" alt="Live Web Check" /></a>
 </p>
 
-Free, open-source skill for **Cursor**, **Claude Code**, and **Codex**, with an optional local dashboard. No subscription, no extra API key.
+OpenGEO ([getopengeo.com](https://getopengeo.com)) is a free, MIT open-source **AI search visibility (GEO) checker** and agent skill for **Cursor**, **Claude Code**, and **Codex**, with an optional local dashboard. No subscription, no extra API key.
 
 **[Try Web Check (No Install)](https://getopengeo.com)** · **[Sample Report (Notion.so)](https://getopengeo.com/report)** · **[简体中文](README.zh-CN.md)**
 
