@@ -164,5 +164,6 @@ Open `http://localhost:4327`. When it is running, the skill syncs results direct
 
 * [Skill Specification](plugin/skills/ai-search-visibility-check/SKILL.md) · [Local App Guide](docs/getting-started.md) · [Compare vs Profound / Otterly / Peec](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md) · [API & Data Contracts](docs/API/OPENGEO-CONTRACTS.md) · [简体中文](README.zh-CN.md)
 * Bug reports or suggestions: [Open an issue](https://github.com/cooleryu/opengeo/issues/new). Maintained by [cooleryu](https://github.com/cooleryu).
+* Community & Acknowledgments: [LINUX DO](https://linux.do/)
 
 <sub>OpenGEO is maintained at github.com/cooleryu/opengeo and is not affiliated with Pupok462/open-geo, opengeo.work, the OpenGEO browser extension, or OSGeo OpenGeo Suite.</sub>

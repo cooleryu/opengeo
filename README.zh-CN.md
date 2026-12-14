@@ -164,5 +164,6 @@ npm run dev
 
 * [Skill 完整规范 (EN)](plugin/skills/ai-search-visibility-check/SKILL.md) · [本地应用指南](docs/getting-started.zh-CN.md) · [对比 Profound / Otterly / Peec (EN)](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md) · [接口与数据契约 (EN)](docs/API/OPENGEO-CONTRACTS.md) · [English](README.md)
 * Bug 反馈或功能建议：[提交 Issue](https://github.com/cooleryu/opengeo/issues/new)。由 [cooleryu](https://github.com/cooleryu) 维护。
+* 社区与友链：[LINUX DO](https://linux.do/)
 
 <sub>OpenGEO 维护于 github.com/cooleryu/opengeo，与 Pupok462/open-geo、opengeo.work、同名 Chrome 扩展及 OSGeo OpenGeo Suite 无隶属关系。</sub>
