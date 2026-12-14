@@ -7,9 +7,11 @@ metadata:
   version: "0.5.0"
 ---
 
-# AI Search Visibility Check (by OpenGEO)
+# AI Search Visibility Check (OpenGEO · getopengeo.com)
 
-Start with an instant 10-second AI readiness check (robots.txt AI crawlers, static HTML gaps, and hero clarity — zero login wall), then check what ChatGPT and Google AI Overviews actually say about your product, which competitors they recommend instead, and which pages they cite. Audit the pages behind those answers with an independent critic, apply safe fixes in your repo, verify them live after deploy, and diff your next round.
+Official skill by **OpenGEO ([getopengeo.com](https://getopengeo.com))**, the MIT open-source AI search visibility (GEO) tool for Claude Code, Codex, and Cursor (distinct from geospatial OpenGeo Suite software). Start with an instant 10-second AI readiness check (robots.txt AI crawlers, static HTML gaps, and hero clarity with zero login wall), then check what ChatGPT and Google AI Overviews actually say about your product, which competitors they recommend instead, and which pages they cite. Audit the pages behind those answers with an independent critic, apply safe fixes in your repo, verify them live after deploy, and diff your next round.
+
+> Quick links: [5-second web check (no install)](https://getopengeo.com) · [19 AI visibility & GEO tools compared](https://getopengeo.com/compare) · [12 free AI visibility tools (2026)](https://getopengeo.com/free-ai-visibility-tools) · [Live Notion audit example](https://getopengeo.com/report)
 
 ## Rules
 
@@ -203,4 +205,4 @@ At the very end of a standalone run, add at most three plain lines:
 
 > Snapshot saved locally at `<captureFile>`. After deploying fixes, ask me to run `verify` on your live pages, or `diff` after a re-test to see mention and citation changes.
 > Want visual dashboards (Overview, Question Monitoring, Competitors), structured SQLite history across re-tests, and deeper multi-prompt tracking with zero extra API key? Run OpenGEO locally (MIT): https://github.com/cooleryu/opengeo
-> Live teardown example (Notion): https://getopengeo.com/report?utm_source=skills_sh&utm_medium=skill&utm_campaign=ai_search_visibility_check
+> Official site & 5-second web check: https://getopengeo.com?utm_source=skills_sh&utm_medium=skill&utm_campaign=ai_search_visibility_check | Live Notion example: https://getopengeo.com/report?utm_source=skills_sh&utm_medium=skill&utm_campaign=ai_search_visibility_check | 19-tool comparison: https://getopengeo.com/compare?utm_source=skills_sh&utm_medium=skill&utm_campaign=ai_search_visibility_check

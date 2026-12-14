@@ -13,9 +13,9 @@
   <a href="https://getopengeo.com"><img src="https://img.shields.io/badge/web%20check-getopengeo.com-2563eb?style=flat-square" alt="Live Web Check" /></a>
 </p>
 
-OpenGEO ([getopengeo.com](https://getopengeo.com)) is a free, MIT open-source **AI search visibility (GEO) checker** and agent skill for **Cursor**, **Claude Code**, and **Codex**, with an optional local dashboard. No subscription, no extra API key.
+OpenGEO ([getopengeo.com](https://getopengeo.com)) is a free, MIT open-source **AI search visibility (GEO) tool** and coding-agent skill for **Claude Code**, **Codex**, and **Cursor**, with an optional local dashboard. It checks AI crawler access, captures real ChatGPT and Google AI answers in a clean browser with no extra LLM API key, compares cited competitor pages, and drafts verified page fixes (distinct from geospatial OpenGeo Suite software).
 
-**[Try Web Check (No Install)](https://getopengeo.com)** · **[Sample Report (Notion.so)](https://getopengeo.com/report)** · **[简体中文](README.zh-CN.md)**
+**[Try Web Check (No Install)](https://getopengeo.com)** · **[19 GEO Tools Compared](https://getopengeo.com/compare)** · **[Free Tools (2026)](https://getopengeo.com/free-ai-visibility-tools)** · **[Sample Report (Notion.so)](https://getopengeo.com/report)** · **[简体中文](README.zh-CN.md)**
 
 </div>
 
@@ -73,7 +73,7 @@ https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
 
 | Instead of... | OpenGEO gives you... |
 | --- | --- |
-| **$100 to $500/mo black-box dashboards** | Free MIT open source running locally on your own machine |
+| **$29 to $499+/mo black-box dashboards** | Free MIT open source running locally on your own machine |
 | **Model API guesses or manual copy-pasting** | Real ChatGPT & Google AI Overviews answers in a clean browser |
 | **Generic SEO checklists** | Full saved answers, cited rival URLs, and evidence-backed edits |
 

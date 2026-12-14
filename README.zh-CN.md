@@ -13,9 +13,9 @@
   <a href="https://getopengeo.com"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E6%B5%8B%E7%AB%99-getopengeo.com-2563eb?style=flat-square" alt="在线测站" /></a>
 </p>
 
-OpenGEO（[getopengeo.com](https://getopengeo.com)）是一款 MIT 协议的免费开源 **AI 搜索可见度（GEO）检查工具**，支持作为 **Cursor / Claude Code / Codex** 技能插件运行，并附带可选本地看板。不用订阅，也不用另配 API Key。
+OpenGEO（[getopengeo.com](https://getopengeo.com)）是一款免费、MIT 开源的 **AI 搜索可见度（GEO）工具**与编程 Agent 技能插件，支持 **Claude Code**、**Codex** 和 **Cursor**，并附带可选本地看板。它无需额外模型 API Key，直接用干净的真实浏览器抓取 ChatGPT 和 Google AI 实时回答，拆解被引用竞品页面的差距，并在本地代码库生成可验证的改稿方案（独立于地理信息软件 OpenGeo Suite）。
 
-**[在线测站（免安装）](https://getopengeo.com)** · **[Notion.so 实测样板](https://getopengeo.com/report?lang=zh)** · **[English](README.md)**
+**[在线测站（免安装）](https://getopengeo.com)** · **[19 款 GEO 工具横评](https://getopengeo.com/compare?lang=zh)** · **[12 款免费工具清单](https://getopengeo.com/free-ai-visibility-tools?lang=zh)** · **[Notion.so 实测样板](https://getopengeo.com/report?lang=zh)** · **[English](README.md)**
 
 </div>
 
@@ -73,7 +73,7 @@ https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
 
 | 与其用... | OpenGEO 直接给你... |
 | --- | --- |
-| **每月 100 到 500 美元的黑盒付费看板** | MIT 免费开源，全部运行在你自己的电脑上 |
+| **每月 29 到 499+ 美元的黑盒付费看板** | MIT 免费开源，全部运行在你自己的电脑上 |
 | **和网页版不一致的模型 API 或手动复制粘贴** | 在独立浏览器里自动抓真实 ChatGPT 与 Google AI 回答 |
 | **空泛的通用 SEO 检查清单** | 完整保存的回答原文、引用竞品链接和基于证据的改稿 |
 
