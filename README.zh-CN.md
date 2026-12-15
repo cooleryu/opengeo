@@ -1,27 +1,33 @@
 <div align="center">
 
-<p align="center"><img src="docs/images/opengeo-logo.png" width="72" height="72" alt="OpenGEO" /></p>
+<h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO</h1>
 
-# OpenGEO
+<a href="https://getopengeo.com/?lang=zh#quick-check">
+  <picture>
+    <source media="(max-width: 767px) and (prefers-color-scheme: dark)" srcset="docs/images/readme-hero-zh-mobile-dark.svg" />
+    <source media="(max-width: 767px)" srcset="docs/images/readme-hero-zh-mobile-light.svg" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hero-zh-dark.svg" />
+    <img src="docs/images/readme-hero-zh-light.svg" width="840" alt="ChatGPT 和 Google AI 推荐你的官网吗？在 getopengeo.com 免费在线实测：约 3 秒出首批结果，通常 ~15 秒查看实时回答，免安装免登录。" />
+  </picture>
+</a>
 
-### 看看 ChatGPT 和 Google AI 推不推荐你的产品、为什么推荐了竞品，以及具体该怎么改。
+**[免费在线实测你的官网 →](https://getopengeo.com/?lang=zh#quick-check)** · [安装技能插件](#30-秒上手) · [Notion.so 实测样板](https://getopengeo.com/report?lang=zh) · [English](README.md)
 
 <p>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111827?style=flat-square" alt="MIT 开源协议" /></a>
-  <a href="https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check"><img src="https://img.shields.io/badge/skills.sh-ai--search--visibility--check-0f766e?style=flat-square" alt="skills.sh" /></a>
-  <img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81-Cursor%20%7C%20Claude%20Code%20%7C%20Codex-334155?style=flat-square" alt="支持工具" />
-  <a href="https://getopengeo.com"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E6%B5%8B%E7%AB%99-getopengeo.com-2563eb?style=flat-square" alt="在线测站" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-334155?style=flat-square" alt="MIT 开源协议" /></a>
+  <a href="https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check"><img src="https://img.shields.io/badge/skills.sh-ai--search--visibility--check-334155?style=flat-square" alt="skills.sh" /></a>
+  <a href="#30-秒上手"><img src="https://img.shields.io/badge/AI%20SEO%20%26%20GEO-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity%20%7C%20Cursor-334155?style=flat-square" alt="支持 Claude Code、Codex、Antigravity 与 Cursor 的 AI SEO & GEO 技能插件" /></a>
 </p>
 
-OpenGEO（[getopengeo.com](https://getopengeo.com)）是一款免费、MIT 开源的 **AI 搜索可见度（GEO）工具**与编程 Agent 技能插件，支持 **Claude Code**、**Codex** 和 **Cursor**，并附带可选本地看板。它无需额外模型 API Key，直接用干净的真实浏览器抓取 ChatGPT 和 Google AI 实时回答，拆解被引用竞品页面的差距，并在本地代码库生成可验证的改稿方案（独立于地理信息软件 OpenGeo Suite）。
-
-**[在线测站（免安装）](https://getopengeo.com)** · **[19 款 GEO 工具横评](https://getopengeo.com/compare?lang=zh)** · **[12 款免费工具清单](https://getopengeo.com/free-ai-visibility-tools?lang=zh)** · **[Notion.so 实测样板](https://getopengeo.com/report?lang=zh)** · **[English](README.md)**
-
 </div>
+
+OpenGEO 是一款免费、MIT 开源的 **AI SEO 与搜索可见度（GEO）技能插件**，支持 **Claude Code**、**Codex**、**Antigravity** 和 **Cursor**。它无需额外模型 API Key，直接用干净的本地浏览器抓取 ChatGPT 和 Google AI 实时回答，拆解被引用竞品页面的差距，并生成可审核的页面改稿方案；配套可选本地看板用于留存历史记录。
 
 ---
 
 ## 30 秒上手
+
+在线测站可以让你先快速看清现状；安装本地技能插件后，可以保存完整回答并直接按差距一步步落地修改。
 
 **1. 安装一次技能插件**
 
@@ -29,7 +35,7 @@ OpenGEO（[getopengeo.com](https://getopengeo.com)）是一款免费、MIT 开�
 npx skills add cooleryu/opengeo
 ```
 
-**2. 直接对 Cursor、Claude Code 或 Codex 说**
+**2. 直接对 Claude Code、Codex、Antigravity 或 Cursor 说**
 
 > `帮我查一下 https://yourdomain.com 在 ChatGPT 和 Google AI 里能不能被推荐`
 
@@ -39,7 +45,7 @@ npx skills add cooleryu/opengeo
 https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
 
 <p align="center">
-  <em>45 秒产品演示 · <a href="https://getopengeo.com">先免安装在线测站</a> · <a href="https://getopengeo.com/report?lang=zh">浏览 Notion.so 实测样板</a></em>
+  <em>45 秒技能插件演示</em>
 </p>
 
 ---
@@ -163,6 +169,7 @@ npm run dev
 ## 文档与反馈
 
 * [Skill 完整规范 (EN)](plugin/skills/ai-search-visibility-check/SKILL.md) · [本地应用指南](docs/getting-started.zh-CN.md) · [对比 Profound / Otterly / Peec (EN)](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md) · [接口与数据契约 (EN)](docs/API/OPENGEO-CONTRACTS.md) · [English](README.md)
+* [19 款 GEO 工具横评](https://getopengeo.com/compare?lang=zh) · [12 款免费工具清单](https://getopengeo.com/free-ai-visibility-tools?lang=zh)
 * Bug 反馈或功能建议：[提交 Issue](https://github.com/cooleryu/opengeo/issues/new)。由 [cooleryu](https://github.com/cooleryu) 维护。
 * 社区与友链：[LINUX DO](https://linux.do/)
 

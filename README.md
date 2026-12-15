@@ -1,27 +1,33 @@
 <div align="center">
 
-<p align="center"><img src="docs/images/opengeo-logo.png" width="72" height="72" alt="OpenGEO" /></p>
+<h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO</h1>
 
-# OpenGEO
+<a href="https://getopengeo.com/#quick-check">
+  <picture>
+    <source media="(max-width: 767px) and (prefers-color-scheme: dark)" srcset="docs/images/readme-hero-mobile-dark.svg" />
+    <source media="(max-width: 767px)" srcset="docs/images/readme-hero-mobile-light.svg" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hero-dark.svg" />
+    <img src="docs/images/readme-hero-light.svg" width="840" alt="Do ChatGPT and Google AI recommend your site? Check it free at getopengeo.com. First results in ~3s. Live ChatGPT &amp; Google AI answers (usually ~15s). No install, no login." />
+  </picture>
+</a>
 
-### See if ChatGPT and Google AI recommend your product, why they pick competitors instead, and what to fix.
+**[Check my site free →](https://getopengeo.com/#quick-check)** · [Install the skill](#start-in-30-seconds) · [Sample report (Notion.so)](https://getopengeo.com/report) · [简体中文](README.zh-CN.md)
 
 <p>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111827?style=flat-square" alt="MIT License" /></a>
-  <a href="https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check"><img src="https://img.shields.io/badge/skills.sh-ai--search--visibility--check-0f766e?style=flat-square" alt="skills.sh" /></a>
-  <img src="https://img.shields.io/badge/agents-Cursor%20%7C%20Claude%20Code%20%7C%20Codex-334155?style=flat-square" alt="Supported Agents" />
-  <a href="https://getopengeo.com"><img src="https://img.shields.io/badge/web%20check-getopengeo.com-2563eb?style=flat-square" alt="Live Web Check" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-334155?style=flat-square" alt="MIT License" /></a>
+  <a href="https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check"><img src="https://img.shields.io/badge/skills.sh-ai--search--visibility--check-334155?style=flat-square" alt="skills.sh" /></a>
+  <a href="#start-in-30-seconds"><img src="https://img.shields.io/badge/AI%20SEO%20%26%20GEO%20skill-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity%20%7C%20Cursor-334155?style=flat-square" alt="AI SEO and GEO skill for Claude Code, Codex, Antigravity and Cursor" /></a>
 </p>
 
-OpenGEO ([getopengeo.com](https://getopengeo.com)) is a free, MIT open-source **AI search visibility (GEO) tool** and coding-agent skill for **Claude Code**, **Codex**, and **Cursor**, with an optional local dashboard. It checks AI crawler access, captures real ChatGPT and Google AI answers in a clean browser with no extra LLM API key, compares cited competitor pages, and drafts verified page fixes (distinct from geospatial OpenGeo Suite software).
-
-**[Try Web Check (No Install)](https://getopengeo.com)** · **[19 GEO Tools Compared](https://getopengeo.com/compare)** · **[Free Tools (2026)](https://getopengeo.com/free-ai-visibility-tools)** · **[Sample Report (Notion.so)](https://getopengeo.com/report)** · **[简体中文](README.zh-CN.md)**
-
 </div>
+
+OpenGEO is a free, MIT-licensed **AI SEO & GEO skill** for **Claude Code**, **Codex**, **Antigravity**, and **Cursor**. It checks AI crawler access, captures real ChatGPT and Google AI answers in a clean local browser, compares the pages they cite with yours, and drafts fixes for you to review. No extra LLM API key. An optional local dashboard keeps your history.
 
 ---
 
 ## Start in 30 seconds
+
+The web check gives you a first look. The skill saves the full answers and works through the fixes with you.
 
 **1. Install once**
 
@@ -29,7 +35,7 @@ OpenGEO ([getopengeo.com](https://getopengeo.com)) is a free, MIT open-source **
 npx skills add cooleryu/opengeo
 ```
 
-**2. Ask Cursor, Claude Code, or Codex**
+**2. Ask Claude Code, Codex, Antigravity, or Cursor**
 
 > `Check if ChatGPT and Google AI recommend https://yourdomain.com`
 
@@ -39,7 +45,7 @@ npx skills add cooleryu/opengeo
 https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
 
 <p align="center">
-  <em>45-second walkthrough · <a href="https://getopengeo.com">Try the web check without installing</a> · <a href="https://getopengeo.com/report">Browse a sample report (Notion.so)</a></em>
+  <em>45-second walkthrough of the skill</em>
 </p>
 
 ---
@@ -163,6 +169,7 @@ Open `http://localhost:4327`. When it is running, the skill syncs results direct
 ## Docs & Feedback
 
 * [Skill Specification](plugin/skills/ai-search-visibility-check/SKILL.md) · [Local App Guide](docs/getting-started.md) · [Compare vs Profound / Otterly / Peec](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md) · [API & Data Contracts](docs/API/OPENGEO-CONTRACTS.md) · [简体中文](README.zh-CN.md)
+* [19 GEO Tools Compared](https://getopengeo.com/compare) · [Free Tools (2026)](https://getopengeo.com/free-ai-visibility-tools)
 * Bug reports or suggestions: [Open an issue](https://github.com/cooleryu/opengeo/issues/new). Maintained by [cooleryu](https://github.com/cooleryu).
 * Community & Acknowledgments: [LINUX DO](https://linux.do/)
 
