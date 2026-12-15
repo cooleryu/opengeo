@@ -2,7 +2,7 @@
 
 <h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO</h1>
 
-<a href="https://getopengeo.com/#quick-check">
+<a href="https://getopengeo.com">
   <picture>
     <source media="(max-width: 767px) and (prefers-color-scheme: dark)" srcset="docs/images/readme-hero-mobile-dark.svg" />
     <source media="(max-width: 767px)" srcset="docs/images/readme-hero-mobile-light.svg" />
@@ -11,7 +11,7 @@
   </picture>
 </a>
 
-**[Check my site free →](https://getopengeo.com/#quick-check)** · [Install the skill](#start-in-30-seconds) · [Sample report (Notion.so)](https://getopengeo.com/report) · [简体中文](README.zh-CN.md)
+**[Check my site free →](https://getopengeo.com)** · [Install the skill](#start-in-30-seconds) · [Sample report (Notion.so)](https://getopengeo.com/report) · [简体中文](README.zh-CN.md)
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-334155?style=flat-square" alt="MIT License" /></a>
