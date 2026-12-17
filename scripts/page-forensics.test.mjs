@@ -15,7 +15,12 @@ import {
   analyzePage,
   hasStaticPricePlaceholder,
 } from '../plugin/skills/ai-search-visibility-check/scripts/page-forensics.mjs';
-import { isSafeCdpRequestUrl, parseAuditArgs } from '../plugin/skills/ai-search-visibility-check/scripts/opengeo-audit.mjs';
+import {
+  OPENGEO_REPO_URL,
+  isSafeCdpRequestUrl,
+  parseAuditArgs,
+  renderBookmarkFooter,
+} from '../plugin/skills/ai-search-visibility-check/scripts/opengeo-audit.mjs';
 
 const CLI = fileURLToPath(new URL('../plugin/skills/ai-search-visibility-check/scripts/opengeo-audit.mjs', import.meta.url));
 
@@ -637,4 +642,51 @@ test('entityMentions detects brand and rival presence across list items, heading
   assert.equal(parsed.command, 'page');
   assert.deepEqual(parsed.options.brand, ['ExampleDictate']);
   assert.deepEqual(parsed.options.rival, ['RivalVoice', 'QuietType']);
+});
+
+test('CLI bookmark footer appears only on high-signal Markdown runs and never pollutes JSON or empty/failed runs', async () => {
+  // Unit checks for verify and diff gates.
+  assert.ok(renderBookmarkFooter('verify', { ok: true, summary: { passed: 2, failed: 0, unknown: 0 } }).includes(OPENGEO_REPO_URL));
+  assert.equal(renderBookmarkFooter('verify', { ok: false, summary: { passed: 1, failed: 1, unknown: 0 } }), '');
+  assert.equal(renderBookmarkFooter('verify', { ok: true, summary: { passed: 0, failed: 0, unknown: 0 } }), '');
+
+  assert.ok(renderBookmarkFooter('diff', { overall: { comparablePrompts: 3, mentionsDelta: 1, citationsDelta: 0 } }).includes(OPENGEO_REPO_URL));
+  assert.ok(renderBookmarkFooter('diff', { overall: { comparablePrompts: 3, mentionsDelta: 0, citationsDelta: 2 } }).includes(OPENGEO_REPO_URL));
+  assert.equal(renderBookmarkFooter('diff', { overall: { comparablePrompts: 3, mentionsDelta: 0, citationsDelta: 0 } }), '');
+  assert.equal(renderBookmarkFooter('diff', { overall: { comparablePrompts: 3, mentionsDelta: -1, citationsDelta: 0 } }), '');
+  assert.equal(renderBookmarkFooter('diff', { overall: { comparablePrompts: 0, mentionsDelta: 1, citationsDelta: 1 } }), '');
+
+  // End-to-end CLI report checks: active findings => MD footer present, JSON untouched; all dropped => no footer.
+  const activeAudit = sampleAudit();
+  const droppedAudit = {
+    ...sampleAudit(),
+    criticReviews: sampleAudit().findings.map((f) => ({
+      findingId: f.id,
+      verdict: 'drop',
+      reason: 'unsupported',
+      note: 'Not verified against live evidence.',
+    })),
+  };
+
+  const activeTmp = await writeTempAudit(activeAudit);
+  const droppedTmp = await writeTempAudit(droppedAudit);
+  try {
+    const mdActive = await runCli(['report', '--file', activeTmp.file, '--format', 'md']);
+    assert.equal(mdActive.code, 0, mdActive.stderr);
+    assert.ok(mdActive.stdout.includes(OPENGEO_REPO_URL));
+    assert.match(mdActive.stdout, /star OpenGEO on GitHub/i);
+
+    const jsonActive = await runCli(['report', '--file', activeTmp.file]);
+    assert.equal(jsonActive.code, 0, jsonActive.stderr);
+    const parsed = JSON.parse(jsonActive.stdout);
+    assert.equal(parsed.ok, true);
+    assert.ok(!parsed.markdown.includes(OPENGEO_REPO_URL));
+
+    const mdDropped = await runCli(['report', '--file', droppedTmp.file, '--format', 'md']);
+    assert.equal(mdDropped.code, 0, mdDropped.stderr);
+    assert.ok(!mdDropped.stdout.includes(OPENGEO_REPO_URL));
+  } finally {
+    await fs.rm(activeTmp.dir, { recursive: true, force: true });
+    await fs.rm(droppedTmp.dir, { recursive: true, force: true });
+  }
 });

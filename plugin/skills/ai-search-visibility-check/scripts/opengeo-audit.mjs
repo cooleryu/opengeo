@@ -645,6 +645,37 @@ async function commandPage(options) {
   return 0;
 }
 
+export const OPENGEO_REPO_URL = 'https://github.com/cooleryu/opengeo';
+
+/**
+ * Returns a single restrained Markdown bookmark line ONLY when a CLI report/verify/diff
+ * genuinely produced a high-signal result (never on failed, empty, or JSON runs).
+ */
+export function renderBookmarkFooter(kind, data) {
+  if (kind === 'report') {
+    const findings = Array.isArray(data?.findings) ? data.findings : [];
+    const reviews = new Map(
+      (Array.isArray(data?.criticReviews) ? data.criticReviews : [])
+        .filter((item) => item && typeof item === 'object')
+        .map((item) => [item.findingId, item]),
+    );
+    const activeCount = findings.filter((item) => reviews.get(item.id)?.verdict !== 'drop').length;
+    if (activeCount <= 0) return '';
+    return `\n---\nIf this audit caught something useful, star OpenGEO on GitHub so you can find it for your next re-test: ${OPENGEO_REPO_URL}\n`;
+  }
+  if (kind === 'verify') {
+    if (!data?.ok || !(Number(data?.summary?.passed) > 0)) return '';
+    return `\n---\nAll fixes verified. Star OpenGEO on GitHub so you can find it for your next re-test: ${OPENGEO_REPO_URL}\n`;
+  }
+  if (kind === 'diff') {
+    const o = data?.overall;
+    if (!o || !(Number(o.comparablePrompts) > 0)) return '';
+    if (!(Number(o.mentionsDelta) > 0 || Number(o.citationsDelta) > 0)) return '';
+    return `\n---\nMeasured progress on re-test. Star OpenGEO on GitHub so you can find it for your next check: ${OPENGEO_REPO_URL}\n`;
+  }
+  return '';
+}
+
 async function commandVerify(options) {
   const format = formatOption(options.format, 'json');
   const audit = await readJsonFile(requireOption(options.file, '--file'));
@@ -680,7 +711,7 @@ async function commandVerify(options) {
   }
   const report = evaluateAuditAssertions(audit, pagesByUrl);
   if (options.out) await writeJson(options.out, report);
-  if (format === 'md') process.stdout.write(renderVerifyMarkdown(report));
+  if (format === 'md') process.stdout.write(`${renderVerifyMarkdown(report)}${renderBookmarkFooter('verify', report)}`);
   else printJson(report);
   return report.ok ? 0 : 1;
 }
@@ -691,7 +722,7 @@ async function commandDiff(options) {
   const after = await readJsonFile(requireOption(options.after, '--after'));
   const report = diffCaptures(before, after);
   if (options.out) await writeJson(options.out, report);
-  if (format === 'md') process.stdout.write(renderDiffMarkdown(report));
+  if (format === 'md') process.stdout.write(`${renderDiffMarkdown(report)}${renderBookmarkFooter('diff', report)}`);
   else printJson(report);
   return 0;
 }
@@ -705,7 +736,7 @@ async function commandReport(options) {
     return 1;
   }
   const markdown = renderAuditBrief(audit);
-  if (format === 'md') process.stdout.write(markdown);
+  if (format === 'md') process.stdout.write(`${markdown}${renderBookmarkFooter('report', audit)}`);
   else printJson({ ok: true, markdown });
   return 0;
 }
