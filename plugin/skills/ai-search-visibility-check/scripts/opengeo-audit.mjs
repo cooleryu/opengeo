@@ -32,6 +32,15 @@ import {
   runUiCommand,
 } from './app-bridge.mjs';
 import { renderAuditBrief, validateAudit } from './audit-report.mjs';
+import {
+  GITHUB_API_MAX_BYTES,
+  GITHUB_HTML_MAX_BYTES,
+  GITHUB_README_MAX_BYTES,
+  classifyGitHubUrl,
+  evaluateGitHubRepo,
+  parseGitHubHtmlFallback,
+  renderRepoAuditMarkdown,
+} from './github-repo.mjs';
 import { analyzePage } from './page-forensics.mjs';
 import { CdpClient, checkNodeRuntime, sameRealPath, tryReuseProfileCdp } from './quick-check.mjs';
 import {
@@ -54,6 +63,7 @@ const CRITIC_FILE = fileURLToPath(new URL('../references/critic.md', import.meta
 const MAX_HTML_BYTES = 3_000_000;
 const MAX_REDIRECTS = 4;
 const FETCH_TIMEOUT_MS = 15_000;
+const GITHUB_TIMEOUT_MS = 8_000;
 const ROBOTS_TIMEOUT_MS = 5_000;
 const APP_TIMEOUT_MS = 30_000;
 const RENDER_MAX_WAIT_MS = 20_000;
@@ -62,7 +72,8 @@ const BLOCKED_STATUSES = new Set([401, 403, 429, 503]);
 const LOCAL_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa'];
 
 const COMMANDS = {
-  page: { values: ['url', 'cdp-url', 'out'], repeat: ['brand', 'rival'], flags: ['no-robots'] },
+  page: { values: ['url', 'mode', 'format', 'cdp-url', 'out'], repeat: ['brand', 'rival'], flags: ['no-robots'] },
+  repo: { values: ['url', 'format', 'out'], repeat: [], flags: [] },
   verify: { values: ['file', 'cdp-url', 'format', 'out'], repeat: ['rival'], flags: ['no-robots'] },
   diff: { values: ['before', 'after', 'format', 'out'], repeat: [], flags: [] },
   report: { values: ['file', 'format'], repeat: [], flags: [] },
@@ -94,8 +105,10 @@ export function usageText() {
     'Usage: node opengeo-audit.mjs <command> [subcommand] [options]',
     '',
     'Commands (standalone + local OpenGEO dashboard on http://127.0.0.1):',
-    '  page --url <https://...> [--brand <name> ...] [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--out <file>]',
-    '      Instant AI crawler check (robots.txt), 10-point readiness scan, and raw-HTML page forensics (--cdp-url adds rendered HTML).',
+    '  page --url <https://...> [--mode auto|repo|page] [--brand <name> ...] [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--format json|md] [--out <file>]',
+    '      Instant AI crawler check (robots.txt), 10-point readiness scan, and raw-HTML page forensics (--cdp-url adds rendered HTML). Automatically switches to GitHub repo mode for github.com/<owner>/<repo> URLs.',
+    '  repo --url <https://github.com/owner/repo> [--format json|md] [--out <file>]',
+    '      Developer-native AI visibility audit for a public GitHub repository (About description, Topics, custom domain, License, Releases, README H1, first-paragraph value prop, and quickstart).',
     '  verify --file <audit.json> [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--format json|md] [--out <file>]',
     '      Re-check live pages against every non-dropped assertion in audit.json after you deploy fixes.',
     '  diff --before <capture-1.json> --after <capture-2.json> [--format json|md] [--out <file>]',
@@ -273,7 +286,7 @@ function createDecompressor(encodingHeader) {
 }
 
 /** Sends one pinned-DNS GET request with capped raw & decompressed reading; never performs a second DNS lookup. */
-function requestPinnedStatic(url, address, maxBytes, timeoutMs, { kind = 'html' } = {}) {
+function requestPinnedStatic(url, address, maxBytes, timeoutMs, { kind = 'html', extraHeaders = {} } = {}) {
   return new Promise((resolve, reject) => {
     const transport = url.protocol === 'https:' ? https : http;
     const pinnedLookup = (_host, options, callback) => {
@@ -286,6 +299,14 @@ function requestPinnedStatic(url, address, maxBytes, timeoutMs, { kind = 'html' 
       settled = true;
       fn(arg);
     };
+    const defaultAccept =
+      kind === 'robots'
+        ? 'text/plain,*/*;q=0.5'
+        : kind === 'json'
+          ? 'application/vnd.github+json, application/json;q=0.9'
+          : kind === 'raw'
+            ? 'application/vnd.github.raw+json, text/plain;q=0.9, */*;q=0.5'
+            : 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5';
     const req = transport.request(
       url,
       {
@@ -295,8 +316,9 @@ function requestPinnedStatic(url, address, maxBytes, timeoutMs, { kind = 'html' 
         signal: AbortSignal.timeout(timeoutMs),
         headers: {
           'User-Agent': USER_AGENT,
-          Accept: kind === 'robots' ? 'text/plain,*/*;q=0.5' : 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+          Accept: defaultAccept,
           'Accept-Encoding': 'gzip, deflate, br',
+          ...extraHeaders,
         },
       },
       (res) => {
@@ -625,8 +647,409 @@ async function inspectLivePage({ url, brandNames = [], rivalNames = [], cdpUrl =
   };
 }
 
-async function commandPage(options) {
+/** Builds extra request headers for GitHub fetches, attaching GITHUB_TOKEN strictly to https://api.github.com (port 443). */
+export function buildGitHubRequestHeaders(url, { accept = '', githubToken = '' } = {}) {
+  const parsed = url instanceof URL ? url : new URL(String(url));
+  const isSecureGitHubApi =
+    parsed.protocol === 'https:' &&
+    parsed.hostname.toLowerCase() === 'api.github.com' &&
+    (!parsed.port || parsed.port === '443');
+  const extraHeaders = {};
+  if (accept) extraHeaders.Accept = accept;
+  if (isSecureGitHubApi) {
+    extraHeaders['X-GitHub-Api-Version'] = '2022-11-28';
+    const trimmedToken = String(githubToken ?? '').trim();
+    if (trimmedToken) extraHeaders.Authorization = `Bearer ${trimmedToken}`;
+  }
+  return extraHeaders;
+}
+
+/** Fetches a public GitHub API, raw README, or fallback HTML page with pinned DNS; never leaks GITHUB_TOKEN off https://api.github.com. */
+async function fetchPinnedGitHubResource(
+  startUrl,
+  { kind = 'json', maxBytes = GITHUB_API_MAX_BYTES, timeoutMs = GITHUB_TIMEOUT_MS, accept = '', githubToken = '' } = {},
+) {
+  let current = await resolvePublicPageUrl(startUrl);
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const extraHeaders = buildGitHubRequestHeaders(current.url, { accept, githubToken });
+    const res = await requestPinnedStatic(current.url, current.address, maxBytes, timeoutMs, { kind, extraHeaders });
+    const location = res.headers.location;
+    if (res.status >= 300 && res.status < 400 && location) {
+      current = await resolvePublicPageUrl(new URL(location, current.url.href).href);
+      continue;
+    }
+    return {
+      finalUrl: current.url.href,
+      status: res.status,
+      headers: res.headers,
+      text: res.text,
+      truncated: res.truncated,
+    };
+  }
+  throw new Error(`Too many redirects from ${startUrl}`);
+}
+
+function encodePathSegments(subpath) {
+  return String(subpath ?? '')
+    .split('/')
+    .filter(Boolean)
+    .map((part) => encodeURIComponent(part))
+    .join('/');
+}
+
+/**
+ * Fetches public GitHub metadata + README (falling back to HTML scraping on API 403/429 rate limits)
+ * and evaluates developer-native AI visibility readiness. Supports injectable `fetchResource` for offline tests.
+ */
+export async function inspectGitHubRepo(url, deps = {}) {
+  const classification = classifyGitHubUrl(url);
+  if (classification.kind === 'not_github') {
+    throw new UsageError(`Not a GitHub repository URL: ${url}. Pass https://github.com/<owner>/<repo>.`);
+  }
+  if (classification.kind === 'unsupported_github_path') {
+    throw new UsageError(classification.message);
+  }
+  const { parsed } = classification;
+  const fetchResource = deps.fetchResource ?? fetchPinnedGitHubResource;
+  const githubToken = String(deps.githubToken ?? process.env.GITHUB_TOKEN ?? '').trim();
+  const fetchedAt = (deps.now ? deps.now() : new Date()).toISOString();
+
+  const ownerEnc = encodeURIComponent(parsed.owner);
+  const repoEnc = encodeURIComponent(parsed.repo);
+  const apiBase = `https://api.github.com/repos/${ownerEnc}/${repoEnc}`;
+
+  const safeFetch = async (targetUrl, opts) => {
+    try {
+      return await fetchResource(targetUrl, { ...opts, githubToken });
+    } catch (error) {
+      return { status: 0, headers: {}, text: '', truncated: false, error: messageOf(error) };
+    }
+  };
+
+  const repoReq = safeFetch(apiBase, {
+    kind: 'json',
+    maxBytes: GITHUB_API_MAX_BYTES,
+    accept: 'application/vnd.github+json',
+  });
+
+  const subpathReadmeUrl = parsed.monorepoSubpath
+    ? `${apiBase}/contents/${encodePathSegments(parsed.monorepoSubpath)}/README.md${parsed.ref ? `?ref=${encodeURIComponent(parsed.ref)}` : ''}`
+    : null;
+  const rootReadmeUrl = `${apiBase}/readme${parsed.ref ? `?ref=${encodeURIComponent(parsed.ref)}` : ''}`;
+
+  const readmeReq = (async () => {
+    if (subpathReadmeUrl) {
+      const subRes = await safeFetch(subpathReadmeUrl, {
+        kind: 'raw',
+        maxBytes: GITHUB_README_MAX_BYTES,
+        accept: 'application/vnd.github.raw+json',
+      });
+      if (subRes.status >= 200 && subRes.status < 300 && subRes.text) {
+        return { res: subRes, monorepoReadmeUsed: true };
+      }
+    }
+    const rootRes = await safeFetch(rootReadmeUrl, {
+      kind: 'raw',
+      maxBytes: GITHUB_README_MAX_BYTES,
+      accept: 'application/vnd.github.raw+json',
+    });
+    return { res: rootRes, monorepoReadmeUsed: false };
+  })();
+
+  const releaseReq = safeFetch(`${apiBase}/releases/latest`, {
+    kind: 'json',
+    maxBytes: GITHUB_API_MAX_BYTES,
+    accept: 'application/vnd.github+json',
+  });
+
+  const [repoRes, readmeOutcome, releaseRes] = await Promise.all([repoReq, readmeReq, releaseReq]);
+
+  if (repoRes.status === 404) {
+    return {
+      ok: false,
+      mode: 'github_repo',
+      status: 'not_found',
+      repo: {
+        owner: parsed.owner,
+        repo: parsed.repo,
+        slug: parsed.slug,
+        canonicalUrl: parsed.canonicalUrl,
+        monorepoSubpath: parsed.monorepoSubpath,
+      },
+      error: `GitHub repository not found or private: ${parsed.owner}/${parsed.repo}`,
+      fetch: { requestedUrl: url, canonicalUrl: parsed.canonicalUrl, fetchedAt, source: 'github_api', httpStatus: 404 },
+    };
+  }
+
+  // Rate-limited (403/429) or transient GitHub API failure -> fall back to public HTML page.
+  if (repoRes.status === 403 || repoRes.status === 429 || repoRes.status === 0 || repoRes.status >= 500) {
+    const htmlRes = await safeFetch(parsed.canonicalUrl, {
+      kind: 'html',
+      maxBytes: GITHUB_HTML_MAX_BYTES,
+      accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+    });
+    if (htmlRes.status === 404) {
+      return {
+        ok: false,
+        mode: 'github_repo',
+        status: 'not_found',
+        repo: {
+          owner: parsed.owner,
+          repo: parsed.repo,
+          slug: parsed.slug,
+          canonicalUrl: parsed.canonicalUrl,
+          monorepoSubpath: parsed.monorepoSubpath,
+        },
+        error: `GitHub repository not found or private: ${parsed.owner}/${parsed.repo}`,
+        fetch: {
+          requestedUrl: url,
+          canonicalUrl: parsed.canonicalUrl,
+          fetchedAt,
+          source: 'html_fallback',
+          httpStatus: 404,
+        },
+      };
+    }
+    if (htmlRes.status < 200 || htmlRes.status >= 300 || !htmlRes.text) {
+      return {
+        ok: false,
+        mode: 'github_repo',
+        status: 'fetch_error',
+        repo: {
+          owner: parsed.owner,
+          repo: parsed.repo,
+          slug: parsed.slug,
+          canonicalUrl: parsed.canonicalUrl,
+          monorepoSubpath: parsed.monorepoSubpath,
+        },
+        error:
+          repoRes.status === 403 || repoRes.status === 429
+            ? `GitHub API rate limit (HTTP ${repoRes.status}) and HTML fallback failed (HTTP ${htmlRes.status || 'network error'}). Set GITHUB_TOKEN to raise the GitHub API limit.`
+            : `Failed to fetch GitHub repository metadata (API HTTP ${repoRes.status || 'network error'}, HTML HTTP ${htmlRes.status || 'network error'}).`,
+        fetch: {
+          requestedUrl: url,
+          canonicalUrl: parsed.canonicalUrl,
+          fetchedAt,
+          source: 'html_fallback',
+          httpStatus: htmlRes.status || repoRes.status,
+        },
+      };
+    }
+    const fallback = parseGitHubHtmlFallback(htmlRes.text, parsed);
+    let readmeText = fallback.readmeText;
+    let monorepoReadmeUsed = false;
+    let readmeTruncated = Boolean(htmlRes.truncated);
+    const rawRef = encodeURIComponent(parsed.ref || 'HEAD');
+    if (parsed.monorepoSubpath) {
+      const rawSubUrl = `https://raw.githubusercontent.com/${ownerEnc}/${repoEnc}/${rawRef}/${encodePathSegments(parsed.monorepoSubpath)}/README.md`;
+      const rawSubRes = await safeFetch(rawSubUrl, {
+        kind: 'raw',
+        maxBytes: GITHUB_README_MAX_BYTES,
+        accept: 'text/plain,*/*;q=0.5',
+      });
+      if (rawSubRes.status >= 200 && rawSubRes.status < 300 && rawSubRes.text) {
+        readmeText = rawSubRes.text;
+        monorepoReadmeUsed = true;
+        readmeTruncated = Boolean(rawSubRes.truncated);
+      }
+    }
+    if (!readmeText) {
+      const rawRootUrl = `https://raw.githubusercontent.com/${ownerEnc}/${repoEnc}/${rawRef}/README.md`;
+      const rawRootRes = await safeFetch(rawRootUrl, {
+        kind: 'raw',
+        maxBytes: GITHUB_README_MAX_BYTES,
+        accept: 'text/plain,*/*;q=0.5',
+      });
+      if (rawRootRes.status >= 200 && rawRootRes.status < 300 && rawRootRes.text) {
+        readmeText = rawRootRes.text;
+        readmeTruncated = Boolean(rawRootRes.truncated);
+      }
+    }
+    const evaluated = evaluateGitHubRepo({
+      parsed,
+      metadata: fallback.metadata,
+      readmeText,
+      hasRelease: fallback.hasRelease,
+      latestReleaseTag: fallback.latestReleaseTag,
+      source: 'html_fallback',
+      monorepoReadmeUsed,
+    });
+    return {
+      ...evaluated,
+      fetch: {
+        requestedUrl: url,
+        canonicalUrl: parsed.canonicalUrl,
+        fetchedAt,
+        source: 'html_fallback',
+        apiStatus: repoRes.status,
+        httpStatus: htmlRes.status,
+        readmeTruncated,
+      },
+    };
+  }
+
+  if (repoRes.status < 200 || repoRes.status >= 300) {
+    return {
+      ok: false,
+      mode: 'github_repo',
+      status: 'fetch_error',
+      repo: {
+        owner: parsed.owner,
+        repo: parsed.repo,
+        slug: parsed.slug,
+        canonicalUrl: parsed.canonicalUrl,
+        monorepoSubpath: parsed.monorepoSubpath,
+      },
+      error: `GitHub API returned HTTP ${repoRes.status} for ${parsed.owner}/${parsed.repo}.`,
+      fetch: {
+        requestedUrl: url,
+        canonicalUrl: parsed.canonicalUrl,
+        fetchedAt,
+        source: 'github_api',
+        httpStatus: repoRes.status,
+      },
+    };
+  }
+
+  let repoJson;
+  try {
+    repoJson = JSON.parse(repoRes.text);
+  } catch {
+    return {
+      ok: false,
+      mode: 'github_repo',
+      status: 'fetch_error',
+      repo: {
+        owner: parsed.owner,
+        repo: parsed.repo,
+        slug: parsed.slug,
+        canonicalUrl: parsed.canonicalUrl,
+        monorepoSubpath: parsed.monorepoSubpath,
+      },
+      error: `GitHub API returned malformed JSON for ${parsed.owner}/${parsed.repo}.`,
+      fetch: {
+        requestedUrl: url,
+        canonicalUrl: parsed.canonicalUrl,
+        fetchedAt,
+        source: 'github_api',
+        httpStatus: repoRes.status,
+      },
+    };
+  }
+
+  const defaultBranch = typeof repoJson.default_branch === 'string' ? repoJson.default_branch : 'main';
+  let readmeText = readmeOutcome.res.status >= 200 && readmeOutcome.res.status < 300 ? readmeOutcome.res.text : '';
+  let monorepoReadmeUsed = readmeOutcome.monorepoReadmeUsed;
+  let readmeTruncated = Boolean(readmeOutcome.res.truncated);
+
+  // If README endpoint returned rate-limit/error while metadata succeeded, try raw.githubusercontent.com once.
+  if (!readmeText && readmeOutcome.res.status !== 404) {
+    const rawBranch = encodeURIComponent(parsed.ref || defaultBranch);
+    if (parsed.monorepoSubpath) {
+      const rawSubUrl = `https://raw.githubusercontent.com/${ownerEnc}/${repoEnc}/${rawBranch}/${encodePathSegments(parsed.monorepoSubpath)}/README.md`;
+      const rawSub = await safeFetch(rawSubUrl, { kind: 'raw', maxBytes: GITHUB_README_MAX_BYTES });
+      if (rawSub.status >= 200 && rawSub.status < 300 && rawSub.text) {
+        readmeText = rawSub.text;
+        monorepoReadmeUsed = true;
+        readmeTruncated = Boolean(rawSub.truncated);
+      }
+    }
+    if (!readmeText) {
+      const rawRootUrl = `https://raw.githubusercontent.com/${ownerEnc}/${repoEnc}/${rawBranch}/README.md`;
+      const rawRoot = await safeFetch(rawRootUrl, { kind: 'raw', maxBytes: GITHUB_README_MAX_BYTES });
+      if (rawRoot.status >= 200 && rawRoot.status < 300 && rawRoot.text) {
+        readmeText = rawRoot.text;
+        readmeTruncated = Boolean(rawRoot.truncated);
+      }
+    }
+  }
+
+  let hasRelease = null;
+  let latestReleaseTag = null;
+  if (releaseRes.status >= 200 && releaseRes.status < 300 && releaseRes.text) {
+    hasRelease = true;
+    try {
+      const relJson = JSON.parse(releaseRes.text);
+      if (typeof relJson?.tag_name === 'string' && relJson.tag_name.trim()) {
+        latestReleaseTag = relJson.tag_name.trim();
+      }
+    } catch {
+      // Tag name is optional; HTTP 200 already proves a published release exists.
+    }
+  } else if (releaseRes.status === 404) {
+    hasRelease = false;
+  }
+
+  const evaluated = evaluateGitHubRepo({
+    parsed,
+    metadata: {
+      fullName: repoJson.full_name || `${parsed.owner}/${parsed.repo}`,
+      name: repoJson.name || parsed.repo,
+      description: repoJson.description || '',
+      homepage: repoJson.homepage || '',
+      topics: Array.isArray(repoJson.topics) ? repoJson.topics : [],
+      language: repoJson.language ?? null,
+      licenseSpdx: repoJson.license?.spdx_id ?? null,
+      stars: typeof repoJson.stargazers_count === 'number' ? repoJson.stargazers_count : null,
+      forks: typeof repoJson.forks_count === 'number' ? repoJson.forks_count : null,
+      archived: Boolean(repoJson.archived),
+      isFork: Boolean(repoJson.fork),
+      defaultBranch,
+    },
+    readmeText,
+    hasRelease,
+    latestReleaseTag,
+    source: 'github_api',
+    monorepoReadmeUsed,
+  });
+
+  return {
+    ...evaluated,
+    fetch: {
+      requestedUrl: url,
+      canonicalUrl: parsed.canonicalUrl,
+      fetchedAt,
+      source: 'github_api',
+      httpStatus: repoRes.status,
+      readmeTruncated,
+    },
+  };
+}
+
+async function commandRepo(options, deps = {}) {
   const url = requireOption(options.url, '--url');
+  const format = formatOption(options.format, 'json');
+  const result = await inspectGitHubRepo(url, deps);
+  if (options.out) await writeJson(options.out, result);
+  if (format === 'md') {
+    process.stdout.write(`${renderRepoAuditMarkdown(result)}${renderBookmarkFooter('repo', result)}`);
+  } else {
+    printJson(result);
+  }
+  return result.ok ? 0 : 1;
+}
+
+async function commandPage(options, deps = {}) {
+  const url = requireOption(options.url, '--url');
+  const mode = options.mode ?? 'auto';
+  if (mode !== 'auto' && mode !== 'repo' && mode !== 'page') {
+    throw new UsageError('--mode must be auto, repo, or page.');
+  }
+  if (mode === 'repo') {
+    return commandRepo(options, deps);
+  }
+  if (mode === 'auto') {
+    const classification = classifyGitHubUrl(url);
+    if (classification.kind === 'repo') {
+      return commandRepo(options, deps);
+    }
+    if (classification.kind === 'unsupported_github_path') {
+      throw new UsageError(`${classification.message} Pass --mode page if you want raw HTML page forensics instead.`);
+    }
+  }
+  if (options.format && options.format !== 'json') {
+    throw new UsageError('--format md is only supported for GitHub repo mode on page.');
+  }
   const inspected = await inspectLivePage({
     url,
     brandNames: options.brand,
@@ -672,6 +1095,10 @@ export function renderBookmarkFooter(kind, data) {
     if (!o || !(Number(o.comparablePrompts) > 0)) return '';
     if (!(Number(o.mentionsDelta) > 0 || Number(o.citationsDelta) > 0)) return '';
     return `\n---\nMeasured progress on re-test. Star OpenGEO on GitHub so you can find it for your next check: ${OPENGEO_REPO_URL}\n`;
+  }
+  if (kind === 'repo') {
+    if (!data?.ok || !(Number(data?.summary?.total) > 0)) return '';
+    return `\n---\nIf this repository check caught a gap worth fixing, star OpenGEO on GitHub for your next re-test: ${OPENGEO_REPO_URL}\n`;
   }
   return '';
 }
@@ -840,12 +1267,14 @@ async function commandSubmit(options) {
   return 0;
 }
 
-export async function runAuditCli(argv) {
+export async function runAuditCli(argv, deps = {}) {
   const { command, subcommand, options } = parseAuditArgs(argv);
   const base = () => assertLoopbackAppBase(options.base ?? DEFAULT_APP_BASE);
   switch (command) {
     case 'page':
-      return commandPage(options);
+      return commandPage(options, deps);
+    case 'repo':
+      return commandRepo(options, deps);
     case 'verify':
       return commandVerify(options);
     case 'diff':
