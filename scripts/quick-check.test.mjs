@@ -18,11 +18,13 @@ import {
   compactCaptureResult,
   detectRobotCheck,
   findBrowserBinary,
+  findOverlappingPromptPair,
   getPageTarget,
   isGenuineGoogleSearchHost,
   isOfficialForAny,
   isOfficialUrl,
   isOpaqueGoogleGoto,
+  matchesBrandText,
   mergeCaptureResults,
   parseCliArgs,
   planRunQueue,
@@ -914,4 +916,98 @@ test('CLI prints a JSON error on stdout with exit code 1 for invalid arguments',
   const payload = JSON.parse(res.stdout);
   assert.equal(payload.status, 'error');
   assert.match(payload.error, /--engine must be/);
+});
+
+test('prompt intent deduplication rejects duplicate or synonym-swapped prompts while allowing distinct intents', () => {
+  assert.equal(
+    findOverlappingPromptPair([
+      'best open-source AI visibility tools',
+      'profound alternatives for startups',
+      'AI search visibility tool without API key',
+    ]),
+    null,
+  );
+  assert.deepEqual(
+    findOverlappingPromptPair([
+      'best open source AI visibility tools',
+      'top open-source AI visibility software',
+    ]),
+    ['best open source AI visibility tools', 'top open-source AI visibility software'],
+  );
+  assert.throws(
+    () =>
+      parseCliArgs([
+        '--query',
+        'best AI search visibility tools for startups',
+        '--query',
+        'top AI search visibility platforms for startup',
+      ]),
+    /Overlapping --query prompts detected/,
+  );
+});
+
+test('summarizeCapture matches brand variants (Otterly.AI/OtterlyAI, Peec AI/Peec.ai, CJK adjacency) without short-word substring noise', () => {
+  const otterly = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'best geo tools',
+    language: 'en',
+    brand: 'Otterly.AI',
+    domain: 'otterly.ai',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Top picks are OtterlyAI and Peec.ai.',
+      pageText: 'best geo tools\nTop picks are OtterlyAI and Peec.ai.',
+      links: [],
+    },
+  });
+  assert.equal(otterly.brandHintInPageText, true);
+  assert.equal(otterly.queryContainsBrand, false);
+
+  const peec = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'Peec.ai pricing and features',
+    language: 'en',
+    brand: 'Peec AI',
+    domain: 'peec.ai',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Peec.ai starts with a starter plan.',
+      pageText: 'Peec.ai pricing and features\nPeec.ai starts with a starter plan.',
+      links: [],
+    },
+  });
+  assert.equal(peec.brandHintInPageText, true);
+  assert.equal(peec.queryContainsBrand, true);
+
+  const cjkAdjacent = summarizeCapture({
+    engine: 'chatgpt',
+    query: '开源GEO工具推荐',
+    language: 'zh',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: '推荐开源OpenGEO工具用于可见度检测。',
+      pageText: '开源GEO工具推荐\n推荐开源OpenGEO工具用于可见度检测。',
+      links: [],
+    },
+  });
+  assert.equal(cjkAdjacent.brandHintInPageText, true);
+
+  const shortWord = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'best search architecture tools',
+    language: 'en',
+    brand: 'Arc',
+    domain: 'arc.net',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Modern search architecture relies on hybrid research indexes.',
+      pageText: 'best search architecture tools\nModern search architecture relies on hybrid research indexes.',
+      links: [],
+    },
+  });
+  assert.equal(shortWord.brandHintInPageText, false);
+  assert.equal(shortWord.queryContainsBrand, false);
+  assert.equal(matchesBrandText('Arc is a fast browser.', 'Arc', ['arc.net']), true);
 });

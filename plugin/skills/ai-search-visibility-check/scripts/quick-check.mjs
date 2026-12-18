@@ -52,13 +52,16 @@ import {
   splitGoogleAiOverview,
   unwrapDirectRedirect,
 } from './answer-capture.mjs';
+import { buildBrandVariantRegexes, matchesBrandText } from './page-forensics.mjs';
 
 export {
+  buildBrandVariantRegexes,
   cleanCapturedText,
   detectRobotCheck,
   extractRegistrableDomain,
   isGenuineGoogleSearchHost,
   isOpaqueGoogleGoto,
+  matchesBrandText,
   resolveGoogleUiLanguage,
   sanitizeUrl,
   splitGoogleAiOverview,
@@ -68,7 +71,7 @@ export {
 export const MAX_PROMPTS = 3;
 export const DEFAULT_WAITS = Object.freeze({ minWaitMs: 8000, quietMs: 6000, maxWaitMs: 75000 });
 export const REDIRECT_LOOKUP_USER_AGENT =
-  'OpenGEO-QuickCheck/0.3 (+https://github.com/cooleryu/opengeo)';
+  'OpenGEO-QuickCheck/0.6.0 (+https://github.com/cooleryu/opengeo)';
 
 const ANSWER_PREVIEW_CHARS = 4000;
 const ANSWER_LINKS_LIMIT = 30;
@@ -316,7 +319,13 @@ export function parseCliArgs(argv) {
     }
     if (queries.length > MAX_PROMPTS) {
       throw new Error(
-        `Quick check is limited to ${MAX_PROMPTS} prompts per run (received ${queries.length}). For larger prompt sets, use the full OpenGEO workbench: https://github.com/cooleryu/opengeo`,
+        `Quick check is limited to ${MAX_PROMPTS} prompts per run (received ${queries.length}). For larger prompt sets, use the full OpenGEO app: https://github.com/cooleryu/opengeo`,
+      );
+    }
+    const overlap = findOverlappingPromptPair(queries);
+    if (overlap) {
+      throw new Error(
+        `Overlapping --query prompts detected ("${overlap[0]}" vs "${overlap[1]}"). Each prompt must test a distinct buyer intent (category discovery, incumbent alternative, or specific use case).`,
       );
     }
   }
@@ -335,6 +344,60 @@ export function parseCliArgs(argv) {
   }
 
   return finalize();
+}
+
+const PROMPT_STOP_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'best', 'find', 'for', 'good', 'great', 'in', 'is', 'leading',
+  'most', 'of', 'on', 'or', 'popular', 'recommended', 'the', 'to', 'top', 'what', 'which', 'with',
+]);
+const PROMPT_GENERIC_NOUNS = new Set([
+  'app', 'apps', 'platform', 'platforms', 'product', 'products', 'service', 'services',
+  'software', 'solution', 'solutions', 'tool', 'tools',
+]);
+
+function normalizePromptToken(token) {
+  if (/^[a-z]{5,}s$/.test(token) && !/(?:ss|os|js|ts|us|is)$/.test(token)) {
+    return token.slice(0, -1);
+  }
+  return token;
+}
+
+function promptIntentSignature(query) {
+  const rawTokens = String(query ?? '')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .map(normalizePromptToken)
+    .filter(Boolean);
+  const withoutStops = rawTokens.filter((tok) => !PROMPT_STOP_WORDS.has(tok));
+  const core = withoutStops.filter((tok) => !PROMPT_GENERIC_NOUNS.has(tok));
+  const chosen = core.length >= 2 ? core : withoutStops.length ? withoutStops : rawTokens;
+  return new Set(chosen);
+}
+
+/**
+ * Returns the first overlapping `[queryA, queryB]` pair when two buyer prompts are exact
+ * duplicates or synonym-swapped rephrasings of the same intent, or `null` when all are distinct.
+ */
+export function findOverlappingPromptPair(queries) {
+  const list = Array.isArray(queries) ? queries : [];
+  for (let i = 0; i < list.length; i += 1) {
+    const rawA = String(list[i] ?? '').trim();
+    const normA = rawA.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const sigA = promptIntentSignature(rawA);
+    for (let j = i + 1; j < list.length; j += 1) {
+      const rawB = String(list[j] ?? '').trim();
+      const normB = rawB.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      if (normA && normA === normB) return [rawA, rawB];
+      const sigB = promptIntentSignature(rawB);
+      if (sigA.size >= 2 && sigB.size >= 2) {
+        let shared = 0;
+        for (const tok of sigA) if (sigB.has(tok)) shared += 1;
+        const union = sigA.size + sigB.size - shared;
+        if (union > 0 && shared / union >= 0.8) return [rawA, rawB];
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -523,9 +586,9 @@ export function summarizeCapture({
     .sort((a, b) => b.count - a.count)
     .slice(0, 15);
 
-  const brandLower = String(brand || '').toLowerCase();
+  const brandClean = String(brand || '').trim();
   const brandHint =
-    brandLower && hasAnswer && evalText ? evalText.toLowerCase().includes(brandLower) : null;
+    brandClean && hasAnswer && evalText ? matchesBrandText(evalText, brandClean, officialTargets) : null;
 
   let citationsPresent = null;
   if (hasAnswer) citationsPresent = answerLinks.length > 0;
@@ -547,9 +610,9 @@ export function summarizeCapture({
     totalVisibleLinks: allLinks.length,
     officialDomainChecked: officialTargets.length ? officialTargets.join(', ') : null,
     officialLinkMatches: officialLinks.map((l) => ({ n: l.n, text: l.text, url: l.url })),
-    brandChecked: brand ? String(brand).trim() : null,
+    brandChecked: brandClean || null,
     brandHintInPageText: brandHint,
-    queryContainsBrand: Boolean(brandLower) && queryText.toLowerCase().includes(brandLower),
+    queryContainsBrand: Boolean(brandClean) && matchesBrandText(queryText, brandClean, officialTargets),
     citationsPresent,
     externalDomains,
     pageText,

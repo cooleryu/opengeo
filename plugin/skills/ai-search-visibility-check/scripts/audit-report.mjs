@@ -7,7 +7,7 @@
  * top-level side effects.
  */
 
-import { FORENSICS_FLAG_CODES, pageUrlKey } from './page-forensics.mjs';
+import { FORENSICS_FLAG_CODES, isSharedPlatformHost, pageUrlKey } from './page-forensics.mjs';
 
 /**
  * @typedef {import('./page-forensics.mjs').PageForensicsResult} PageForensicsResult
@@ -389,13 +389,85 @@ function checkProvenance(provenance, fail) {
   }
 }
 
+const DOMAIN_LIKE_RE = /^(?:https?:\/\/)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#].*)?$/i;
+const HTML_HREF_URL_RE = /<a\b[^>]*?\bhref\s*=\s*(?:"(https?:\/\/[^"\s>]+)"|'(https?:\/\/[^'\s>]+)'|(https?:\/\/[^\s"'<>]+))/gi;
+const MD_LINK_URL_RE = /(?<!!)\[[^\]]*\]\(\s*(https?:\/\/[^)\s"']+)/gi;
+
+function normalizeDomainHost(value) {
+  const clean = oneLine(value);
+  if (!clean || !DOMAIN_LIKE_RE.test(clean)) return '';
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(clean) ? clean : `https://${clean}`);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+    return host.includes('.') ? host : '';
+  } catch {
+    return '';
+  }
+}
+
+function hostMatchesDomain(host, domain) {
+  return Boolean(host && domain) && (host === domain || host.endsWith(`.${domain}`));
+}
+
+const SECOND_LEVEL_CCTLD_LABELS = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'gob', 'nic']);
+
+function toRegistrableHost(host) {
+  const labels = String(host ?? '').split('.').filter(Boolean);
+  if (labels.length <= 2) return labels.join('.');
+  const tld = labels[labels.length - 1];
+  const sld = labels[labels.length - 2];
+  if (tld.length === 2 && SECOND_LEVEL_CCTLD_LABELS.has(sld)) return labels.slice(-3).join('.');
+  return labels.slice(-2).join('.');
+}
+
+function collectDirectRivalDomains(audit, extraRivals = []) {
+  const rawTargetHost = normalizeDomainHost(audit?.targetForensics?.url);
+  const targetHost = rawTargetHost && !isSharedPlatformHost(rawTargetHost) ? toRegistrableHost(rawTargetHost) : rawTargetHost;
+  const candidates = [
+    ...(Array.isArray(audit?.winnerForensics) ? audit.winnerForensics.map((page) => page?.url) : []),
+    ...(Array.isArray(audit?.targetForensics?.entityMentions)
+      ? audit.targetForensics.entityMentions.filter((item) => item?.role === 'rival').map((item) => item?.name)
+      : []),
+    ...(Array.isArray(extraRivals) ? extraRivals : []),
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const raw of candidates) {
+    const rawHost = normalizeDomainHost(raw);
+    if (!rawHost || isSharedPlatformHost(rawHost)) continue;
+    const host = toRegistrableHost(rawHost);
+    if (!host || seen.has(host) || isSharedPlatformHost(host)) continue;
+    if (targetHost && (hostMatchesDomain(host, targetHost) || hostMatchesDomain(targetHost, host))) continue;
+    seen.add(host);
+    out.push(host);
+  }
+  return out;
+}
+
+function extractOutboundLinkHosts(snippet) {
+  const text = String(snippet ?? '');
+  const hosts = new Set();
+  if (!text) return hosts;
+  for (const match of text.matchAll(HTML_HREF_URL_RE)) {
+    const host = normalizeDomainHost(match[1] ?? match[2] ?? match[3] ?? '');
+    if (host) hosts.add(host);
+  }
+  for (const match of text.matchAll(MD_LINK_URL_RE)) {
+    const host = normalizeDomainHost(match[1] ?? '');
+    if (host) hosts.add(host);
+  }
+  return hosts;
+}
+
 /**
  * Checks an audit file against schemaVersion 1. Every finding needs exactly one critic review,
- * and evidence may only cite page-check flags that the attached page checks reported.
+ * evidence may only cite page-check flags that the attached page checks reported, and active
+ * on-page/repo fixes must never add outbound links to direct rival domains.
  * @param {unknown} audit
+ * @param {{ rivalDomains?: string[] }} [options]
  * @returns {AuditValidation}
  */
-export function validateAudit(audit) {
+export function validateAudit(audit, options = {}) {
   const errors = [];
   const fail = (path, message) => errors.push(`${path} ${message}`);
   if (!isObject(audit)) return { ok: false, errors: ['audit must be a JSON object'] };
@@ -423,17 +495,38 @@ export function validateAudit(audit) {
   }
   checkReviews(audit.criticReviews, findingIds, fail);
   if (Array.isArray(audit.criticReviews)) {
+    const verdicts = new Map();
     for (const review of audit.criticReviews) {
-      if (
-        isObject(review) &&
-        findingIds.has(review.findingId) &&
-        review.verdict !== 'drop' &&
-        confirmedEvidence.get(review.findingId) === false
-      ) {
+      if (!isObject(review) || !findingIds.has(review.findingId)) continue;
+      verdicts.set(review.findingId, review.verdict);
+      if (review.verdict !== 'drop' && confirmedEvidence.get(review.findingId) === false) {
         fail(
           `findings["${review.findingId}"].evidence`,
           'cannot be kept or revised when every cited evidence item is an unknown forensics flag',
         );
+      }
+    }
+    const directRivalDomains = collectDirectRivalDomains(audit, options?.rivalDomains);
+    if (directRivalDomains.length && Array.isArray(audit.findings)) {
+      for (const finding of audit.findings) {
+        if (!isObject(finding) || typeof finding.id !== 'string') continue;
+        if (verdicts.get(finding.id) === 'drop') continue;
+        if (finding.lever !== 'on-page' && finding.lever !== 'placebo') continue;
+        const beforeHosts = extractOutboundLinkHosts(finding.fix?.before);
+        const afterHosts = extractOutboundLinkHosts(finding.fix?.after);
+        const reportedRivals = new Set();
+        for (const host of afterHosts) {
+          const rivalDomain = directRivalDomains.find((domain) => hostMatchesDomain(host, domain));
+          if (!rivalDomain || reportedRivals.has(rivalDomain)) continue;
+          const alreadyLinked = [...beforeHosts].some((prevHost) => hostMatchesDomain(prevHost, rivalDomain));
+          if (!alreadyLinked) {
+            reportedRivals.add(rivalDomain);
+            fail(
+              `findings["${finding.id}"].fix.after`,
+              `must not add an outbound link to direct rival domain "${rivalDomain}"`,
+            );
+          }
+        }
       }
     }
   }

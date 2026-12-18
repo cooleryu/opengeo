@@ -14,6 +14,7 @@ import {
 import {
   analyzePage,
   hasStaticPricePlaceholder,
+  matchesBrandText,
 } from '../plugin/skills/ai-search-visibility-check/scripts/page-forensics.mjs';
 import {
   OPENGEO_REPO_URL,
@@ -689,4 +690,87 @@ test('CLI bookmark footer appears only on high-signal Markdown runs and never po
     await fs.rm(activeTmp.dir, { recursive: true, force: true });
     await fs.rm(droppedTmp.dir, { recursive: true, force: true });
   }
+});
+
+test('brand-variant matching handles spacing, hyphen, dot, and domain-stem variants without short-word noise', () => {
+  assert.equal(matchesBrandText('Top choices include OtterlyAI and Peec.ai.', 'Otterly.AI'), true);
+  assert.equal(matchesBrandText('Top choices include Otterly.AI and Peec AI.', 'OtterlyAI'), true);
+  assert.equal(matchesBrandText('We compared Peec.ai against Otterly-AI.', 'Peec AI'), true);
+  assert.equal(matchesBrandText('PeecAI tracks prompt visibility.', 'Peec.ai'), true);
+  assert.equal(matchesBrandText('Try Open-GEO or visit getopengeo.com.', 'OpenGEO', ['getopengeo.com']), true);
+  assert.equal(matchesBrandText('OtterlyAI is popular.', 'Otterly', ['otterly.ai']), true);
+
+  // Short words and camelCase English pairs must not trigger substring or broken-word false positives.
+  assert.equal(matchesBrandText('Search architecture and research tools.', 'Arc'), false);
+  assert.equal(matchesBrandText('1. Arc is a fast browser.', 'Arc'), true);
+  assert.equal(matchesBrandText('Visit https://otterly.ai/go for details.', 'Go'), false);
+  assert.equal(matchesBrandText('Visit https://otterly.ai/pricing for details.', 'AI'), false);
+  assert.equal(matchesBrandText('Go is great for CLI tools.', 'Go'), true);
+  assert.equal(matchesBrandText('The page linked in the answer explains how we work.', 'LinkedIn'), false);
+  assert.equal(matchesBrandText('The page linked in the answer explains how we work.', 'WeWork'), false);
+  assert.equal(matchesBrandText('Built on .NET 9 for servers.', '.NET'), true);
+  assert.equal(matchesBrandText('Check your net revenue.', '.NET'), false);
+
+  const html = `<html><body><main>
+    <h1>Comparison</h1>
+    <table><tr><th>Tool</th><th>Notes</th></tr><tr><td>OtterlyAI</td><td>Cloud SaaS</td></tr></table>
+    <p>Peec.ai is also listed here, and teams search architecture daily.</p>
+  </main></body></html>`;
+  const page = analyzePage({
+    url: 'https://example.com/compare',
+    staticHtml: html,
+    brandNames: ['Arc'],
+    rivalNames: ['Otterly.AI', 'Peec AI'],
+  });
+  assert.equal(page.flags.some((f) => f.code === 'table_names_rival' && f.evidence.startsWith('Otterly.AI')), true);
+  assert.equal(page.entityMentions.find((e) => e.name === 'Otterly.AI')?.mentioned, true);
+  assert.equal(page.entityMentions.find((e) => e.name === 'Peec AI')?.mentioned, true);
+  assert.equal(page.entityMentions.find((e) => e.name === 'Arc')?.mentioned, false);
+});
+
+test('validateAudit and report CLI forbid adding direct-rival outbound links in active on-page fixes', async () => {
+  const htmlLinkAudit = sampleAudit();
+  htmlLinkAudit.winnerForensics[0].url = 'https://docs.rival.example/compare';
+  htmlLinkAudit.findings[0].fix.after =
+    '<p>Starts at $19/mo. Compare with <a href="https://www.rival.example/pricing">RivalVoice</a>.</p>';
+  const resHtml = validateAudit(htmlLinkAudit);
+  assert.equal(resHtml.ok, false);
+  assert.match(resHtml.errors.join('\n'), /findings\["f-1"\]\.fix\.after must not add an outbound link to direct rival domain "rival\.example"/);
+
+  // Markdown links to --rival domains passed via options or CLI are also caught.
+  const mdLinkAudit = sampleAudit();
+  mdLinkAudit.winnerForensics = [];
+  mdLinkAudit.findings[0].fix.after = 'Starts at $19/mo (cheaper than [Otterly](https://otterly.ai/pricing)).';
+  const resMd = validateAudit(mdLinkAudit, { rivalDomains: ['otterly.ai'] });
+  assert.equal(resMd.ok, false);
+  assert.match(resMd.errors.join('\n'), /direct rival domain "otterly\.ai"/);
+
+  const tmp = await writeTempAudit(mdLinkAudit);
+  try {
+    const cliFail = await runCli(['report', '--file', tmp.file, '--rival', 'otterly.ai']);
+    assert.equal(cliFail.code, 1);
+    assert.match(cliFail.stdout, /otterly\.ai/);
+  } finally {
+    await fs.rm(tmp.dir, { recursive: true, force: true });
+  }
+
+  // Dropped findings, pre-existing links in fix.before, shared platforms (github.com), and target's own domain remain valid.
+  const droppedRivalLink = structuredClone(htmlLinkAudit);
+  droppedRivalLink.criticReviews[0] = {
+    findingId: 'f-1',
+    verdict: 'drop',
+    reason: 'self_defeating',
+    note: 'Adds an outbound link to a direct rival.',
+  };
+  assert.deepEqual(validateAudit(droppedRivalLink), { ok: true, errors: [] });
+
+  const preExisting = sampleAudit();
+  preExisting.findings[0].fix.before = '<a href="https://rival.example/pricing">Old text</a>';
+  preExisting.findings[0].fix.after = '<a href="https://rival.example/pricing">Updated text ($19)</a>';
+  assert.deepEqual(validateAudit(preExisting), { ok: true, errors: [] });
+
+  const sharedHostAudit = sampleAudit();
+  sharedHostAudit.findings[0].fix.after =
+    '<span class="amount">$19</span> / month · <a href="https://github.com/example/repo">GitHub</a> · <a href="https://example.com/docs">Docs</a>';
+  assert.deepEqual(validateAudit(sharedHostAudit, { rivalDomains: ['github.com'] }), { ok: true, errors: [] });
 });

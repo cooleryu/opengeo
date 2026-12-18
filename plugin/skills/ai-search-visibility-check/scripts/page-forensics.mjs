@@ -475,16 +475,153 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export const SHARED_PLATFORM_HOSTS = Object.freeze([
+  'github.com', 'gitlab.com', 'bitbucket.org', 'npmjs.com', 'pypi.org',
+  'reddit.com', 'redd.it', 'youtube.com', 'youtu.be', 'wikipedia.org',
+  'medium.com', 'substack.com', 'dev.to', 'hashnode.dev',
+  'g2.com', 'capterra.com', 'trustradius.com', 'trustpilot.com', 'getapp.com', 'softwareadvice.com',
+  'producthunt.com', 'alternativeto.net', 'news.ycombinator.com', 'slashdot.org',
+  'linkedin.com', 'x.com', 'twitter.com', 'facebook.com', 'instagram.com', 'tiktok.com',
+  'quora.com', 'stackoverflow.com', 'stackexchange.com',
+  'play.google.com', 'apps.apple.com', 'chromewebstore.google.com',
+  'vercel.app', 'netlify.app', 'pages.dev', 'workers.dev', 'notion.site', 'github.io',
+  'w3.org', 'schema.org', 'mozilla.org',
+]);
+
+/**
+ * True when a hostname belongs to a multi-tenant code, community, review, or docs platform
+ * rather than a single vendor's own product domain.
+ * @param {string} host
+ * @returns {boolean}
+ */
+export function isSharedPlatformHost(host) {
+  const clean = String(host ?? '').trim().toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  if (!clean) return false;
+  return SHARED_PLATFORM_HOSTS.some((item) => clean === item || clean.endsWith(`.${item}`));
+}
+
+const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const ASCII_ALNUM_RE = /^[A-Za-z0-9]+$/;
+
+function alnumKey(value) {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function splitBrandParts(rawName) {
+  const clean = oneLine(rawName);
+  if (clean.length < 2 || clean.length > 80) return [];
+  const explicit = clean.split(/[\s._/-]+/).filter(Boolean);
+  if (explicit.length >= 2) return explicit.map((part) => part.toLowerCase());
+  const single = explicit[0] ?? clean;
+  if (ASCII_ALNUM_RE.test(single)) {
+    const suffixAcronym = /^([A-Za-z0-9][a-z0-9]+)([A-Z]{2,})$/.exec(single);
+    if (suffixAcronym) return [suffixAcronym[1].toLowerCase(), suffixAcronym[2].toLowerCase()];
+    const prefixAcronym = /^([A-Z]{2,})([A-Z][a-z]{2,})$/.exec(single);
+    if (prefixAcronym) return [prefixAcronym[1].toLowerCase(), prefixAcronym[2].toLowerCase()];
+  }
+  return [single.toLowerCase()];
+}
+
+function compileBoundedBrandPattern(body, { shortAscii = false, hasCjk = false, startsWithDot = false, global = false } = {}) {
+  const flags = global ? 'giu' : 'iu';
+  if (hasCjk) return new RegExp(body, flags);
+  const nonAsciiWord = /[^\x00-\x7F]/.test(body);
+  const left = nonAsciiWord
+    ? '(?<![\\p{L}\\p{N}])'
+    : shortAscii && !startsWithDot
+      ? '(?<![A-Za-z0-9./@-])'
+      : '(?<![A-Za-z0-9])';
+  const right = nonAsciiWord ? '(?![\\p{L}\\p{N}])' : '(?![A-Za-z0-9])';
+  return new RegExp(`${left}${body}${right}`, flags);
+}
+
+/**
+ * Builds boundary-safe regexes for a brand name plus optional official domain targets, covering
+ * spacing/hyphen/dot/acronym variations (e.g. Otterly.AI <-> OtterlyAI, Peec AI <-> Peec.ai)
+ * while preventing short-word substring noise (e.g. "Arc" inside "search", "AI" inside ".ai").
+ * @param {string} brand
+ * @param {string[]} [domains]
+ * @param {{ global?: boolean }} [options]
+ * @returns {RegExp[]}
+ */
+export function buildBrandVariantRegexes(brand, domains = [], options = {}) {
+  const clean = oneLine(brand);
+  if (clean.length < 2 || clean.length > 80) return [];
+  const global = Boolean(options?.global);
+  const startsWithDot = clean.startsWith('.');
+  const patterns = new Map();
+  const addPattern = (body, meta) => {
+    const key = `${body}::${meta.shortAscii ? '1' : '0'}::${meta.hasCjk ? '1' : '0'}`;
+    if (!patterns.has(key)) patterns.set(key, compileBoundedBrandPattern(body, { ...meta, startsWithDot, global }));
+  };
+
+  const parts = splitBrandParts(clean);
+  if (parts.length >= 2) {
+    const prefix = startsWithDot ? '\\.' : '';
+    const joined = `${prefix}${parts.map(escapeRegExp).join('[\\s._-]*')}`;
+    addPattern(joined, { shortAscii: false, hasCjk: CJK_SCRIPT_RE.test(clean) });
+  } else if (parts.length === 1) {
+    const token = parts[0];
+    const hasCjk = CJK_SCRIPT_RE.test(token);
+    const shortAscii = !hasCjk && ASCII_ALNUM_RE.test(token) && token.length <= 3;
+    const prefix = startsWithDot ? '\\.' : '';
+    addPattern(`${prefix}${escapeRegExp(token)}`, { shortAscii, hasCjk });
+  }
+
+  const brandAlnum = alnumKey(clean);
+  for (const rawDomain of Array.isArray(domains) ? domains : []) {
+    const trimmed = oneLine(rawDomain);
+    if (!trimmed) continue;
+    let parsed;
+    try {
+      parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    } catch {
+      continue;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+    const pathname = parsed.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (!host) continue;
+    if (pathname) {
+      if (pathname.includes('/')) {
+        addPattern(escapeRegExp(pathname), { shortAscii: false, hasCjk: false });
+      }
+      continue;
+    }
+    if (isSharedPlatformHost(host)) continue;
+    addPattern(escapeRegExp(host), { shortAscii: false, hasCjk: false });
+    const labels = host.split('.').filter(Boolean);
+    const hostAlnum = alnumKey(host);
+    if (labels.length >= 2 && brandAlnum && (brandAlnum === hostAlnum || (labels.length === 2 && brandAlnum === labels[0]))) {
+      addPattern(labels.map(escapeRegExp).join('[\\s._-]*'), { shortAscii: false, hasCjk: false });
+    }
+  }
+
+  return [...patterns.values()];
+}
+
+/**
+ * True when `text` mentions `brand` (or one of its spacing/hyphen/domain-stem variants).
+ * @param {string} text
+ * @param {string} brand
+ * @param {string[]} [domains]
+ * @returns {boolean}
+ */
+export function matchesBrandText(text, brand, domains = []) {
+  const hay = String(text ?? '');
+  if (!hay || !oneLine(brand)) return false;
+  return buildBrandVariantRegexes(brand, domains).some((re) => re.test(hay));
+}
+
 function rivalMatchers(names) {
   const cleaned = (Array.isArray(names) ? names : [])
     .map((name) => oneLine(name))
     .filter((name) => name.length >= 2 && name.length <= 80);
   return dedupe(cleaned)
     .slice(0, MAX_RIVALS)
-    .map((name) => ({
-      name,
-      re: new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(name)}(?=$|[^\\p{L}\\p{N}])`, 'iu'),
-    }));
+    .flatMap((name) => {
+      const re = buildBrandVariantRegexes(name)[0];
+      return re ? [{ name, re }] : [];
+    });
 }
 
 function entityMatchers(brandNames, rivalNames) {
@@ -497,13 +634,15 @@ function entityMatchers(brandNames, rivalNames) {
       if (name.length < 2 || name.length > 80) continue;
       const key = name.toLowerCase();
       if (seen.has(key)) continue;
+      const re = buildBrandVariantRegexes(name)[0];
+      const globalRe = buildBrandVariantRegexes(name, [], { global: true })[0];
+      if (!re || !globalRe) continue;
       seen.add(key);
-      const pattern = `(?:^|[^\\p{L}\\p{N}])${escapeRegExp(name)}(?=$|[^\\p{L}\\p{N}])`;
       out.push({
         name,
         role,
-        re: new RegExp(pattern, 'iu'),
-        globalRe: new RegExp(pattern, 'giu'),
+        re,
+        globalRe,
       });
     }
   };

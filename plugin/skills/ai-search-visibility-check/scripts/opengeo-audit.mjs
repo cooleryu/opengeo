@@ -47,7 +47,7 @@ import {
   verifyUrlKey,
 } from './site-check.mjs';
 
-export const AUDIT_CLI_VERSION = '0.5.0';
+export const AUDIT_CLI_VERSION = '0.6.0';
 export const DEFAULT_APP_BASE = 'http://127.0.0.1:4327';
 const USER_AGENT = `OpenGEO-Audit/${AUDIT_CLI_VERSION} (+https://github.com/cooleryu/opengeo)`;
 const CRITIC_FILE = fileURLToPath(new URL('../references/critic.md', import.meta.url));
@@ -65,7 +65,7 @@ const COMMANDS = {
   page: { values: ['url', 'cdp-url', 'out'], repeat: ['brand', 'rival'], flags: ['no-robots'] },
   verify: { values: ['file', 'cdp-url', 'format', 'out'], repeat: ['rival'], flags: ['no-robots'] },
   diff: { values: ['before', 'after', 'format', 'out'], repeat: [], flags: [] },
-  report: { values: ['file', 'format'], repeat: [], flags: [] },
+  report: { values: ['file', 'format'], repeat: ['rival'], flags: [] },
   critic: { values: ['format'], repeat: [], flags: [] },
   context: { values: ['project', 'asset', 'base', 'out'], repeat: [], flags: [] },
   submit: { values: ['project', 'asset', 'file', 'base'], repeat: [], flags: [] },
@@ -100,7 +100,7 @@ export function usageText() {
     '      Re-check live pages against every non-dropped assertion in audit.json after you deploy fixes.',
     '  diff --before <capture-1.json> --after <capture-2.json> [--format json|md] [--out <file>]',
     '      Compare two quick-check capture files on comparable prompts (brand mention and citation deltas).',
-    '  report --file <audit.json> [--format json|md]',
+    '  report --file <audit.json> [--rival <domain> ...] [--format json|md]',
     '      Validate an audit and render the plain-language summary plus the coding-agent fix brief.',
     '  critic [--format json|md]',
     '      Print the zero-context critic checklist.',
@@ -730,7 +730,7 @@ async function commandDiff(options) {
 async function commandReport(options) {
   const format = formatOption(options.format, 'json');
   const audit = await readJsonFile(requireOption(options.file, '--file'));
-  const validation = validateAudit(audit);
+  const validation = validateAudit(audit, { rivalDomains: options.rival });
   if (!validation.ok) {
     printJson({ ok: false, errors: validation.errors });
     return 1;

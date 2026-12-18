@@ -102,14 +102,20 @@ test('nothing under plugin/ contains CJK characters', () => {
 test('plugin manifests, skill metadata, CLI and marketplace listings agree', async () => {
   const claude = readJson('plugin/.claude-plugin/plugin.json');
   const cursor = readJson('plugin/.cursor-plugin/plugin.json');
-  assert.equal(claude.version, '0.5.0');
+  assert.equal(claude.version, '0.6.0');
   assert.equal(cursor.version, claude.version);
 
   const skill = fs.readFileSync(path.join(SKILLS_DIR, 'ai-search-visibility-check', 'SKILL.md'), 'utf8');
-  assert.match(skill, new RegExp(`^\\s+version: "${claude.version.replaceAll('.', '\\.')}"$`, 'm'));
+  const escapedVersion = claude.version.replaceAll('.', '\\.');
+  assert.match(skill, new RegExp(`^\\s+version: "${escapedVersion}"$`, 'm'));
+  assert.match(skill, new RegExp(`OpenGEO-Audit/${escapedVersion}\\b`));
+  assert.match(skill, new RegExp(`"skillVersion": "${escapedVersion}"`));
 
   const { AUDIT_CLI_VERSION } = await import('../plugin/skills/ai-search-visibility-check/scripts/opengeo-audit.mjs');
   assert.equal(AUDIT_CLI_VERSION, claude.version);
+
+  const { REDIRECT_LOOKUP_USER_AGENT } = await import('../plugin/skills/ai-search-visibility-check/scripts/quick-check.mjs');
+  assert.match(REDIRECT_LOOKUP_USER_AGENT, new RegExp(`^OpenGEO-QuickCheck/${escapedVersion} `));
 
   for (const marketplace of ['.claude-plugin/marketplace.json', '.cursor-plugin/marketplace.json']) {
     const entry = readJson(marketplace).plugins.find((plugin) => plugin.name === claude.name);
