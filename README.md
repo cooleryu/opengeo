@@ -11,7 +11,7 @@
   </picture>
 </a>
 
-**[Check my site free →](https://getopengeo.com)** · [Install the skill](#start-in-30-seconds) · [Sample report (Notion.so)](https://getopengeo.com/report) · [简体中文](README.zh-CN.md)
+**[Check my site free →](https://getopengeo.com)** · [Remote MCP (zero install)](#remote-mcp-zero-install) · [Install the skill](#start-in-30-seconds) · [Sample report (Notion.so)](https://getopengeo.com/report) · [简体中文](README.zh-CN.md)
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-334155?style=flat-square" alt="MIT License" /></a>
@@ -47,6 +47,26 @@ https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
 <p align="center">
   <em>45-second walkthrough of the skill</em>
 </p>
+
+---
+
+## Remote MCP (zero install)
+
+Want instant AI crawler, bare-HTML, canonical, schema, and competitor page checks inside **Claude Code**, **Codex CLI**, **Cursor**, **VS Code**, **Claude.ai**, or **ChatGPT** with zero local install, no login, and no API key? Connect the hosted endpoint (published in the [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo) as `com.getopengeo/mcp`):
+
+```
+https://mcp.getopengeo.com/mcp
+```
+
+```bash
+# Claude Code
+claude mcp add --transport http --scope user opengeo https://mcp.getopengeo.com/mcp
+
+# Codex CLI
+codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
+```
+
+Full setup snippets for Cursor, VS Code, Claude.ai, and ChatGPT are at **[getopengeo.com/mcp](https://getopengeo.com/mcp)** ([privacy & opt-out policy](https://getopengeo.com/privacy#mcp)). Use Remote MCP for fast technical page checks, and install the local skill above when you also want live browser ChatGPT/Google AI answers and repo code diffs.
 
 ---
 

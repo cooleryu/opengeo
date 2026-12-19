@@ -11,7 +11,7 @@
   </picture>
 </a>
 
-**[免费在线实测你的官网 →](https://getopengeo.com/?lang=zh)** · [安装技能插件](#30-秒上手) · [Notion.so 实测样板](https://getopengeo.com/report?lang=zh) · [English](README.md)
+**[免费在线实测你的官网 →](https://getopengeo.com/?lang=zh)** · [免安装远程 MCP](#免安装远程-mcp) · [安装技能插件](#30-秒上手) · [Notion.so 实测样板](https://getopengeo.com/report?lang=zh) · [English](README.md)
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-334155?style=flat-square" alt="MIT 开源协议" /></a>
@@ -47,6 +47,26 @@ https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
 <p align="center">
   <em>45 秒技能插件演示</em>
 </p>
+
+---
+
+## 免安装远程 MCP
+
+想在 **Claude Code**、**Codex CLI**、**Cursor**、**VS Code**、**Claude.ai** 或 **ChatGPT** 里免安装、免登录、免 API Key 直接检查 AI 爬虫放行、裸 HTML 可读性、canonical、结构化数据与竞品单页差距？直接接入已上架 [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo)（`com.getopengeo/mcp`）的公开端点：
+
+```
+https://mcp.getopengeo.com/mcp
+```
+
+```bash
+# Claude Code
+claude mcp add --transport http --scope user opengeo https://mcp.getopengeo.com/mcp
+
+# Codex CLI
+codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
+```
+
+Cursor、VS Code、Claude.ai 与 ChatGPT 的一键配置见 **[getopengeo.com/mcp](https://getopengeo.com/mcp?lang=zh)**（[隐私与站长屏蔽说明](https://getopengeo.com/privacy?lang=zh#mcp)）。需要快速做网页技术体检用远程 MCP，需要跑真实浏览器 ChatGPT / Google AI 回答并改代码库时再装上方本地技能插件。
 
 ---
 
