@@ -17,7 +17,11 @@ import {
   formatWriterTargetQuestions,
   type EnrichedTargetQuestion,
 } from './citation-landscape';
-import { selectRelevantVerifiedQuotes } from './page-audit';
+import {
+  collectProjectRivalAndOwnDomains,
+  selectRelevantVerifiedQuotes,
+} from './page-audit';
+import { findAddedCompetitorLinks } from './shared-audit';
 import type { ReferenceWinner } from './types';
 
 const optimizationSkillParamsSchema = z.object({
@@ -426,6 +430,21 @@ export const deliverableWriterAgent: AgentSpec<WriterInput, WriterOutput> = {
     }
     if (input.deliverable.kind === 'update_asset' && output.afterContent.trim() === input.beforeContent.trim()) {
       return '修改后的成稿与修改前原文完全相同，未产生有效改进。';
+    }
+    const { rivalDomains, ownDomains } = collectProjectRivalAndOwnDomains(ctx.projectId, {
+      candidateTexts: [
+        output.afterContent,
+        ...(input.referenceWinners ?? []).map((w) => w.url || w.domain),
+      ],
+    });
+    const addedRivalLinks = findAddedCompetitorLinks(
+      input.beforeContent ?? '',
+      output.afterContent,
+      rivalDomains,
+      ownDomains,
+    );
+    if (addedRivalLinks.length > 0) {
+      return `Deliverable must not add clickable links to direct competitor domains (${addedRivalLinks.join(', ')}); mention competitors in plain text without linking out.`;
     }
     return null;
   },

@@ -106,7 +106,7 @@ export function synthesizeProjectContextMarkdown(projectId: string): string {
           if (cap?.trim()) lines.push(`  - ${cap.trim()}`);
         }
       }
-      if (!liveReadmeExcerpt && onboarding.analysis.unknowns?.length) {
+      if (onboarding.analysis.unknowns?.length) {
         lines.push('- Unverified / Scope Boundaries (do NOT fabricate or overclaim):');
         for (const item of onboarding.analysis.unknowns) {
           if (item?.trim()) lines.push(`  - ${item.trim()}`);

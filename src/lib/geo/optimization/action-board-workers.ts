@@ -29,6 +29,7 @@ import {
   type WorkerRunOptions,
 } from './action-board-worker-kit';
 import { previewPageFindingBatch, readLatestPageAudit, selectRelevantVerifiedQuotes, type VerifiedCompetitorQuote } from './page-audit';
+import { deriveRivalDomainsFromNames, findAddedCompetitorLinks } from './shared-audit';
 
 interface WorkerInput {
   card: ActionBoardCard;
@@ -123,6 +124,7 @@ const docDraftAgent: AgentSpec<DocDraftInput, z.infer<typeof docDraftModelSchema
         'Use the live fetched `competitorPages` (vendor homepages and pricing pages) to fill real, verifiable facts about each competitor (positioning, deployment/hosting, pricing model or starting tier if shown, AI engines/features highlighted, target team).',
         'Pick 5-6 comparison dimensions that have concrete answers across the columns from `competitorPages` and `ctx.project`. Never pad the table with rows where every competitor cell says "Not stated". Only write "Custom / contact sales" or "Not publicly listed" when a specific vendor actually omits it on their page.',
         '`sections` answer the buyer questions in `ctx.prompts`; set `questionId` to the question a section answers. Bodies are Markdown, vivid and scannable (use short bold lead-ins or bullets), 80-180 words each.',
+        'Neutral comparisons may name competitors in plain text, NEVER add clickable links or URLs to direct commercial competitor websites anywhere in `tldr`, `table`, `verdict`, `bestFor`, or `sections[].body` (keep competitor URLs strictly inside `claims[].sourceUrl` for internal verification). For missing owner facts (such as unstated pricing, SOC 2, SLAs, or customer counts), write `[TODO: ...]` or omit the claim — never fabricate numbers or compliance guarantees.',
         '`claims` lists the concrete statements you made about competitors (3-6 claims) that a founder should verify before publishing, with `sourceUrl` pointing to the exact `competitorPages[].url` or `ctx.pages[].url` it came from.',
         WHY_RULE,
         languageRules(input.targetLanguage),
@@ -140,7 +142,29 @@ const docDraftAgent: AgentSpec<DocDraftInput, z.infer<typeof docDraftModelSchema
       return `table.products[0] must be "${input.ctx.project.name}".`;
     }
     const bad = output.table.rows.find((row) => row.cells.length !== products.length);
-    return bad ? `Row "${bad.dimension}" must have exactly ${products.length} cells.` : null;
+    if (bad) return `Row "${bad.dimension}" must have exactly ${products.length} cells.`;
+
+    const prose = [
+      output.tldr,
+      ...output.table.products,
+      ...output.table.rows.flatMap((row) => [row.dimension, ...row.cells]),
+      ...output.sections.flatMap((sec) => [sec.heading, sec.body]),
+    ].join('\n');
+    const ownDomains = [input.ctx.project.siteUrl, input.ctx.project.repositoryUrl].filter(Boolean);
+    const rivalNames = [...new Set([...input.ctx.competitors, ...output.table.products.slice(1)])];
+    const explicitRivalUrls = [
+      ...input.competitorPages.map((p) => p.url),
+      ...input.ctx.pages.map((p) => p.url).filter((url) => Boolean(matchCompetitorRootUrl(rivalNames.join(' '), [{ title: '', url, channel: '' }]))),
+    ];
+    const rivalDomains = [
+      ...explicitRivalUrls,
+      ...deriveRivalDomainsFromNames(rivalNames, [prose, ...input.ctx.pages.map((p) => p.url)], ownDomains),
+    ];
+    const addedLinks = findAddedCompetitorLinks('', prose, rivalDomains, ownDomains);
+    if (addedLinks.length > 0) {
+      return `Comparison draft body must not link out to direct competitor domains (${addedLinks.join(', ')}); name competitors in plain text and keep sourceUrl inside claims[] only.`;
+    }
+    return null;
   },
 };
 

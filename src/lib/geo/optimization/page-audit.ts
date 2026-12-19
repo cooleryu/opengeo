@@ -17,7 +17,8 @@ import {
   resolveLocalRepoFileForAsset,
   resolveOwnedAssetContent,
 } from '../agents/project-tools';
-import { ensureProjectRelationalData, parseSourcesJson, withProjectDb } from '../db';
+import { ensureProjectRelationalData, parseSourcesJson, readRelationalOverview, withProjectDb } from '../db';
+import { readStoredCompetitors } from '../competitor-store';
 import { resolveProjectTargetLanguage, resolveProjectUiLanguage } from '../i18n';
 import { readProjectContextForAgents } from '../project-context';
 import { loadProjectSeed } from '../project-data';
@@ -82,7 +83,15 @@ import {
 } from './page-audit-web';
 import { selectAndProbeReferenceWinners } from './reference-winners';
 import { OptimizationStateError } from './repository';
-import { analyzePage, summarizeForensics, type ForensicsSummary, type PageForensicsResult } from './shared-audit';
+import {
+  analyzePage,
+  deriveRivalDomainsFromNames,
+  findAddedCompetitorLinks,
+  findUnresolvedTodoMarkers,
+  summarizeForensics,
+  type ForensicsSummary,
+  type PageForensicsResult,
+} from './shared-audit';
 
 export {
   auditShotsDirectory,
@@ -193,6 +202,7 @@ const rawFindingSchema = z.object({
   citedEngines: z.array(z.enum(['chatgpt', 'google'])).min(1),
   codebaseFact: z.string().min(4).max(500),
   suggestedDirection: z.string().min(8).max(500),
+  questionIds: z.array(z.string().min(1).max(120)).max(16).optional(),
 });
 
 export const pageSectionAuditOutputSchema = z.object({
@@ -234,6 +244,7 @@ export interface PageAuditFinding {
   citedEngines: PageAuditEngine[];
   codebaseFact: string;
   suggestedDirection: string;
+  questionIds?: string[];
   status: 'open' | 'applied' | 'dismissed';
   patchPreview?: SurgicalPatchPreview;
   appliedAt?: string;
@@ -256,6 +267,7 @@ export interface PageAuditShippedRecord {
   liveUrl: string;
   findingIds: string[];
   findingTitles: string[];
+  questionIds?: string[];
   shippedAt: string;
   note?: string;
 }
@@ -542,6 +554,8 @@ export interface PageSectionAuditorInput {
   siteFacts?: SiteFactsPage[];
   /** Competitor quotes code found word for word in the captured AI answers. */
   aiAnswerEvidence?: VerifiedCompetitorQuote[];
+  /** Buyer questions measured in this batch, so findings can link affected `questionIds`. */
+  buyerQuestions?: Array<{ id: string; query: string }>;
   /** Raw-HTML page checks of the live target and of rival pages the answers cited. */
   forensics?: { target?: PageForensicsResult; winners: ForensicsSummary[] };
 }
@@ -590,6 +604,7 @@ export const pageSectionAuditorAgent: AgentSpec<PageSectionAuditorInput, PageSec
           },
           projectContextSummary: sliceContextKeepingLiveAddendum(projectContext, 3_500),
           aiAnswerSignalSheet: input.signalSheet,
+          ...(input.buyerQuestions?.length ? { buyerQuestions: input.buyerQuestions } : {}),
           ...(input.aiAnswerEvidence?.length ? { aiAnswerEvidence: input.aiAnswerEvidence } : {}),
           ...(input.siteFacts?.length ? { siteFacts: input.siteFacts } : {}),
           ...(input.forensics?.target || input.forensics?.winners.length ? { pageForensics: input.forensics } : {}),
@@ -614,6 +629,78 @@ export interface SectionPatcherInput {
   uiLanguage: 'en' | 'zh';
   finding: PageAuditFinding;
   section: PageSection;
+  rivalDomains?: string[];
+  ownDomains?: string[];
+}
+
+export function collectProjectRivalAndOwnDomains(
+  projectId: string,
+  extras?: { rivalUrls?: readonly string[]; rivalNames?: readonly string[]; candidateTexts?: readonly string[] },
+): { rivalDomains: string[]; ownDomains: string[] } {
+  const ownDomains: string[] = [];
+  const rivalUrls: string[] = [...(extras?.rivalUrls ?? [])];
+  const rivalNames: string[] = [...(extras?.rivalNames ?? [])];
+
+  try {
+    const seed = loadProjectSeed(projectId);
+    if (seed.project.siteUrl?.trim()) ownDomains.push(seed.project.siteUrl.trim());
+    if (seed.project.repositoryUrl?.trim()) ownDomains.push(seed.project.repositoryUrl.trim());
+    for (const asset of seed.assets) {
+      if (asset.publicUrl && resolveAssetOwnership(asset, seed).ownership === 'owned') {
+        ownDomains.push(asset.publicUrl);
+      }
+    }
+  } catch {
+    // Non-fatal in synthetic unit tests without a registered project seed.
+  }
+
+  try {
+    const stored = withGeoProject(projectId, () => readStoredCompetitors());
+    for (const comp of stored) {
+      if (comp.name?.trim()) rivalNames.push(comp.name.trim());
+      for (const url of comp.officialUrls ?? []) {
+        if (url?.trim()) rivalUrls.push(url.trim());
+      }
+    }
+  } catch {
+    // Optional stored competitor records.
+  }
+
+  try {
+    const overview = readRelationalOverview(projectId);
+    for (const audit of overview?.answerAudits ?? []) {
+      for (const comp of audit.recommendedCompetitors ?? []) {
+        if (comp.name?.trim()) rivalNames.push(comp.name.trim());
+        if (comp.url?.trim()) rivalUrls.push(comp.url.trim());
+      }
+    }
+  } catch {
+    // Optional relational overview.
+  }
+
+  const candidateTexts: string[] = [...(extras?.candidateTexts ?? [])];
+  try {
+    const latestAudit = readLatestPageAudit(projectId);
+    if (latestAudit) {
+      for (const angle of latestAudit.signalSheet?.topCompetitorAngles ?? []) {
+        rivalNames.push(...angle.competitors);
+      }
+      for (const quote of latestAudit.signalSheet?.verifiedQuotes ?? []) {
+        rivalNames.push(quote.competitor);
+      }
+      for (const winner of latestAudit.forensics?.winners ?? []) {
+        if (winner.url) candidateTexts.push(winner.url);
+      }
+    }
+  } catch {
+    // Optional latest page audit.
+  }
+
+  const derived = deriveRivalDomainsFromNames(rivalNames, [...rivalUrls, ...candidateTexts], ownDomains);
+  return {
+    rivalDomains: [...new Set([...rivalUrls, ...derived])],
+    ownDomains: [...new Set(ownDomains)],
+  };
 }
 
 /** Registered AgentHub Strategy 4: On-demand Single-Section Surgical Patcher. */
@@ -655,7 +742,7 @@ export const sectionSurgicalPatcherAgent: AgentSpec<SectionPatcherInput, Surgica
       ),
     };
   },
-  validate(output, input) {
+  validate(output, input, ctx) {
     const hay = input.section.content.replace(/\r\n/g, '\n');
     const needle = stripOuterBlankLines(output.beforeExcerpt);
     if (!needle.trim()) return 'beforeExcerpt 不能为空。';
@@ -672,6 +759,18 @@ export const sectionSurgicalPatcherAgent: AgentSpec<SectionPatcherInput, Surgica
         return 'insert_after 模式下 afterExcerpt 只能包含要新增的段落，不要重复抄写 beforeExcerpt。';
       }
       if (!rawAfter.trim()) return 'afterExcerpt 不能为空。';
+    }
+    const resolved = ctx?.projectId
+      ? collectProjectRivalAndOwnDomains(ctx.projectId, {
+          rivalUrls: input.rivalDomains,
+          candidateTexts: [rawAfter],
+        })
+      : { rivalDomains: input.rivalDomains ?? [], ownDomains: input.ownDomains ?? [] };
+    const ownDomains = [...new Set([...(input.ownDomains ?? []), ...resolved.ownDomains])];
+    const rivalDomains = [...new Set([...(input.rivalDomains ?? []), ...resolved.rivalDomains])];
+    const addedRivalLinks = findAddedCompetitorLinks(hay, rawAfter, rivalDomains, ownDomains);
+    if (addedRivalLinks.length > 0) {
+      return `afterExcerpt must not add clickable links to direct competitor domains (${addedRivalLinks.join(', ')}); refer to competitors in plain text only.`;
     }
     return null;
   },
@@ -1102,6 +1201,18 @@ export async function runPageContentAudit(
     ? analyzePage({ ...live, rivalNames: [...new Set(rivalNames)] })
     : null;
 
+  const buyerQuestionMap = new Map<string, string>();
+  for (const ans of allAnswers) {
+    if (ans.questionId && !buyerQuestionMap.has(ans.questionId)) {
+      buyerQuestionMap.set(ans.questionId, ans.query);
+    }
+  }
+  const validQuestionIds = new Set<string>([
+    ...buyerQuestionMap.keys(),
+    ...seed.questions.map((q) => q.id),
+    ...(readRelationalOverview(projectId)?.questions.map((q) => q.id) ?? []),
+  ]);
+
   // Pass 2: Section-level Page Auditor with local codebase tools
   const auditRes = await defaultAgentHub.run(
     pageSectionAuditorAgent,
@@ -1114,6 +1225,7 @@ export async function runPageContentAudit(
       sections,
       siteFacts,
       aiAnswerEvidence: verifiedQuotes,
+      buyerQuestions: [...buyerQuestionMap.entries()].map(([id, query]) => ({ id, query })),
       forensics: { ...(targetForensics ? { target: targetForensics } : {}), winners: winnerForensics },
     },
     {
@@ -1136,6 +1248,7 @@ export async function runPageContentAudit(
   });
   const draftFindings: PageAuditFinding[] = anchored.map(({ raw, section }, idx) => {
     const { excerpt, anchor } = buildSectionExcerpt(section, raw.anchorQuote);
+    const filteredQuestionIds = [...new Set((raw.questionIds ?? []).map((id) => id.trim()).filter((id) => validQuestionIds.has(id)))];
     return {
       id: `f-${idx + 1}`,
       category: raw.category,
@@ -1151,6 +1264,7 @@ export async function runPageContentAudit(
       citedEngines: raw.citedEngines,
       codebaseFact: raw.codebaseFact,
       suggestedDirection: raw.suggestedDirection,
+      ...(filteredQuestionIds.length > 0 ? { questionIds: filteredQuestionIds } : {}),
       status: 'open',
     };
   });
@@ -1741,12 +1855,32 @@ export function markPageAuditFindingsLive(
     }
   }
 
+  let shippedQuestionIds = [...new Set(matchedFindings.flatMap((f) => f.questionIds ?? []).filter(Boolean))];
+  if (shippedQuestionIds.length === 0) {
+    try {
+      const boardFile = withGeoProject(projectId, () => path.join(projectDataDirectory(), 'action-board.json'));
+      if (fs.existsSync(boardFile)) {
+        const parsedBoard = JSON.parse(fs.readFileSync(boardFile, 'utf8')) as {
+          cards?: Array<{ kind?: string; evidence?: { questionIds?: unknown } }>;
+        };
+        const pageDiffCard = (parsedBoard.cards ?? []).find((c) => c.kind === 'page_diff');
+        const fallbackIds = Array.isArray(pageDiffCard?.evidence?.questionIds)
+          ? pageDiffCard!.evidence!.questionIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+          : [];
+        shippedQuestionIds = [...new Set(fallbackIds)];
+      }
+    } catch {
+      // Optional fallback when action-board.json exists.
+    }
+  }
+
   const shippedRecord: PageAuditShippedRecord = {
     id: `pa-ship-${randomUUID().slice(0, 8)}`,
     targetLabel: existing.targetLabel,
     liveUrl: parsedUrl.href,
     findingIds: matchedFindings.map((f) => f.id),
     findingTitles: matchedFindings.map((f) => f.title),
+    ...(shippedQuestionIds.length > 0 ? { questionIds: shippedQuestionIds } : {}),
     shippedAt: nowIso,
     ...(options.note?.trim() ? { note: options.note.trim() } : {}),
   };
@@ -1790,6 +1924,14 @@ export function publishPageFindingsToGitHub(
   const findings = existing.findings.filter((f) => wanted.has(f.id) && f.status !== 'dismissed' && f.patchPreview);
   if (!findings.length) {
     throw new OptimizationStateError('No drafted edit was selected.', 400, 'github_publish_nothing_selected');
+  }
+  const unresolvedTodos = findings.flatMap((f) => findUnresolvedTodoMarkers(f.patchPreview?.afterExcerpt ?? ''));
+  if (unresolvedTodos.length > 0) {
+    throw new OptimizationStateError(
+      `Resolve or remove unresolved [TODO: ...] placeholders (${unresolvedTodos[0]}) before publishing to GitHub.`,
+      400,
+      'unresolved_todo_markers',
+    );
   }
 
   const remoteChanged = (title: string) => new OptimizationStateError(

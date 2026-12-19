@@ -21,7 +21,7 @@ import { planActionBoard, summarizeCoverage } from './action-board-planner';
 import { hydrateCard } from './action-board-workers';
 import { buildOptimizationStrategicBrief, isWorkspaceRepoForProject } from './citation-landscape';
 import { listAuditableTargets, readLatestPageAudit, type PageAuditRecord } from './page-audit';
-import { pageUrlKey } from './shared-audit';
+import { findUnresolvedTodoMarkers, pageUrlKey } from './shared-audit';
 
 const ACTION_BOARD_FILENAME = 'action-board.json';
 const LOCK_ID = 'action-board';
@@ -327,6 +327,7 @@ export function saveActionBoardDocToRepo(projectId: string, cardId: string): { b
   const abs = path.resolve(root, rel);
   if (!abs.startsWith(path.join(root, 'docs') + path.sep)) throw new Error('invalid_doc_path');
   if (fs.existsSync(abs)) throw new Error('doc_exists');
+  if (findUnresolvedTodoMarkers(card.payload.markdown).length > 0) throw new Error('unresolved_todo_markers');
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, `${card.payload.markdown.trimEnd()}\n`, 'utf8');
   const next = patchCard(projectId, board.id, cardId, (c) => ({ ...c, completedAt: new Date().toISOString() }));

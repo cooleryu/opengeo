@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadProjectSeed } from '../project-data';
 import { appendRunProgress, getOptimizationRun, OptimizationStateError, updateDeliverableRecord } from './repository';
+import { findUnresolvedTodoMarkers } from './shared-audit';
 import type { OptimizationDeliverable, OptimizationRun } from './types';
 
 export interface GitHubRepoSlug {
@@ -406,6 +407,19 @@ export function publishRepoDeliverablesToGitHub(
 
     return { deliverable: deliv, primaryPath, writes, deletes };
   });
+
+  for (const plan of plans) {
+    for (const item of plan.writes) {
+      const todos = findUnresolvedTodoMarkers(item.content);
+      if (todos.length > 0) {
+        throw new OptimizationStateError(
+          `Resolve or remove unresolved [TODO: ...] placeholders (${todos[0]}) in ${item.path} before publishing to GitHub.`,
+          400,
+          'unresolved_todo_markers',
+        );
+      }
+    }
+  }
 
   const extraAssetPaths: string[] = [];
   const docList = plans.map((p) => p.primaryPath).join(', ');

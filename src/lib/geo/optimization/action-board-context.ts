@@ -116,9 +116,12 @@ export function buildProjectIdentityFacts(projectId: string, factsMaxChars = 260
   const ownsWorkspaceRepo = isWorkspaceRepoForProject({ repositoryUrl });
   const readme = ownsWorkspaceRepo ? readWorkspaceReadme() : '';
   const name = resolveCanonicalBrandName(seed.project.name, readme);
-  const facts = readme
-    ? `${readme.slice(0, factsMaxChars)}\n${readme.slice(-360)}`
-    : sliceContextKeepingLiveAddendum(readProjectContextForAgents(projectId).markdown, factsMaxChars);
+  const agentContext = readProjectContextForAgents(projectId).markdown.trim();
+  const facts = agentContext
+    ? sliceContextKeepingLiveAddendum(agentContext, factsMaxChars)
+    : readme
+      ? `${readme.slice(0, factsMaxChars)}\n${readme.slice(-360)}`
+      : '';
   const onboardingSummary = (getProjectOnboarding(projectId)?.analysis?.summary || '').slice(0, 280);
   return {
     name,

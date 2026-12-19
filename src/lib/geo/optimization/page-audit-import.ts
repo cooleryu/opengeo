@@ -10,6 +10,7 @@ import { containsSnippet, fold, stripMarkdownSyntax } from '../text-snippet';
 import { rebindActionBoardPageDiff } from './action-board-engine';
 import {
   LIVE_SITE_HOME_ASSET_ID,
+  collectProjectRivalAndOwnDomains,
   listAuditableTargets,
   loadFullMeasuredAnswers,
   readLatestPageAudit,
@@ -24,7 +25,14 @@ import { applyLeverGuardrail, type PageAuditCriticReview } from './page-audit-cr
 import { buildSectionExcerpt, parsePageSections, type PageSection } from './page-audit-sections';
 import { fetchLiveWebPage, readAuditContentSnapshot, writeAuditContentSnapshot } from './page-audit-web';
 import { OptimizationStateError } from './repository';
-import { pageUrlKey, summarizeForensics, validateAudit, type AuditFile, type AuditFinding } from './shared-audit';
+import {
+  findAddedCompetitorLinks,
+  pageUrlKey,
+  summarizeForensics,
+  validateAudit,
+  type AuditFile,
+  type AuditFinding,
+} from './shared-audit';
 
 /**
  * App side of the coding-agent loop: `context` hands an agent full measured answers and target
@@ -560,6 +568,33 @@ export async function importAgentAudit(
   const qErrors = evidenceErrors(active, target, sections, staticSections, answers, winnerUrlKeys);
   if (qErrors.length) {
     throw new AgentAuditImportError('Some quoted evidence is not in the saved answers or checked pages.', 400, 'agent_audit_forged', qErrors.slice(0, MAX_REPORTED_ERRORS));
+  }
+
+  const { rivalDomains, ownDomains } = collectProjectRivalAndOwnDomains(projectId, {
+    rivalNames: readKnownRivals(projectId, latestBefore),
+    candidateTexts: [
+      ...audit.winnerForensics.map((w) => w.url),
+      ...active.filter((f) => f.lever !== 'off-site').map((f) => f.fix.after),
+    ],
+  });
+  const rivalLinkErrors: string[] = [];
+  active.forEach((finding, index) => {
+    if (finding.lever === 'off-site') return;
+    const beforeBaseline = [copy?.markdown ?? '', copy?.staticMarkdown ?? '', finding.fix.before ?? ''].join('\n');
+    const added = findAddedCompetitorLinks(beforeBaseline, finding.fix.after, rivalDomains, ownDomains);
+    if (added.length > 0) {
+      rivalLinkErrors.push(
+        `findings[${index}].fix.after adds clickable link(s) to direct competitor domain(s) (${added.join(', ')}); name competitors in plain text only`,
+      );
+    }
+  });
+  if (rivalLinkErrors.length) {
+    throw new AgentAuditImportError(
+      'Proposed on-page edits must not add clickable links to direct competitor websites.',
+      400,
+      'agent_audit_competitor_link',
+      rivalLinkErrors.slice(0, MAX_REPORTED_ERRORS),
+    );
   }
 
   // No awaits below: re-verify freshness, build full record in memory first, then commit files.
