@@ -20,6 +20,7 @@ import {
 import { ensureProjectRelationalData, parseSourcesJson, readRelationalOverview, withProjectDb } from '../db';
 import { readStoredCompetitors } from '../competitor-store';
 import { resolveProjectTargetLanguage, resolveProjectUiLanguage } from '../i18n';
+import { isIgnoredPlatformName } from '../overview-metrics';
 import { readProjectContextForAgents } from '../project-context';
 import { loadProjectSeed } from '../project-data';
 import { evidenceLocation, projectDataDirectory, withGeoProject } from '../projects';
@@ -670,7 +671,9 @@ export function collectProjectRivalAndOwnDomains(
     const overview = readRelationalOverview(projectId);
     for (const audit of overview?.answerAudits ?? []) {
       for (const comp of audit.recommendedCompetitors ?? []) {
-        if (comp.name?.trim()) rivalNames.push(comp.name.trim());
+        const compName = comp.name?.trim() ?? '';
+        if (compName && isIgnoredPlatformName(compName)) continue;
+        if (compName) rivalNames.push(compName);
         if (comp.url?.trim()) rivalUrls.push(comp.url.trim());
       }
     }
@@ -683,10 +686,14 @@ export function collectProjectRivalAndOwnDomains(
     const latestAudit = readLatestPageAudit(projectId);
     if (latestAudit) {
       for (const angle of latestAudit.signalSheet?.topCompetitorAngles ?? []) {
-        rivalNames.push(...angle.competitors);
+        for (const comp of angle.competitors) {
+          if (comp?.trim() && !isIgnoredPlatformName(comp)) rivalNames.push(comp.trim());
+        }
       }
       for (const quote of latestAudit.signalSheet?.verifiedQuotes ?? []) {
-        rivalNames.push(quote.competitor);
+        if (quote.competitor?.trim() && !isIgnoredPlatformName(quote.competitor)) {
+          rivalNames.push(quote.competitor.trim());
+        }
       }
       for (const winner of latestAudit.forensics?.winners ?? []) {
         if (winner.url) candidateTexts.push(winner.url);

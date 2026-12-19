@@ -103,7 +103,7 @@ async function collectCompetitorPages(ctx: WorkerContext): Promise<CompetitorPag
   return briefs;
 }
 
-const docDraftAgent: AgentSpec<DocDraftInput, z.infer<typeof docDraftModelSchema>> = {
+export const docDraftAgent: AgentSpec<DocDraftInput, z.infer<typeof docDraftModelSchema>> = {
   id: 'action-card-doc-draft',
   title: 'Comparison Page Worker',
   thinking: true,
@@ -144,18 +144,10 @@ const docDraftAgent: AgentSpec<DocDraftInput, z.infer<typeof docDraftModelSchema
     const bad = output.table.rows.find((row) => row.cells.length !== products.length);
     if (bad) return `Row "${bad.dimension}" must have exactly ${products.length} cells.`;
 
-    const prose = [
-      output.tldr,
-      ...output.table.products,
-      ...output.table.rows.flatMap((row) => [row.dimension, ...row.cells]),
-      ...output.sections.flatMap((sec) => [sec.heading, sec.body]),
-    ].join('\n');
+    const prose = assembleDocMarkdown(output);
     const ownDomains = [input.ctx.project.siteUrl, input.ctx.project.repositoryUrl].filter(Boolean);
     const rivalNames = [...new Set([...input.ctx.competitors, ...output.table.products.slice(1)])];
-    const explicitRivalUrls = [
-      ...input.competitorPages.map((p) => p.url),
-      ...input.ctx.pages.map((p) => p.url).filter((url) => Boolean(matchCompetitorRootUrl(rivalNames.join(' '), [{ title: '', url, channel: '' }]))),
-    ];
+    const explicitRivalUrls = input.competitorPages.map((p) => p.url);
     const rivalDomains = [
       ...explicitRivalUrls,
       ...deriveRivalDomainsFromNames(rivalNames, [prose, ...input.ctx.pages.map((p) => p.url)], ownDomains),

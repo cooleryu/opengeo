@@ -5,10 +5,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
+import { saveAnswerAudit } from './answer-audit-store';
 import { analyzeResearchObservation, domainBrandAlias } from './answer-audit';
 import { containsName, projectIdentity, type Identity } from './answer-audit-guards';
+import { competitorCandidateId, saveStoredCompetitor } from './competitor-store';
 import type { GeoStructuredModel } from './connection-settings';
+import { translateUi } from './i18n';
+import { buildServerErrorPayload } from './i18n-server';
 import {
+  collectProjectRivalAndOwnDomains,
   computeCompetitorPosition,
   markPageAuditFindingsLive,
   publishPageFindingsToGitHub,
@@ -17,15 +22,23 @@ import {
   type PageAuditRecord,
 } from './optimization/page-audit';
 import { buildProjectIdentityFacts } from './optimization/action-board-context';
-import { findAddedCompetitorLinks, findUnresolvedTodoMarkers } from './optimization/shared-audit';
+import { ACTION_BOARD_MESSAGES_EN, ACTION_BOARD_MESSAGES_ZH } from './optimization/action-board-messages';
+import { docDraftAgent } from './optimization/action-board-workers';
+import {
+  deriveRivalDomainsFromNames,
+  findAddedCompetitorLinks,
+  findUnresolvedTodoMarkers,
+} from './optimization/shared-audit';
 import {
   findFirstBrandVariantOffset,
+  isIgnoredPlatformName,
   resolveAuditFirstPick,
   resolveQuestionRetestAttribution,
   type AnswerAuditRecord,
 } from './overview-metrics';
 import { synthesizeProjectContextMarkdown, writeProjectContext } from './project-context';
 import type { CollectedAnswer } from './providers/types';
+import { readLatestResearch } from './research-store';
 import type { ResearchBatch, ResearchObservation } from './research-types';
 import { isBrandPrompt } from './research-view';
 import { getSeed } from './seed';
@@ -1205,4 +1218,423 @@ test('TODO publish guard blocks unresolved [TODO: ...] markers and shipped recor
   assert.equal(attribution.beforeStage, 'missed');
   assert.equal(attribution.afterStage, 'first_pick');
   assert.equal(attribution.improved, true);
+});
+
+test('platform names are skipped as auto-rivals, deriveRivalDomainsFromNames extracts registrable stems, and docDraftAgent checks verdict/bestFor without blocking editorial links', () => {
+  assert.equal(isIgnoredPlatformName('OpenAI'), true);
+  assert.equal(isIgnoredPlatformName('Google AI Overview'), true);
+  assert.equal(isIgnoredPlatformName('ChatGPT'), true);
+  assert.equal(isIgnoredPlatformName('Otterly.AI'), false);
+
+  // Registrable stem extraction handles subdomains + 2-level ccTLDs and avoids false positives on docs.* prefixes
+  const derived = deriveRivalDomainsFromNames(
+    ['Profound', 'RivalTool', 'DocsAI'],
+    [
+      'https://docs.tryprofound.com/pricing',
+      'https://docs.rivaltool.co.uk/guide',
+      'https://docs.python.org/3/library/',
+    ],
+    ['https://getopengeo.com'],
+  );
+  assert.deepEqual(derived, ['tryprofound.com', 'rivaltool.co.uk']);
+  assert.deepEqual(
+    findAddedCompetitorLinks(
+      '',
+      'Compare [Profound app](https://app.tryprofound.com), [UK rival](https://app.rivaltool.co.uk), and [Python](https://docs.python.org/3/).',
+      derived,
+      ['https://getopengeo.com'],
+    ),
+    ['app.tryprofound.com', 'app.rivaltool.co.uk'],
+  );
+
+  // collectProjectRivalAndOwnDomains skips AI platform names in answerAudits & signalSheet, while honoring user-saved competitors
+  const seeded = readLatestResearch('sample-project');
+  assert.ok(seeded);
+  const seededQ = seeded.questions.find((q) => q.observations.length > 0);
+  assert.ok(seededQ);
+  const obs = seededQ.observations[0];
+  saveAnswerAudit({
+    projectId: 'sample-project',
+    batchId: seeded.id,
+    questionId: seededQ.id,
+    engine: obs.engine,
+    language: obs.language,
+    recordedAt: obs.recordedAt,
+    evidencePath: obs.answerPath || obs.evidencePath,
+    answerComplete: true,
+    mention: 'no',
+    citation: 'no',
+    mentionEvidence: 'Not mentioned.',
+    citationEvidence: 'Not cited.',
+    officialUrls: [],
+    recommendedCompetitors: [
+      { name: 'OpenAI', url: 'https://openai.com' },
+      { name: 'ChatGPT', url: 'https://chatgpt.com' },
+      { name: 'Google' },
+      { name: 'Peec AI' },
+    ],
+  });
+  saveLatestPageAudit('sample-project', {
+    id: 'pa-platforms',
+    projectId: 'sample-project',
+    targetAssetId: 'troubleshooting-en',
+    targetLabel: 'README.md',
+    targetUrl: official,
+    targetKind: 'repo_doc',
+    targetLanguage: 'en',
+    uiLanguage: 'en',
+    shardStats: { totalAnswers: 1, chatgptAnswers: 1, googleAnswers: 0, shardCount: 1 },
+    signalSheet: {
+      dominantCategory: 'Visibility',
+      platformDifferences: { chatgpt: 'a', google: 'b' },
+      topCompetitorAngles: [{ dimension: 'Docs', competitors: ['OpenAI', 'Profound'], engines: ['chatgpt'] }],
+      verifiedQuotes: [
+        {
+          competitor: 'Google Gemini',
+          praisedFor: 'Summary',
+          engine: 'google',
+          questionId: seededQ.id,
+          query: 'Best tools?',
+          quote: 'Gemini overview.',
+          position: 1,
+        },
+      ],
+      mustAnswerCriteria: [],
+      summary: 'Summary',
+    },
+    findings: [],
+    progress: [],
+    createdAt: '2026-12-10T10:00:00Z',
+    updatedAt: '2026-12-10T10:00:00Z',
+  });
+
+  const collected = collectProjectRivalAndOwnDomains('sample-project', {
+    candidateTexts: [
+      'https://platform.openai.com/docs https://chatgpt.com https://app.peec.ai/login https://docs.tryprofound.com',
+    ],
+  });
+  assert.ok(collected.rivalDomains.includes('peec.ai'));
+  assert.ok(collected.rivalDomains.includes('tryprofound.com'));
+  assert.equal(collected.rivalDomains.some((d) => d.includes('openai.com') || d.includes('chatgpt.com')), false);
+
+  // User-curated stored competitors remain unfiltered
+  withGeoProject('sample-project', () => {
+    saveStoredCompetitor({
+      id: competitorCandidateId('sample-project', 'https://openai.com'),
+      name: 'OpenAI',
+      aliases: [],
+      officialUrls: ['https://openai.com'],
+      description: 'Explicitly tracked by user.',
+      reason: 'Manual benchmark.',
+      saved: true,
+      questions: [],
+    });
+  });
+  const withCurated = collectProjectRivalAndOwnDomains('sample-project');
+  assert.ok(withCurated.rivalDomains.includes('https://openai.com'));
+
+  // docDraftAgent.validate allows editorial links (e.g. searchengineland.com alongside "Search Atlas") and claims[].sourceUrl,
+  // while blocking rival links placed in verdict or bestFor
+  const baseDocInput: Parameters<NonNullable<typeof docDraftAgent.validate>>[1] = {
+    card: {
+      id: 'card-doc',
+      kind: 'doc_draft',
+      lane: 'on_site',
+      priority: 1,
+      status: 'ready',
+      title: { en: 'Compare tools', zh: '对比工具' },
+      target: { label: 'docs/compare.md', repoPath: 'docs/compare.md' },
+      evidence: { questionIds: ['q1'], citationCount: 2, competitors: ['Search Atlas', 'Profound'], topUrls: [] },
+      seeds: {
+        competitors: ['Search Atlas', 'Profound'],
+        pages: [
+          { title: 'Search Engine Land Guide', url: 'https://searchengineland.com/ai-visibility-guide', channel: 'editorial' },
+          { title: 'Profound Docs', url: 'https://docs.tryprofound.com/pricing', channel: 'vendor' },
+        ],
+      },
+    } as unknown as Parameters<NonNullable<typeof docDraftAgent.validate>>[1]['card'],
+    ctx: {
+      project: {
+        name: 'OpenGEO',
+        owner: 'cooleryu',
+        repositoryUrl: 'https://github.com/cooleryu/opengeo',
+        siteUrl: 'https://getopengeo.com',
+        description: 'Open-source AI visibility tool.',
+        englishSummary: 'Open-source AI visibility tool.',
+        screenshotUrl: '',
+        factsExcerpt: '',
+        ownsWorkspaceRepo: true,
+      },
+      prompts: [{ id: 'q1', query: 'Best AI visibility tools?', recommendedBrands: ['Search Atlas', 'Profound'] }],
+      pages: [
+        { title: 'Search Engine Land Guide', url: 'https://searchengineland.com/ai-visibility-guide', channel: 'editorial' },
+        { title: 'Profound Docs', url: 'https://docs.tryprofound.com/pricing', channel: 'vendor' },
+      ],
+      competitors: ['Search Atlas', 'Profound'],
+      existingRepoDocs: [],
+      homonymClues: [],
+    },
+    targetLanguage: 'en',
+    competitorPages: [],
+    verifiedQuotes: [],
+  };
+
+  const cleanDocOutput: Parameters<NonNullable<typeof docDraftAgent.validate>>[0] = {
+    whyDoThis: { en: 'Answer comparison buyers.', zh: '回答对比买家。' },
+    title: 'OpenGEO vs Search Atlas vs Profound',
+    tldr: 'OpenGEO runs locally with your own keys, while Search Atlas and Profound offer hosted dashboards.',
+    verdict: {
+      ownHeadline: 'Pick OpenGEO when you want full audit files',
+      ownPoints: ['Self-hosted repository workflow', 'Transparent raw HTML and JSON captures'],
+      saasHeadline: 'Pick a hosted SaaS when you want managed seats',
+      saasPoints: ['Hosted multi-seat reporting without running Node locally', 'Managed executive dashboards'],
+    },
+    bestFor: [
+      {
+        product: 'OpenGEO',
+        badge: 'Open-source',
+        idealFor: 'Engineering and content teams auditing prompts locally.',
+        tradeOff: 'Requires running locally.',
+      },
+      {
+        product: 'Profound',
+        badge: 'Managed SaaS',
+        idealFor: 'Enterprise marketing teams wanting hosted dashboards.',
+        tradeOff: 'Closed hosted subscription.',
+      },
+    ],
+    table: {
+      products: ['OpenGEO', 'Search Atlas', 'Profound'],
+      rows: [
+        { dimension: 'Hosting', cells: ['Self-hosted', 'Cloud SaaS', 'Cloud SaaS'] },
+        { dimension: 'Source access', cells: ['MIT open-source', 'Proprietary', 'Proprietary'] },
+        { dimension: 'Evidence', cells: ['Full local files', 'Hosted summary', 'Hosted summary'] },
+      ],
+    },
+    sections: [
+      {
+        heading: 'How independent guides frame AI search visibility',
+        questionId: 'q1',
+        body: 'Independent industry coverage such as [Search Engine Land](https://searchengineland.com/ai-visibility-guide) separates local audit workflows from hosted suites.',
+      },
+      {
+        heading: 'Deployment trade-offs',
+        body: 'OpenGEO stores SQLite and raw captures on disk at [getopengeo.com](https://getopengeo.com), whereas Search Atlas and Profound manage storage in the cloud.',
+      },
+      {
+        heading: 'Pricing transparency',
+        body: 'OpenGEO is MIT licensed; hosted suites charge recurring SaaS tiers.',
+      },
+    ],
+    claims: [
+      {
+        text: 'Profound offers hosted enterprise plans.',
+        about: 'Profound',
+        sourceUrl: 'https://docs.tryprofound.com/pricing',
+      },
+    ],
+  };
+
+  const runCtx = { projectId: 'sample-project' } as Parameters<NonNullable<typeof docDraftAgent.validate>>[2];
+  assert.equal(docDraftAgent.validate!(cleanDocOutput, baseDocInput, runCtx), null);
+
+  const verdictLeak = {
+    ...cleanDocOutput,
+    verdict: {
+      ...cleanDocOutput.verdict!,
+      saasPoints: [
+        'See [Profound pricing](https://app.tryprofound.com/pricing) for hosted seats',
+        'Managed executive dashboards',
+      ],
+    },
+  };
+  assert.match(
+    String(docDraftAgent.validate!(verdictLeak, baseDocInput, runCtx)),
+    /must not link out to direct competitor domains/i,
+  );
+
+  const bestForLeak = {
+    ...cleanDocOutput,
+    bestFor: [
+      cleanDocOutput.bestFor![0],
+      {
+        ...cleanDocOutput.bestFor![1],
+        tradeOff: 'Requires paid plan at https://docs.tryprofound.com.',
+      },
+    ],
+  };
+  assert.match(
+    String(docDraftAgent.validate!(bestForLeak, baseDocInput, runCtx)),
+    /must not link out to direct competitor domains/i,
+  );
+});
+
+test('unresolved_todo_markers maps to localized 400 server error and action-board UI messages', () => {
+  assert.match(translateUi('en', 'error.unresolved_todo_markers'), /\[TODO:/);
+  assert.match(translateUi('zh', 'error.unresolved_todo_markers'), /\[TODO:/);
+  assert.match(ACTION_BOARD_MESSAGES_EN['doc.unresolvedTodo'], /\[TODO:/);
+  assert.match(ACTION_BOARD_MESSAGES_ZH['doc.unresolvedTodo'], /\[TODO:/);
+
+  const enPayload = buildServerErrorPayload({ code: 'unresolved_todo_markers', status: 400 }, 'en');
+  assert.equal(enPayload.status, 400);
+  assert.equal(enPayload.body.code, 'unresolved_todo_markers');
+  assert.match(enPayload.body.error, /\[TODO:/);
+});
+
+test('short-brand boundaries, Markdown #1 headings/bold/dunhao, and strictly paired per-engine Before -> After retests stay accurate', () => {
+  // <=3-char rightGuard blocks domains/emails like dev.to and ai@x.com while matching sentence-ending punctuation like "Dub."
+  assert.equal(findFirstBrandVariantOffset('Read https://dev.to/guide for tips', 'dev'), -1);
+  assert.equal(findFirstBrandVariantOffset('Email ai@x.com or visit foo.ai today', 'ai'), -1);
+  assert.equal(findFirstBrandVariantOffset('Shorten links with Dub.', 'Dub'), 19);
+  assert.equal(findFirstBrandVariantOffset('中文回答里的单字中不会误匹配', '中'), -1);
+
+  // Markdown heading / bold / Chinese顿号 #1 recognition even past 120 chars without recommendedCompetitors
+  const longIntro = 'A'.repeat(160);
+  for (const line of ['### 1. SampleProject', '**1. SampleProject**', '1、SampleProject']) {
+    const pick = resolveAuditFirstPick({
+      audit: {
+        mention: 'yes',
+        answerComplete: true,
+        mentionEvidence: `Quote: ${line}`,
+      },
+      answerText: `${longIntro}\n${line} provides reproducible local audits.`,
+      project: { name: 'SampleProject', repositoryUrl: official },
+    });
+    assert.equal(pick.isOwnFirstPick, true, `expected ${line} to resolve as #1 pick`);
+  }
+
+  // Paired per-engine Before -> After attribution prevents false regression on single-engine post-ship retest
+  const preChatgpt = observation({
+    engine: 'chatgpt',
+    language: 'en',
+    query: 'Best AI visibility tools?',
+    recordedAt: '2026-12-01T10:00:00Z',
+    answerPath: 'pre-chatgpt.md',
+  });
+  const preGoogleVerified = observation({
+    engine: 'google',
+    language: 'en',
+    query: 'Best AI visibility tools?',
+    recordedAt: '2026-12-01T11:00:00Z',
+    answerPath: 'pre-google-v1.md',
+  });
+  const preGoogleUnverified = observation({
+    engine: 'google',
+    language: 'en',
+    query: 'Best AI visibility tools?',
+    recordedAt: '2026-12-02T11:00:00Z',
+    answerPath: 'pre-google-unverified.md',
+  });
+  const postGoogleOnly = observation({
+    engine: 'google',
+    language: 'en',
+    query: 'Best AI visibility tools?',
+    recordedAt: '2026-12-05T10:00:00Z',
+    answerPath: 'post-google.md',
+  });
+
+  const pairedQuestion = {
+    id: 'Q-paired',
+    category: 'comparison' as const,
+    en: 'Best AI visibility tools?',
+    zh: '',
+    decision: 'search_now' as const,
+    valueReason: '',
+    evidenceBasis: '',
+    answerability: '',
+    gaps: [],
+    decisionReason: '',
+    reviewPath: '',
+    observations: [preChatgpt, preGoogleVerified, preGoogleUnverified, postGoogleOnly],
+    diagnosis: { observed: '', hypothesis: '', nextStep: '' },
+  };
+
+  const pairedAudits: AnswerAuditRecord[] = [
+    {
+      projectId: 'sample-project',
+      batchId: 'b-paired',
+      questionId: 'Q-paired',
+      engine: 'chatgpt',
+      language: 'en',
+      recordedAt: preChatgpt.recordedAt,
+      evidencePath: 'pre-chatgpt.md',
+      answerComplete: true,
+      mention: 'yes',
+      citation: 'yes',
+      mentionEvidence: 'Quote: 1. SampleProject',
+      citationEvidence: 'Cited.',
+      officialUrls: [official],
+      recommendedCompetitors: [],
+    },
+    {
+      projectId: 'sample-project',
+      batchId: 'b-paired',
+      questionId: 'Q-paired',
+      engine: 'google',
+      language: 'en',
+      recordedAt: preGoogleVerified.recordedAt,
+      evidencePath: 'pre-google-v1.md',
+      answerComplete: true,
+      mention: 'no',
+      citation: 'no',
+      mentionEvidence: 'Not mentioned.',
+      citationEvidence: 'Not cited.',
+      officialUrls: [],
+      recommendedCompetitors: [{ name: 'Otterly.AI' }],
+    },
+    {
+      projectId: 'sample-project',
+      batchId: 'b-paired',
+      questionId: 'Q-paired',
+      engine: 'google',
+      language: 'en',
+      recordedAt: postGoogleOnly.recordedAt,
+      evidencePath: 'post-google.md',
+      answerComplete: true,
+      mention: 'no',
+      citation: 'no',
+      mentionEvidence: 'Still not mentioned.',
+      citationEvidence: 'Still not cited.',
+      officialUrls: [],
+      recommendedCompetitors: [{ name: 'Otterly.AI' }],
+    },
+  ];
+
+  const singleEngineRetest = resolveQuestionRetestAttribution({
+    question: pairedQuestion,
+    batchId: 'b-paired',
+    projectId: 'sample-project',
+    engines: ['chatgpt', 'google'],
+    language: 'en',
+    audits: pairedAudits,
+    shippedTargets: [{ targetLabel: 'README.md', shippedAt: '2026-12-03T00:00:00Z', questionIds: ['Q-paired'] }],
+    project: { name: 'SampleProject', repositoryUrl: official },
+    isBrand: false,
+  });
+  assert.ok(singleEngineRetest);
+  assert.equal(singleEngineRetest.beforeTotal, 1);
+  assert.equal(singleEngineRetest.afterTotal, 1);
+  assert.equal(singleEngineRetest.beforeHits, 0);
+  assert.equal(singleEngineRetest.afterHits, 0);
+  assert.equal(singleEngineRetest.beforeStage, 'missed');
+  assert.equal(singleEngineRetest.afterStage, 'missed');
+  assert.equal(singleEngineRetest.improved, false);
+
+  // Disjoint engines (pre-ship ChatGPT only, post-ship Google only) return null instead of unpaired comparison
+  const disjointQuestion = {
+    ...pairedQuestion,
+    observations: [preChatgpt, postGoogleOnly],
+  };
+  const disjointRetest = resolveQuestionRetestAttribution({
+    question: disjointQuestion,
+    batchId: 'b-paired',
+    projectId: 'sample-project',
+    engines: ['chatgpt', 'google'],
+    language: 'en',
+    audits: pairedAudits,
+    shippedTargets: [{ targetLabel: 'README.md', shippedAt: '2026-12-03T00:00:00Z', questionIds: ['Q-paired'] }],
+    project: { name: 'SampleProject', repositoryUrl: official },
+    isBrand: false,
+  });
+  assert.equal(disjointRetest, null);
 });

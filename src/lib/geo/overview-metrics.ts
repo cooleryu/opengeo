@@ -347,7 +347,7 @@ function splitSafeBrandParts(token: string): string[] {
 function buildAsciiBrandRegex(clean: string): RegExp {
   const alnumLen = clean.replace(/[^a-z0-9]/gi, '').length;
   const leftGuard = alnumLen <= 3 ? '(?<![a-z0-9_./@-])' : '(?<![a-z0-9_])';
-  const rightGuard = alnumLen <= 3 ? '(?![a-z0-9_-])' : '(?![a-z0-9_])';
+  const rightGuard = alnumLen <= 3 ? '(?![a-z0-9_@-]|\\.[a-z0-9])' : '(?![a-z0-9_])';
 
   // Standard generic-TLD domains (e.g. acme.com) require a literal dot before the TLD
   // so "acme.com" never matches ordinary prose like "acme com", while brand-TLD domains
@@ -385,7 +385,7 @@ function buildAsciiBrandRegex(clean: string): RegExp {
 export function findFirstBrandVariantOffset(text: string, name: string): number {
   if (!text || !name) return -1;
   const clean = name.trim();
-  if (!clean) return -1;
+  if (clean.length < 2) return -1;
   if (/[^\x00-\x7F]/.test(clean)) {
     const exactIdx = text.toLowerCase().indexOf(clean.toLowerCase());
     if (exactIdx >= 0) return exactIdx;
@@ -467,7 +467,7 @@ function collectOwnBrandAliases(project?: FirstPickProjectIdentity | null): stri
   return [...new Set(out)];
 }
 
-function isIgnoredPlatformName(raw: string): boolean {
+export function isIgnoredPlatformName(raw: string): boolean {
   const normalized = raw
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -475,6 +475,11 @@ function isIgnoredPlatformName(raw: string): boolean {
     .trim();
   return IGNORED_PLATFORM_COMPETITORS.has(normalized);
 }
+
+const FIRST_ORDINAL_LINE_RE =
+  /(?:^|\n)\s*(?:#{1,6}\s+)?(?:(?:[-•]|\*{1,2})\s*)?(?:#1\b|1(?:[.)]\s+|、))/;
+const FIRST_ORDINAL_QUOTE_RE =
+  /^\s*(?:#{1,6}\s+)?(?:(?:[-•]|\*{1,2})\s*)?(?:#1\b|1(?:[.)]\s+|、))/;
 
 function earliestBrandOffset(text: string, names: readonly string[]): number {
   let best = -1;
@@ -568,7 +573,7 @@ export function resolveAuditFirstPick(input: {
     if (audit.recommendedCompetitors !== undefined) {
       return { isOwnFirstPick: true, topRival: null, firstPick: ownLabel };
     }
-    if (ownOffset <= 120 || /(?:^|\n)\s*(?:[-*•]\s*)?(?:#1\b|1[.)]\s+)/.test(text.slice(0, ownOffset + 4))) {
+    if (ownOffset <= 120 || FIRST_ORDINAL_LINE_RE.test(text.slice(0, ownOffset + 4))) {
       return { isOwnFirstPick: true, topRival: null, firstPick: ownLabel };
     }
     return { isOwnFirstPick: false, topRival: null, firstPick: null };
@@ -584,7 +589,7 @@ export function resolveAuditFirstPick(input: {
     if (rivalInQuote && (ownInQuote < 0 || rivalInQuote.offset < ownInQuote)) {
       return { isOwnFirstPick: false, topRival: rivalInQuote.name, firstPick: rivalInQuote.name };
     }
-    if (/^\s*(?:[-*•]\s*)?(?:#1\b|1[.)]\s+)/.test(mentionQuote)) {
+    if (FIRST_ORDINAL_QUOTE_RE.test(mentionQuote)) {
       return { isOwnFirstPick: true, topRival: null, firstPick: ownLabel };
     }
   }
@@ -706,27 +711,43 @@ export function resolveQuestionRetestAttribution(input: {
         .filter((entry) => Number.isFinite(entry.ms))
         .sort((a, b) => a.ms - b.ms);
 
-      const pre = engineObs.filter((e) => e.ms <= shippedMs).at(-1);
-      const post = engineObs.filter((e) => e.ms > shippedMs).at(-1);
-      if (pre) {
-        const stage = evaluateObs(pre.obs);
+      let preVerified: { obs: ResearchObservation; ms: number; stage: RetestStage } | null = null;
+      const preCandidates = engineObs.filter((e) => e.ms <= shippedMs);
+      for (let i = preCandidates.length - 1; i >= 0; i--) {
+        const stage = evaluateObs(preCandidates[i].obs);
         if (stage !== null) {
-          beforeTotal += 1;
-          if (stage !== 'missed') beforeHits += 1;
-          if (RETEST_STAGE_RANK[stage] > RETEST_STAGE_RANK[beforeBest]) beforeBest = stage;
+          preVerified = { ...preCandidates[i], stage };
+          break;
         }
       }
-      if (post) {
-        const stage = evaluateObs(post.obs);
+
+      let postVerified: { obs: ResearchObservation; ms: number; stage: RetestStage } | null = null;
+      const postCandidates = engineObs.filter((e) => e.ms > shippedMs);
+      for (let i = postCandidates.length - 1; i >= 0; i--) {
+        const stage = evaluateObs(postCandidates[i].obs);
         if (stage !== null) {
-          afterTotal += 1;
-          if (stage !== 'missed') afterHits += 1;
-          if (RETEST_STAGE_RANK[stage] > RETEST_STAGE_RANK[afterBest]) afterBest = stage;
-          if (post.ms > latestPostShipMs) {
-            latestPostShipMs = post.ms;
-            latestPostShipIso = post.obs.collectedAt || post.obs.recordedAt;
-          }
+          postVerified = { ...postCandidates[i], stage };
+          break;
         }
+      }
+
+      // Pair observations strictly per engine so single-engine retests never look like regressions.
+      if (!preVerified || !postVerified) continue;
+
+      beforeTotal += 1;
+      if (preVerified.stage !== 'missed') beforeHits += 1;
+      if (RETEST_STAGE_RANK[preVerified.stage] > RETEST_STAGE_RANK[beforeBest]) {
+        beforeBest = preVerified.stage;
+      }
+
+      afterTotal += 1;
+      if (postVerified.stage !== 'missed') afterHits += 1;
+      if (RETEST_STAGE_RANK[postVerified.stage] > RETEST_STAGE_RANK[afterBest]) {
+        afterBest = postVerified.stage;
+      }
+      if (postVerified.ms > latestPostShipMs) {
+        latestPostShipMs = postVerified.ms;
+        latestPostShipIso = postVerified.obs.collectedAt || postVerified.obs.recordedAt;
       }
     }
 

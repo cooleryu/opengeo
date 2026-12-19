@@ -206,6 +206,30 @@ function matchesDomainTarget(candidate: ParsedLinkTarget, rule: ParsedLinkTarget
   return candidate.host === rule.host || candidate.host.endsWith(`.${rule.host}`);
 }
 
+function extractRegistrableDomainAndStem(
+  host: string,
+): { registrableDomain: string; stem: string } | null {
+  const parts = host.toLowerCase().split('.').filter(Boolean);
+  if (parts.length < 2) return null;
+  const tld = parts[parts.length - 1];
+  const secondLast = parts[parts.length - 2];
+  const isCompoundCcTld =
+    parts.length >= 3 &&
+    tld.length === 2 &&
+    /^(?:co|com|org|net|gov|edu|ac)$/.test(secondLast);
+  if (isCompoundCcTld) {
+    const rawStem = parts[parts.length - 3];
+    return {
+      registrableDomain: `${rawStem}.${secondLast}.${tld}`,
+      stem: rawStem.replace(/[^a-z0-9]+/g, ''),
+    };
+  }
+  return {
+    registrableDomain: `${secondLast}.${tld}`,
+    stem: secondLast.replace(/[^a-z0-9]+/g, ''),
+  };
+}
+
 /**
  * Infers additional commercial rival domains from known rival product names when those names
  * match the registrable host stem of an outbound URL in `candidateTexts` or `candidateUrls`
@@ -234,9 +258,10 @@ export function deriveRivalDomainsFromNames(
       const target = parseLinkTarget(rawUrl);
       if (!target || target.kind !== 'host') continue;
       if (ownRules.some((own) => matchesDomainTarget(target, own))) continue;
-      const hostStem = target.host.split('.')[0]?.replace(/[^a-z0-9]+/g, '') ?? '';
-      if (hostStem.length >= 4 && stems.some((stem) => hostStem === stem || hostStem.includes(stem))) {
-        derived.add(target.host);
+      const reg = extractRegistrableDomainAndStem(target.host);
+      if (!reg || reg.stem.length < 4) continue;
+      if (stems.some((stem) => reg.stem === stem || reg.stem.includes(stem))) {
+        derived.add(reg.registrableDomain);
       }
     }
   }

@@ -213,7 +213,15 @@ export function OverviewQuestionMatrix({
               </div>
               {!isBrand && aheadRivals.length > 0 && (
                 <div className="pov-q-winners">
-                  <span>{isEn ? '#1 pick:' : '首推 #1：'}</span>
+                  <span>
+                    {hasOwnFirstPick
+                      ? isEn
+                        ? 'Other #1 pick:'
+                        : '另一平台首推：'
+                      : isEn
+                        ? '#1 pick:'
+                        : '首推 #1：'}
+                  </span>
                   <b data-i18n-skip="">{aheadRivals.slice(0, 2).join(' · ')}</b>
                 </div>
               )}
@@ -310,7 +318,7 @@ export function OverviewQuestionMatrix({
                           ? isEn
                             ? '#1 pick'
                             : '首推 #1'
-                          : verifiedAiRows.length > 0
+                          : verifiedAiRows.some((r) => r.audit?.mention === 'yes')
                             ? isEn
                               ? 'Named (not #1)'
                               : '已提及（非首推）'
