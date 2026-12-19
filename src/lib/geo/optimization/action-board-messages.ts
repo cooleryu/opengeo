@@ -192,6 +192,7 @@ const MESSAGES = {
   'doc.copyOnly': { en: 'Publish on your blog', zh: '发布到你的博客' },
   'doc.exists': { en: 'That file already exists in the repo. Copy the Markdown instead.', zh: '仓库里已有这个文件，请改用复制 Markdown。' },
   'doc.notOwned': { en: 'This checkout isn’t the project’s repository, so nothing was written.', zh: '当前目录不是该项目的仓库，没有写入任何文件。' },
+  'doc.unresolvedTodo': { en: 'Fill in or remove all [TODO: ...] placeholders before saving to the repo.', zh: '请先补齐或删掉文中的 [TODO: ...] 待填项，再写入仓库。' },
   // File change: PR
   'pr.entry': { en: 'Line to add', zh: '要加的一行' },
   'pr.title': { en: 'PR title', zh: 'PR 标题' },

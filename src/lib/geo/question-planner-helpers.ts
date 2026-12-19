@@ -414,6 +414,8 @@ const BUYER_SYNONYM_MAP: Record<string, string> = {
   costs: 'price',
   plan: 'price',
   plans: 'price',
+  affordable: 'cheap',
+  budget: 'cheap',
 };
 
 const ALT_GENERIC_FILLER = new Set([
@@ -425,8 +427,8 @@ const ALT_GENERIC_FILLER = new Set([
 ]);
 
 const ALT_CONSTRAINT_TOKENS = new Set([
-  'open', 'opensource', 'source', 'free', 'price', 'cheap', 'affordable',
-  'budget', 'self', 'selfhosted', 'hosted', 'local', 'privacy', 'private',
+  'opensource', 'free', 'price', 'cheap',
+  'selfhosted', 'local', 'privacy', 'private',
   'enterprise', 'agency', 'small', 'team', 'startup', 'indie', 'developer',
   'b2b', 'saas', 'ecommerce', 'api', 'cli', 'mcp', 'github', 'wordpress',
   'shopify', 'hubspot', 'salesforce', 'chinese', 'multilingual', 'global',
@@ -451,6 +453,10 @@ function canonicalizeQueryTokens(query: string): string[] {
     .normalize('NFKC')
     .toLowerCase()
     .replace(ZH_FRAMING_RE, ' ')
+    .replace(/\bopen[\s_-]*source\b/gu, ' opensource ')
+    .replace(/\bself[\s_-]*hosted\b/gu, ' selfhosted ')
+    .replace(/\breal[\s_-]*time\b/gu, ' realtime ')
+    .replace(/\be[\s_-]*commerce\b/gu, ' ecommerce ')
     .replace(/平替|替代品|替代|竞品|对比/gu, ' alt ')
     .replace(/工具|软件|平台|系统|产品/gu, ' tool ')
     .replace(/价格|定价|多少钱|收费|费用/gu, ' price ');
@@ -510,6 +516,13 @@ export function areQueriesNearDuplicate(a: string, b: string): boolean {
   const tokensB = canonicalizeQueryTokens(cleanB);
   if (tokensA.length === 0 || tokensB.length === 0) return false;
 
+  const constraintsA = new Set(tokensA.filter((t) => ALT_CONSTRAINT_TOKENS.has(t)));
+  const constraintsB = new Set(tokensB.filter((t) => ALT_CONSTRAINT_TOKENS.has(t)));
+  const hasDistinctConstraint =
+    [...constraintsA].some((c) => !constraintsB.has(c)) ||
+    [...constraintsB].some((c) => !constraintsA.has(c));
+  if (hasDistinctConstraint) return false;
+
   const setA = new Set(tokensA);
   const setB = new Set(tokensB);
   let intersection = 0;
@@ -525,10 +538,7 @@ export function areQueriesNearDuplicate(a: string, b: string): boolean {
   const altA = extractSingleCompetitorAltProfile(tokensA);
   const altB = extractSingleCompetitorAltProfile(tokensB);
   if (altA?.competitor && altA.competitor === altB?.competitor) {
-    const hasDistinctConstraint =
-      [...altA.constraints].some(c => !altB.constraints.has(c)) ||
-      [...altB.constraints].some(c => !altA.constraints.has(c));
-    if (!hasDistinctConstraint) return true;
+    return true;
   }
 
   return false;

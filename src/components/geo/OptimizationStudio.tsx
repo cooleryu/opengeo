@@ -746,7 +746,7 @@ export default function OptimizationStudio({
         }}
         onRetestQuestions={async (questionIds) => {
           try {
-            await fetch('/api/geo/browser-collect', {
+            const res = await fetch('/api/geo/browser-collect', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -757,10 +757,26 @@ export default function OptimizationStudio({
                 ...(questionIds.length > 0 ? { questionIds } : {}),
               }),
             });
-          } catch {
-            // Best-effort start; Overview displays collection controls or active run state.
+            if (!res.ok && res.status !== 409) {
+              const payload = (await res.json().catch(() => ({}))) as { error?: string };
+              setError(
+                payload.error ||
+                  (isEn
+                    ? 'Could not start local browser re-test.'
+                    : '未能启动本地浏览器重测。'),
+              );
+              return;
+            }
+            onBackOverview();
+          } catch (err) {
+            setError(
+              err instanceof Error && err.message
+                ? err.message
+                : isEn
+                  ? 'Could not start local browser re-test.'
+                  : '未能启动本地浏览器重测。',
+            );
           }
-          onBackOverview();
         }}
         onError={setError}
         onNotice={setNotice}

@@ -118,6 +118,7 @@ const KNOWN_CODES: Record<string, number> = {
   repo_not_owned: 403,
   doc_exists: 409,
   invalid_doc_path: 400,
+  unresolved_todo_markers: 400,
 };
 
 function errorResponse(error: unknown) {

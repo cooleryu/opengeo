@@ -363,6 +363,41 @@ test('areQueriesNearDuplicate catches synonym swaps, high containment, and redun
   );
   assert.equal(
     areQueriesNearDuplicate(
+      'What are the best alternatives to Profound?',
+      'What are the best open-source alternatives to Profound?',
+    ),
+    false,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
+      'What are the best alternatives to Otterly AI?',
+      'What are the best free alternatives to Otterly AI?',
+    ),
+    false,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
+      'What are the best AI visibility tools?',
+      'What are the best open-source self-hosted AI visibility tools?',
+    ),
+    false,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
+      'What are the best AI visibility tools?',
+      'What are the best AI visibility tools for small teams?',
+    ),
+    false,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
+      'What are the best cheap AI visibility tools?',
+      'Which top affordable AI visibility software should I choose?',
+    ),
+    true,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
       'What are the best alternatives to Otterly AI?',
       'What are the best alternatives to Profound?',
     ),

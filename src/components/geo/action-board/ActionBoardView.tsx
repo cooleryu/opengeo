@@ -139,7 +139,15 @@ export function ActionBoardView({
             return data?.writtenPath ?? null;
           } catch (error) {
             const code = error instanceof Error ? error.message : '';
-            onError?.(code === 'repo_not_owned' ? tk('doc.notOwned') : code === 'doc_exists' ? tk('doc.exists') : tk('board.errAction'));
+            onError?.(
+              code === 'repo_not_owned'
+                ? tk('doc.notOwned')
+                : code === 'doc_exists'
+                  ? tk('doc.exists')
+                  : code === 'unresolved_todo_markers'
+                    ? tk('doc.unresolvedTodo')
+                    : tk('board.errAction'),
+            );
             return null;
           }
         },
