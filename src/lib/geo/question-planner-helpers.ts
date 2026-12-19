@@ -372,3 +372,164 @@ export function resolveRepairQuote(
   ];
   return resolveEvidenceQuote(quote, sources) ?? quote;
 }
+
+const QUERY_FRAMING_BOILERPLATE = new Set([
+  'what', 'which', 'who', 'how', 'can', 'do', 'does', 'should',
+  'i', 'we', 'find', 'choose', 'pick', 'use', 'is', 'are',
+  'the', 'for', 'in', 'on', 'to', 'of', 'a', 'an', 'my', 'our',
+]);
+
+const ZH_FRAMING_RE = /推荐|哪个|哪些|什么|怎么|如何|好用|最好/gu;
+
+const BUYER_SYNONYM_MAP: Record<string, string> = {
+  best: 'best',
+  top: 'best',
+  leading: 'best',
+  popular: 'best',
+  recommended: 'best',
+  tool: 'tool',
+  tools: 'tool',
+  software: 'tool',
+  platform: 'tool',
+  platforms: 'tool',
+  app: 'tool',
+  apps: 'tool',
+  solution: 'tool',
+  solutions: 'tool',
+  product: 'tool',
+  products: 'tool',
+  alternative: 'alt',
+  alternatives: 'alt',
+  competitor: 'alt',
+  competitors: 'alt',
+  replace: 'alt',
+  replacement: 'alt',
+  replacements: 'alt',
+  versus: 'alt',
+  vs: 'alt',
+  like: 'alt',
+  price: 'price',
+  pricing: 'price',
+  cost: 'price',
+  costs: 'price',
+  plan: 'price',
+  plans: 'price',
+};
+
+const ALT_GENERIC_FILLER = new Set([
+  'best', 'alt', 'tool', 'good', 'great', 'new', 'other', 'similar',
+  'ai', 'geo', 'seo', 'aeo', 'llm', 'search', 'visibility', 'brand',
+  'mention', 'citation', 'track', 'tracker', 'tracking', 'monitor',
+  'monitoring', 'analytic', 'optimization', 'engine', 'answer',
+  'and', 'or', 'with', 'without', 'from', 'that', 'than', 'there', 'any',
+]);
+
+const ALT_CONSTRAINT_TOKENS = new Set([
+  'open', 'opensource', 'source', 'free', 'price', 'cheap', 'affordable',
+  'budget', 'self', 'selfhosted', 'hosted', 'local', 'privacy', 'private',
+  'enterprise', 'agency', 'small', 'team', 'startup', 'indie', 'developer',
+  'b2b', 'saas', 'ecommerce', 'api', 'cli', 'mcp', 'github', 'wordpress',
+  'shopify', 'hubspot', 'salesforce', 'chinese', 'multilingual', 'global',
+  'realtime', 'automated', '开源', '免费', '私有', '本地', '企业', '团队', '出海',
+]);
+
+function stemAsciiToken(raw: string): string {
+  const mapped = BUYER_SYNONYM_MAP[raw];
+  if (mapped) return mapped;
+  if (raw.length < 4 || !/^[a-z0-9]+$/.test(raw)) return raw;
+  let stemmed = raw;
+  if (raw.endsWith('ies') && raw.length >= 5) {
+    stemmed = `${raw.slice(0, -3)}y`;
+  } else if (raw.endsWith('s') && !/(?:ss|us|is)$/.test(raw)) {
+    stemmed = raw.slice(0, -1);
+  }
+  return BUYER_SYNONYM_MAP[stemmed] ?? stemmed;
+}
+
+function canonicalizeQueryTokens(query: string): string[] {
+  const normalized = query
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(ZH_FRAMING_RE, ' ')
+    .replace(/平替|替代品|替代|竞品|对比/gu, ' alt ')
+    .replace(/工具|软件|平台|系统|产品/gu, ' tool ')
+    .replace(/价格|定价|多少钱|收费|费用/gu, ' price ');
+
+  const out: string[] = [];
+  for (const word of normalized.match(/[a-z0-9]{2,}/g) ?? []) {
+    if (QUERY_FRAMING_BOILERPLATE.has(word)) continue;
+    out.push(stemAsciiToken(word));
+  }
+  for (const run of normalized.match(/[\p{Script=Han}]{2,}/gu) ?? []) {
+    if (ALT_CONSTRAINT_TOKENS.has(run)) {
+      out.push(run);
+      continue;
+    }
+    if (run.length === 2) {
+      out.push(run);
+    } else {
+      for (let i = 0; i + 2 <= run.length; i++) {
+        out.push(run.slice(i, i + 2));
+      }
+    }
+  }
+  return [...new Set(out)];
+}
+
+function extractSingleCompetitorAltProfile(tokens: readonly string[]): {
+  competitor: string | null;
+  constraints: Set<string>;
+} | null {
+  if (!tokens.includes('alt')) return null;
+  const competitors: string[] = [];
+  const constraints = new Set<string>();
+  for (const tok of tokens) {
+    if (ALT_CONSTRAINT_TOKENS.has(tok)) {
+      constraints.add(tok);
+    } else if (!ALT_GENERIC_FILLER.has(tok)) {
+      competitors.push(tok);
+    }
+  }
+  if (competitors.length !== 1) return null;
+  return { competitor: competitors[0], constraints };
+}
+
+/**
+ * Deterministic near-duplicate buyer prompt detector:
+ * strips framing boilerplate, canonicalizes buyer synonym classes and plurals,
+ * and flags pairs with high Jaccard/containment overlap or redundant generic
+ * single-competitor "alternatives to <SameCompetitor>" variants.
+ */
+export function areQueriesNearDuplicate(a: string, b: string): boolean {
+  const cleanA = a.trim();
+  const cleanB = b.trim();
+  if (!cleanA || !cleanB) return false;
+  if (cleanA.normalize('NFKC').toLowerCase() === cleanB.normalize('NFKC').toLowerCase()) return true;
+
+  const tokensA = canonicalizeQueryTokens(cleanA);
+  const tokensB = canonicalizeQueryTokens(cleanB);
+  if (tokensA.length === 0 || tokensB.length === 0) return false;
+
+  const setA = new Set(tokensA);
+  const setB = new Set(tokensB);
+  let intersection = 0;
+  for (const tok of setA) {
+    if (setB.has(tok)) intersection++;
+  }
+  const union = setA.size + setB.size - intersection;
+  if (union > 0 && intersection / union >= 0.72) return true;
+
+  const minSize = Math.min(setA.size, setB.size);
+  if (minSize >= 3 && intersection / minSize >= 0.85) return true;
+
+  const altA = extractSingleCompetitorAltProfile(tokensA);
+  const altB = extractSingleCompetitorAltProfile(tokensB);
+  if (altA?.competitor && altA.competitor === altB?.competitor) {
+    const hasDistinctConstraint =
+      [...altA.constraints].some(c => !altB.constraints.has(c)) ||
+      [...altB.constraints].some(c => !altA.constraints.has(c));
+    if (!hasDistinctConstraint) return true;
+  }
+
+  return false;
+}

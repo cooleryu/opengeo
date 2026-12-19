@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { AuditedCompetitor } from "./overview-metrics";
+import {
+  extractDedicatedBrandHost,
+  matchesBrandVariant,
+  type AuditedCompetitor,
+} from "./overview-metrics";
 import type { CollectedAnswer } from "./providers/types";
 import { projectDataDirectory, withGeoProject } from "./projects";
 import { matchesProjectURL } from "./search-protocol";
@@ -140,6 +144,10 @@ export function projectIdentity(seed: GeoSeed, extraPublishedUrls: string[] = []
     .filter((asset) => asset.status === 'published' && webUrl(asset.publicUrl))
     .map((asset) => asset.publicUrl!);
   const publishedUrls = [...new Set([...assetPublishedUrls, ...extraPublishedUrls])];
+  const officialRoots = [project.siteUrl, project.repositoryUrl].filter((url) => Boolean(webUrl(url)));
+  const officialRootHostAliases = officialRoots
+    .map((url) => extractDedicatedBrandHost(url))
+    .filter((host): host is string => Boolean(host));
   return {
     name: project.name,
     aliases: [...new Set([
@@ -147,22 +155,25 @@ export function projectIdentity(seed: GeoSeed, extraPublishedUrls: string[] = []
       repositoryName?.replace(/[-_]/g, ' '),
       nameDomainStem,
       nameDomainStem?.replace(/[-_]/g, ' '),
+      ...officialRootHostAliases,
     ])].filter((name): name is string => typeof name === 'string' && name.length > 0 && name.toLowerCase() !== project.name.toLowerCase()),
     owner: inferredOwner,
     description: project.description,
-    officialRoots: [project.siteUrl, project.repositoryUrl].filter((url) => Boolean(webUrl(url))),
+    officialRoots,
     publishedUrls,
     ...(project.identityExclusion ? { exclusion: project.identityExclusion } : {}),
   };
 }
 
-export function containsName(text: string, identity: Identity): boolean {
-  return [identity.name, ...identity.aliases].some((name) => {
-    const escaped = escapeRegExp(name);
-    // Latin aliases must not match a longer product name such as ExampleProjectX.
-    return new RegExp(`(?<![a-z0-9_])${escaped}(?![a-z0-9_])`, 'iu').test(text) ||
-      (/[^\x00-\x7F]/.test(name) && text.includes(name));
-  });
+export function containsName(text: string, identityOrNames: Identity | readonly string[]): boolean {
+  if (Array.isArray(identityOrNames)) {
+    return matchesBrandVariant(text, identityOrNames);
+  }
+  const identity = identityOrNames as Identity;
+  const rootHosts = (identity.officialRoots ?? [])
+    .map((url) => extractDedicatedBrandHost(url))
+    .filter((host): host is string => Boolean(host));
+  return matchesBrandVariant(text, [identity.name, ...identity.aliases, ...rootHosts]);
 }
 
 function containsExclusion(text: string, identity: Identity): boolean {

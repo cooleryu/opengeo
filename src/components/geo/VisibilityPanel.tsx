@@ -42,11 +42,11 @@ function resultLabel(
   if (result.status === 'not_found')
     return result.metric === 'answer_target_citation'
       ? isEn
-        ? 'Target not cited'
-        : '未引用目标'
+        ? 'Website not cited'
+        : '未附官网链接'
       : isEn
-        ? 'Project not found'
-        : '未找到项目';
+        ? 'Brand not mentioned'
+        : '回答未提到品牌';
   const ranked = result.sources.find(
     (source) => source.attribution === 'web_result' && source.position !== null,
   );

@@ -1,5 +1,6 @@
 import { isProjectOwnedUrl } from './asset-ownership';
 import { humanizeCitedPageTitle } from './outreach/external-page-meta';
+import { matchesBrandVariant } from './overview-metrics';
 import { getBatchResearchEngines } from './research-engines';
 import type {
   ResearchBatch,
@@ -34,10 +35,6 @@ export interface TopExternalCitedSource {
   questionCount: number;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 export function isBrandQuestion(question: ResearchQuestion): boolean {
   if (question.category) return question.category === 'brand' || question.category === 'positioning';
   return question.id === 'C01' || question.id === 'R01';
@@ -51,9 +48,11 @@ export function isBrandPrompt(question: ResearchQuestion, projectName?: string):
   if (question.category === 'brand') return true;
   if (!question.category && (question.id === 'C01' || question.id === 'R01')) return true;
   const trimmed = (projectName ?? '').trim();
-  if (trimmed.length >= 3) {
-    const tokenRe = new RegExp(`(^|[^a-z0-9])${escapeRegExp(trimmed)}([^a-z0-9]|$)`, 'i');
-    if (tokenRe.test(question.en || '') || tokenRe.test(question.zh || '')) {
+  if (trimmed.length >= 2) {
+    if (
+      matchesBrandVariant(question.en || '', trimmed) ||
+      matchesBrandVariant(question.zh || '', trimmed)
+    ) {
       return true;
     }
   }

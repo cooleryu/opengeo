@@ -33,7 +33,7 @@ metadata:
 
 例如，“由于 Example Project 未在参考资料中被定义，无法提供其官方仓库和使用文档”和“I don't know what Example Project is”都属于 `no + unrecognized`；回答把项目模糊写成“某同名平台/多个项目共用该名”却未定位到当前项目所有者或核心产品时，属于 `no + ambiguous`。
 
-正确介绍本项目并澄清它不是某个同名论文，仍是 `yes + matched`；不能因为这段澄清出现了排除项作者或名称就否定整段识别。`excluded` 不限于事先列出的排除项，但必须有具体身份依据。特别地：当 `project` 明确指出了所属仓库所有者或官网（`officialRoots` / `owner`），而回答正文、链接或 `observedSourceHints` 将提到的项目归属为**另一个所有者、作者、GitHub 仓库或不同官网域名**（例如另一作者的 `other-org/sample-tool` 与本项目的 `acme/sample-tool`，即便产品类别接近或同样本地运行），应判定为同名他项目（`mention=no`、`identity=excluded`），绝不判成 `matched`。
+正确介绍本项目并澄清它不是某个同名论文，仍是 `yes + matched`；不能因为这段澄清出现了排除项作者或名称就否定整段识别。只要回答指代的确实是当前项目实体，项目名称常见的大小写、空格、点号/连字符或完整官网域名写法变体（如 `OtterlyAI` / `Otterly.AI` / `Otterly AI` / `otterly.ai`、`ElevenLabs` / `Eleven Labs`）一律计为有效品牌提及（`yes + matched`），在 `mentionQuote` 中原样摘录回答里的写法即可。`excluded` 不限于事先列出的排除项，但必须有具体身份依据。特别地：当 `project` 明确指出了所属仓库所有者或官网（`officialRoots` / `owner`），而回答正文、链接或 `observedSourceHints` 将提到的项目归属为**另一个所有者、作者、GitHub 仓库或不同官网域名**（例如另一作者的 `other-org/sample-tool` 与本项目的 `acme/sample-tool`，即便产品类别接近或同样本地运行），应判定为同名他项目（`mention=no`、`identity=excluded`），绝不判成 `matched`。
 
 `matched`、`personal_memory`、`unrecognized`、`excluded`、`ambiguous` 必须提供逐字 `mentionQuote`，包含项目名或别名以及支持结论的上下文；不能只摘名字。`mentionQuote` 必须一字不差、一换行不改地复制自 `answer.text` 中的连续片段（尤其跨段时必须原样保留 `\n` 或 `\n\n`，不要把换行替换成空格，否则也可优先摘录包含项目名与身份归属的完整单段）。`absent` 的 `mentionQuote` 为空字符串。每个字段都必须输出，不能因为“没有提到”就省略：全文没有项目名或别名时，照样写出 `"identity": "absent"` 和 `"mentionQuote": ""`。回答有不同结论时，要考虑全文，不能挑一句“不知道”忽略后面正确的项目介绍。
 
@@ -52,7 +52,8 @@ metadata:
 
 在审核同一篇回答时，顺手把回答正文或来源中**真正作为同类方案/工具推荐或引用的外部产品、开源项目或品牌**提取到 `recommendedCompetitors`（最多 8 个，每项 `{ "name": "产品或仓库名", "url"?: "直达官网或仓库链接" }`）：
 
-- **只填回答里真正出现的竞品/替代方案**（包括纯文字提到但没挂链接的对手，以及 Google AI 概览里真实推荐的产品名）；**排除**当前目标项目本身、通用搜索/百科/社媒平台首页（如 Google、Wikipedia、Reddit 首页），也**不要**填写 `google.com/goto` 等跳转包装链接（若原文没有干净直达链接，直接省略 `url`，只填 `name`）。
+- **严格按回答正文首次出现的先后顺序排列**（第 1 个被回答点名推荐的外部竞品必须排在 `recommendedCompetitors[0]`，依此类推，便于下游判定谁是首推 `#1 pick`）。
+- **只填回答里真正出现的竞品/替代方案**（包括纯文字提到但没挂链接的对手，以及 Google AI 概览里真实推荐的产品名）；**排除**当前目标项目本身、AI 搜索平台自身与通用搜索/百科/社媒平台首页（如 ChatGPT、Google、Gemini、Wikipedia、Reddit 首页），也**不要**填写 `google.com/goto` 等跳转包装链接（若原文没有干净直达链接，直接省略 `url`，只填 `name`）。
 - 回答中没有推荐任何具体竞争产品时返回空数组 `[]`。
 
 ## 输出要求

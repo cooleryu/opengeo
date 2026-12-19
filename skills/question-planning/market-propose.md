@@ -17,10 +17,13 @@
 3. **问法自然、简短、一套同时适配 ChatGPT 与 Google AI Overviews（严禁“2 词干瘪词根”也严禁“说明书长腔”）**：
    - `query` 语言严格服从 `project.targetLanguage`：当为 `"en"` 时，必须是海外真实用户会同时在 ChatGPT 和 Google 里自然敲出的**完整自然问句（通常 6—11 个词，零中文字符）**，例如 `"What are the best alternatives to Otterly AI?"`、`"How can I track if ChatGPT mentions my brand?"`；**不要只输出 2—3 词的干瘪 SEO 词根（如 `profound alternatives`）**，也**严禁把自家多个 README 卖点硬塞进 15+ 词的复合功能清单长句里“诱导命中”**。中文目标市场下保持自然完整的口语问句。
    - 一次只问一个核心问题，最多带 1 个真实买家常提的自然约束（如 `open-source`、`free`、`for small teams`、`with Salesforce`）。
-   - 竞品对比与替代题（`vs` / `alternatives`）必须优先选用 `externalSignals` 中真实出现或成对出现的主流竞品，不要拿信号池里缺乏热度依据的冷门组合硬凑对比。
+   - **非品牌题三桶均衡覆盖（严禁同义换皮重复）**：
+     1. **品类选型大题（最多 2 道）**：严禁把 `best` / `top`、`tools` / `software` / `platforms` 换个同义词再水一道（例如已有 `"What are the best AI visibility tools?"`，绝不能再出 `"Which top AI visibility software should I use?"`）。
+     2. **竞品对比、平替与价格题**：优先选用 `externalSignals` 中真实出现的主流竞品；对同一家竞品严禁出两道无差异约束的泛平替题（例如不能同时出 `"alternatives to Otterly AI"` 和 `"tools to replace Otterly.ai"`，除非其中一道带明确的差异化硬约束如 `open-source` 或专门问 `pricing`）。
+     3. **具体工作流痛点与使用约束题**：覆盖真实落地动作、部署门槛、预算或集成场景。
    - **不设僵硬的品牌比例配额**：以非品牌发现、对比与痛点题为主体；`brand` 题视项目情况放 **0—2 道**即可，绝不硬凑。
    - **硬约束**：所有非 `brand` 题严禁出现项目名、作者名、官方网址/仓库路径，也不得照抄定位长句；`brand` 题必须明确包含项目身份。
-   - 不与 `existingQuestions` 重复，候选之间也不要实质重复。
+   - 不与 `existingQuestions` 重复，候选之间也不要实质重复或同义换词。
 4. **后台子查询（`fanoutQueries`）**：
    - 为每道题输出 3—5 个 AI 搜索引擎回答该问题时最可能并行检索的短子查询（2—6 个词），优先直接选用 `externalSignals` 中同簇真实短词，再补齐对比、定价、上手等缺失切面。
 5. **给用户看的文案必须彻底说人话（零 SEO 黑话）**：

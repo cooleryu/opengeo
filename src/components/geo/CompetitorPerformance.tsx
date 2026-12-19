@@ -18,6 +18,36 @@ type Props = {
   verifiedOnly?: boolean;
 };
 
+function localizeLimitation(reason: string, isEn: boolean): string {
+  if (isEn && reason === '该竞品尚无与当前观测及官方入口匹配的已保存引用审核。') {
+    return 'No saved citation check matches this competitor and current answer yet.';
+  }
+  return reason;
+}
+
+function resolveCompetitorMetricCopy(
+  metricId: string,
+  fallbackLabel: string,
+  isEn: boolean,
+): { title: string; micro: string | null } {
+  if (metricId === 'mention') {
+    return isEn
+      ? { title: 'Brand mentioned', micro: 'Named in the AI answer text' }
+      : { title: '回答提到品牌', micro: 'AI 回答正文里点到了名字' };
+  }
+  if (metricId === 'citation') {
+    return isEn
+      ? { title: 'Website cited', micro: 'AI linked to the official site or repo' }
+      : { title: '附了官网链接', micro: '参考来源里挂了官网或仓库链接' };
+  }
+  if (metricId === 'google') {
+    return isEn
+      ? { title: 'Google web results', micro: 'Appeared in ranked web links' }
+      : { title: 'Google 网页结果', micro: '出现在常规网页搜索结果中' };
+  }
+  return { title: fallbackLabel, micro: null };
+}
+
 function percent(value: number) {
   return `${Number(value.toFixed(1))}%`;
 }
@@ -97,7 +127,7 @@ function MetricValue({
             {isEn ? 'Why could this not be verified?' : '为什么还无法判断？'}
           </summary>
           {limitations.map((reason) => (
-            <p key={reason}>{reason}</p>
+            <p key={reason}>{localizeLimitation(reason, isEn)}</p>
           ))}
         </details>
       )}
@@ -214,10 +244,12 @@ export default function CompetitorPerformance({
         {metrics?.length ? (
           metrics.map((metric) => {
             const gap = difference(metric.own, metric.target, isEn);
+            const copy = resolveCompetitorMetricCopy(metric.id, metric.label, isEn);
             return (
               <div role="row" className="cp-metric-row" key={metric.id}>
                 <div role="rowheader" className="cp-metric-name">
-                  <strong>{metric.label}</strong>
+                  <strong>{copy.title}</strong>
+                  {copy.micro && <span>{copy.micro}</span>}
                   {gap && <span>{gap}</span>}
                 </div>
                 <MetricValue

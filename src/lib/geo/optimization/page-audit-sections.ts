@@ -1,3 +1,4 @@
+import { findFirstBrandVariantOffset } from '../overview-metrics';
 import { containsSnippet, findSnippet, stripMarkdownSyntax } from '../text-snippet';
 
 export interface PageSection {
@@ -125,18 +126,9 @@ export function parsePageSections(rawContent: string): PageSection[] {
   return sections;
 }
 
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** Where a brand name is first written in a text (CJK-safe, whole-word for ASCII names), or -1. */
+/** Where a brand name is first written in a text (CJK-safe, brand-variant tolerant), or -1. */
 function firstNameOffset(text: string, name: string): number {
-  const clean = name.trim();
-  if (clean.length < 2) return -1;
-  if (/[^\x00-\x7F]/.test(clean)) {
-    return text.toLowerCase().indexOf(clean.toLowerCase());
-  }
-  const pattern = new RegExp(`(?<![a-z0-9_])${escapeRegExp(clean)}(?![a-z0-9_])`, 'i');
-  const match = pattern.exec(text);
-  return match ? match.index : -1;
+  return findFirstBrandVariantOffset(text, name);
 }
 
 /**

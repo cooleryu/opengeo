@@ -27,6 +27,7 @@ import { projectContextExists, readProjectContext } from './project-context';
 import { getProjectOnboardingPlanningContext } from './project-onboarding-store';
 import { projectResearchContext } from './project-research-context';
 import { buildInitialQuestionPlan, validateQuestionPlan } from './question-planner';
+import { areQueriesNearDuplicate } from './question-planner-helpers';
 import type {
   GeoQuestionPlan,
   QuestionCandidate,
@@ -418,11 +419,15 @@ export async function generateMarketQuestionPlan(
     );
 
     const seenKeys = new Set(historical.map(c => compact(c.query)));
+    const seenQueries = historical.map(c => c.query);
     hydratedDrafts = [];
     for (const draft of generated.candidates) {
-      const key = compact(draft.query);
+      const trimmedQuery = draft.query.trim();
+      const key = compact(trimmedQuery);
       if (!key || seenKeys.has(key)) continue;
+      if (seenQueries.some(prev => areQueriesNearDuplicate(trimmedQuery, prev))) continue;
       seenKeys.add(key);
+      seenQueries.push(trimmedQuery);
       const verifiedSignals: QuestionDemandSignal[] = [];
       const seenSig = new Set<string>();
       for (const sigId of draft.signalIds) {
@@ -549,24 +554,35 @@ export async function generateMarketQuestionPlan(
       .filter(c => c.origin === 'model' && c.review.decision === 'include' && c.review.status === 'reviewed')
       .map(c => c.id),
   );
-  const chosen: string[] = [];
+  const candidateById = new Map(draftPlan.candidates.map(c => [c.id, c]));
+  const targetCount = Math.min(8, reviewOutput.selectedIds.length || 8, eligible.size);
+  const chosen: QuestionCandidate[] = [];
   for (const id of reviewOutput.selectedIds) {
-    if (chosen.length >= 8) break;
-    if (eligible.has(id) && !chosen.includes(id)) chosen.push(id);
+    if (chosen.length >= targetCount) break;
+    const candidate = candidateById.get(id);
+    if (
+      candidate &&
+      eligible.has(id) &&
+      !chosen.some(c => c.id === id || areQueriesNearDuplicate(candidate.query, c.query))
+    ) {
+      chosen.push(candidate);
+    }
   }
-  if (chosen.length < Math.min(8, eligible.size)) {
+  if (chosen.length < targetCount) {
     const priOrder = { high: 0, medium: 1, low: 2 };
     const extras = draftPlan.candidates
-      .filter(c => eligible.has(c.id) && !chosen.includes(c.id))
+      .filter(c => eligible.has(c.id) && !chosen.some(picked => picked.id === c.id))
       .sort((a, b) => priOrder[a.review.priority ?? 'medium'] - priOrder[b.review.priority ?? 'medium']);
     for (const extra of extras) {
-      if (chosen.length >= 8) break;
-      chosen.push(extra.id);
+      if (chosen.length >= targetCount) break;
+      if (!chosen.some(c => areQueriesNearDuplicate(extra.query, c.query))) {
+        chosen.push(extra);
+      }
     }
   }
   const finalSelected =
     chosen.length > 0
-      ? new Set(chosen)
+      ? new Set(chosen.map(c => c.id))
       : new Set(historical.filter(c => c.selected).slice(0, 8).map(c => c.id));
 
   return validateQuestionPlan(

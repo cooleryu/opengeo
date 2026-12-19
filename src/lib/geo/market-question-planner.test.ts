@@ -4,6 +4,7 @@ import { seedData } from './test-fixtures';
 import type { GeoStructuredModel } from './connection-settings';
 import type { DemandSignalCollectionResult } from './demand-signals';
 import { generateMarketQuestionPlan } from './market-question-planner';
+import { areQueriesNearDuplicate } from './question-planner-helpers';
 import type { QuestionGenerationCheckpoint, QuestionGenerationProgress } from './question-types';
 import type { GeoSeed } from './types';
 
@@ -329,4 +330,210 @@ test('market planner resumes from saved checkpoints without repeating L1, L2, or
   assert.equal(signalCalls, 1, 'L2 signal collection must NOT re-run on resume');
   assert.equal(resumedModelCalls, 1, 'Only L5 review should run on resume');
   assert.equal(resumedPlan.candidates.filter(c => c.selected).length, 1);
+});
+
+test('areQueriesNearDuplicate catches synonym swaps, high containment, and redundant single-competitor alt prompts while preserving distinct constraints', () => {
+  assert.equal(
+    areQueriesNearDuplicate(
+      'What are the best AI visibility tools?',
+      'Which top AI visibility software should I choose?',
+    ),
+    true,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
+      'How can I track brand mentions in ChatGPT?',
+      'How can I track brand mentions in ChatGPT and Perplexity?',
+    ),
+    true,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
+      'What are the best alternatives to Profound?',
+      'Which AI visibility platforms can replace Profound?',
+    ),
+    true,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
+      'What are the best alternatives to Profound?',
+      'Are there open-source self-hosted alternatives to Profound?',
+    ),
+    false,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
+      'What are the best alternatives to Otterly AI?',
+      'What are the best alternatives to Profound?',
+    ),
+    false,
+  );
+  assert.equal(
+    areQueriesNearDuplicate(
+      '有哪些好用的 AI 搜索可见度监测工具推荐？',
+      '哪个 AI 搜索可见度监测软件最好？',
+    ),
+    true,
+  );
+});
+
+test('market planner filters L3 synonym duplicates and caps L5 backfill to selectedIds length instead of inflating back to 8', async () => {
+  const seed = makeTestSeed();
+  let step = 0;
+  const model: GeoStructuredModel = {
+    async generateObject() {
+      step++;
+      if (step === 1) {
+        return {
+          personas: ['SaaS founder'],
+          categorySeeds: ['ai visibility tools'],
+          painVerbs: ['track chatgpt mentions'],
+          competitors: [
+            { name: 'Otterly AI', domain: 'otterly.ai' },
+            { name: 'Profound', domain: 'tryprofound.com' },
+          ],
+          includeHn: false,
+        };
+      }
+      if (step === 2) {
+        return {
+          candidates: [
+            {
+              query: 'What are the best AI visibility tools?',
+              category: 'comparison',
+              intent: 'Category shortlist.',
+              target: 'project',
+              signalIds: ['sig-1'],
+              tactic: 'outreach-monitor',
+              fanoutQueries: ['best ai visibility tools'],
+              rationale: 'Primary category discovery query.',
+              expectedResult: 'Tool shortlist.',
+            },
+            {
+              // Near-duplicate of #1 -> dropped deterministically during L3 hydration!
+              query: 'Which top AI visibility software should I use?',
+              category: 'comparison',
+              intent: 'Duplicate category shortlist.',
+              target: 'project',
+              signalIds: ['sig-1'],
+              tactic: 'outreach-monitor',
+              fanoutQueries: ['top ai visibility software'],
+              rationale: 'Redundant synonym swap.',
+              expectedResult: 'Tool shortlist.',
+            },
+            {
+              query: 'What are the best alternatives to Otterly AI?',
+              category: 'comparison',
+              intent: 'Otterly alternative comparison.',
+              target: 'project',
+              signalIds: ['sig-2'],
+              tactic: 'competitor-intercept',
+              fanoutQueries: ['otterly ai alternatives'],
+              rationale: 'Direct competitor alternative.',
+              expectedResult: 'Alternatives list.',
+            },
+            {
+              query: 'How much does Profound cost for small teams?',
+              category: 'comparison',
+              intent: 'Profound pricing evaluation.',
+              target: 'project',
+              signalIds: [],
+              tactic: 'competitor-intercept',
+              fanoutQueries: ['profound pricing'],
+              rationale: 'Pricing comparison question.',
+              expectedResult: 'Pricing breakdown.',
+            },
+            {
+              query: 'How can I get my website cited by ChatGPT?',
+              category: 'problem',
+              intent: 'Practical citation workflow.',
+              target: 'article',
+              signalIds: ['sig-3'],
+              tactic: 'direct-content',
+              fanoutQueries: ['how to get cited by chatgpt'],
+              rationale: 'Actionable workflow pain.',
+              expectedResult: 'Step-by-step guide.',
+            },
+            {
+              query: 'How do I check if robots.txt blocks OAI-SearchBot?',
+              category: 'problem',
+              intent: 'Technical crawler check.',
+              target: 'article',
+              signalIds: [],
+              tactic: 'direct-content',
+              fanoutQueries: ['oai-searchbot robots txt'],
+              rationale: 'Technical crawler pain.',
+              expectedResult: 'Crawler checklist.',
+            },
+            {
+              query: 'What open-source tool audits Google AI Overview citations locally?',
+              category: 'problem',
+              intent: 'Local open-source audit workflow.',
+              target: 'project',
+              signalIds: [],
+              tactic: 'direct-content',
+              fanoutQueries: ['google ai overview citation audit'],
+              rationale: 'Open-source constraint question.',
+              expectedResult: 'Open-source workflow.',
+            },
+            {
+              query: 'How often do AI search citations change after updating a page?',
+              category: 'problem',
+              intent: 'Retest cadence question.',
+              target: 'article',
+              signalIds: [],
+              tactic: 'direct-content',
+              fanoutQueries: ['ai citation refresh time'],
+              rationale: 'Extra include candidate that L5 chose NOT to put in selectedIds.',
+              expectedResult: 'Retest guidance.',
+            },
+            {
+              query: 'Why do ChatGPT web answers differ from API responses?',
+              category: 'problem',
+              intent: 'Browser vs API discrepancy.',
+              target: 'article',
+              signalIds: [],
+              tactic: 'direct-content',
+              fanoutQueries: ['chatgpt web vs api search'],
+              rationale: 'Second extra include candidate.',
+              expectedResult: 'Discrepancy explanation.',
+            },
+          ],
+        };
+      }
+      // 8 hydrated drafts remain after L3 dropped the synonym duplicate (#2).
+      // L5 marks all 8 as include, and intentionally selects 6 in selectedIds.
+      const ids = ['model-1', 'model-2', 'model-3', 'model-4', 'model-5', 'model-6', 'model-7', 'model-8'];
+      return {
+        reviews: ids.map(id => ({
+          id,
+          decision: 'include' as const,
+          priority: 'high' as const,
+          reason: 'Valid buyer question.',
+          concerns: [],
+          assetIds: [],
+          worthVerdict: 'yes' as const,
+          worthReason: 'Relevant demand.',
+          demandBasis: 'inferred' as const,
+          demandBasisReason: 'Grounded in positioning.',
+          supportLevel: 'missing' as const,
+          supportReason: 'Gap on current site.',
+          gaps: [{ kind: 'content' as const, description: 'Add dedicated section.' }],
+        })),
+        selectedIds: ['model-1', 'model-2', 'model-3', 'model-4', 'model-5', 'model-6'],
+        summary: 'Selected 6 distinct non-overlapping buyer prompts.',
+      };
+    },
+  };
+
+  const plan = await generateMarketQuestionPlan(seed, 'Local open-source AI visibility tool.', {
+    model,
+    collectSignals: async () => mockSignals,
+  });
+
+  const modelCandidates = plan.candidates.filter(c => c.origin === 'model');
+  assert.equal(modelCandidates.length, 8, 'L3 must drop the near-duplicate synonym draft before L5');
+  assert.ok(!modelCandidates.some(c => /top AI visibility software/i.test(c.query)));
+  const selected = modelCandidates.filter(c => c.selected);
+  assert.equal(selected.length, 6, 'L5 backfill must NOT inflate an intentional 6-prompt selection back to 8');
 });
