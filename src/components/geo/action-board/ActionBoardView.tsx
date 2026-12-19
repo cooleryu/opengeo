@@ -27,6 +27,7 @@ export interface ActionBoardViewProps {
   pageAudit: PageAuditRecord | null;
   onBoardChange: (nextBoard: ActionBoardRecord | null) => void;
   onPageAuditChange: (nextAudit: PageAuditRecord) => void;
+  onRetestQuestions?: (questionIds: string[]) => Promise<void> | void;
   onError?: (msg: string) => void;
   onNotice?: (msg: string) => void;
 }
@@ -37,6 +38,7 @@ export function ActionBoardView({
   pageAudit,
   onBoardChange,
   onPageAuditChange,
+  onRetestQuestions,
   onError,
   onNotice,
 }: ActionBoardViewProps) {
@@ -48,6 +50,7 @@ export function ActionBoardView({
   const [starting, setStarting] = useState(false);
   const [busyCardId, setBusyCardId] = useState<string | null>(null);
   const [auditRunning, setAuditRunning] = useState(false);
+  const [retesting, setRetesting] = useState(false);
   const [opened, setOpened] = useState<{ cardId: string; findingId?: string } | null>(null);
   const callbacks = useRef({ onBoardChange, onPageAuditChange });
   useEffect(() => {
@@ -210,6 +213,20 @@ export function ActionBoardView({
     ? tk('board.next', { target: next.kind === 'page_diff' ? next.target.label : cardTitle(next, text) })
     : tk('board.allDone');
 
+  const completedCards = board.cards.filter((c) => Boolean(c.completedAt));
+  const shippedAuditRecords = pageAudit?.shippedRecords ?? [];
+  const hasShippedWork = completedCards.length > 0 || shippedAuditRecords.length > 0;
+  const affectedQuestionIds = [
+    ...new Set([
+      ...completedCards.flatMap((c) => c.evidence.questionIds),
+      ...shippedAuditRecords.flatMap((rec) =>
+        rec.questionIds && rec.questionIds.length > 0
+          ? rec.questionIds
+          : featured?.evidence.questionIds ?? [],
+      ),
+    ]),
+  ];
+
   return (
     <div className="ab-root">
       <div className="ab-head">
@@ -230,10 +247,26 @@ export function ActionBoardView({
             <span className="ab-takeaway">{takeaway}</span>
           </span>
         </div>
-        <button type="button" className="ost-btn-secondary is-sm" disabled={pending || starting} onClick={() => void generate()}>
-          {pending || starting ? <Loader2 size={14} className="ost-spin" /> : <RefreshCw size={14} />}
-          <span>{tk(pending || starting ? 'board.refreshing' : 'board.refresh')}</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {hasShippedWork && onRetestQuestions && (
+            <button
+              type="button"
+              className="ost-btn-primary is-sm"
+              disabled={retesting || pending || starting}
+              onClick={() => {
+                setRetesting(true);
+                void Promise.resolve(onRetestQuestions(affectedQuestionIds)).finally(() => setRetesting(false));
+              }}
+            >
+              {retesting ? <Loader2 size={14} className="ost-spin" /> : <RefreshCw size={14} />}
+              <span>{tk(retesting ? 'board.retestingAffected' : 'board.retestAffected')}</span>
+            </button>
+          )}
+          <button type="button" className="ost-btn-secondary is-sm" disabled={pending || starting} onClick={() => void generate()}>
+            {pending || starting ? <Loader2 size={14} className="ost-spin" /> : <RefreshCw size={14} />}
+            <span>{tk(pending || starting ? 'board.refreshing' : 'board.refresh')}</span>
+          </button>
+        </div>
       </div>
 
       {featured && (

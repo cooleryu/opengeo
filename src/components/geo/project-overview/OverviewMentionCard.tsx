@@ -21,6 +21,7 @@ type OverviewMentionCardProps = {
   };
   brandSplit: { yes: number; total: number };
   discoverySplit: { yes: number; total: number };
+  discoveryFirstPick?: { first: number; total: number };
   brandLabel: string;
 };
 
@@ -33,6 +34,7 @@ export function OverviewMentionCard({
   mentionDisplay,
   brandSplit,
   discoverySplit,
+  discoveryFirstPick,
   brandLabel,
 }: OverviewMentionCardProps) {
   const { t, uiLanguage } = useUiLanguage();
@@ -63,6 +65,15 @@ export function OverviewMentionCard({
           <span>
             {sourceOnly ? t('overview.searchAppear') : t('overview.aiMention')}
           </span>
+          <small style={{ fontWeight: 450, fontSize: '11.5px', color: '#71717a' }}>
+            {sourceOnly
+              ? isEn
+                ? 'Appeared in ranked web links'
+                : '出现在常规网页结果'
+              : isEn
+                ? 'Named in answer text'
+                : '回答正文里点到你'}
+          </small>
         </div>
 
         <div className={`pov-gauge-row ${mentionDisplay.isCalmZero ? 'is-calm-zero' : ''}`.trim()}>
@@ -102,6 +113,13 @@ export function OverviewMentionCard({
           unknown={sourceOnly ? 0 : mention.unknown}
         />
         <div className="pov-metric-chips">
+          {!sourceOnly && discoveryFirstPick && discoveryFirstPick.total > 0 && (
+            <span className={discoveryFirstPick.first > 0 ? 'is-yes' : ''}>
+              {isEn
+                ? `#1 pick on ${discoveryFirstPick.first}/${discoveryFirstPick.total} discovery answers`
+                : `非品牌题首推 #1：${discoveryFirstPick.first}/${discoveryFirstPick.total}`}
+            </span>
+          )}
           {brandSplit.total > 0 && (
             <button
               type="button"

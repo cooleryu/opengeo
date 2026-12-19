@@ -1,8 +1,16 @@
 'use client';
 
-import { Check, Minus, X } from 'lucide-react';
-import type { AuditedResearchRow } from '@/lib/geo/overview-metrics';
-import type { ResearchEngine, ResearchQuestion } from '@/lib/geo/research-types';
+import { Check, Minus, RefreshCw, X } from 'lucide-react';
+import { plural } from '@/lib/geo/i18n';
+import {
+  isAiAnswerRow,
+  resolveAuditFirstPick,
+  resolveQuestionRetestAttribution,
+  type AuditedResearchRow,
+  type RetestStage,
+  type ShippedQuestionTarget,
+} from '@/lib/geo/overview-metrics';
+import type { ResearchBatch, ResearchEngine, ResearchQuestion } from '@/lib/geo/research-types';
 import { extractQuestionTopWinners, isBrandPrompt, type ResearchRow } from '@/lib/geo/research-view';
 import type { GeoProject } from '@/lib/geo/types';
 import ResearchEngineIcon from '../ResearchEngineIcon';
@@ -10,6 +18,7 @@ import { useUiLanguage } from '../UiLanguageContext';
 import { categoryMessageKeys, describeTileStatus, getPlatformName } from './overview-format';
 
 type OverviewQuestionMatrixProps = {
+  batch?: ResearchBatch;
   displayedQuestions: ResearchQuestion[];
   project: (Pick<GeoProject, 'siteUrl' | 'repositoryUrl' | 'targetLanguage'> & { name?: string }) | undefined;
   matrixEngines: ResearchEngine[];
@@ -19,9 +28,21 @@ type OverviewQuestionMatrixProps = {
   onQuestion: (question: ResearchQuestion, engine?: ResearchRow['engine']) => void;
   allPlatforms: boolean;
   selectedEngine: 'all' | ResearchEngine;
+  shippedTargets?: readonly ShippedQuestionTarget[];
+  affectedQuestionIds?: readonly string[];
+  canRetest?: boolean;
+  onRetestAffected?: () => void;
 };
 
+function formatRetestStage(stage: RetestStage, isEn: boolean): string {
+  if (stage === 'first_pick') return isEn ? '#1 pick' : '首推 #1';
+  if (stage === 'cited') return isEn ? 'Website cited' : '已附链接';
+  if (stage === 'mentioned') return isEn ? 'Mentioned' : '已提及';
+  return isEn ? 'Not mentioned' : '未提及';
+}
+
 export function OverviewQuestionMatrix({
+  batch,
   displayedQuestions,
   project,
   matrixEngines,
@@ -31,13 +52,53 @@ export function OverviewQuestionMatrix({
   onQuestion,
   allPlatforms,
   selectedEngine,
+  shippedTargets,
+  affectedQuestionIds,
+  canRetest = true,
+  onRetestAffected,
 }: OverviewQuestionMatrixProps) {
   const { t, uiLanguage } = useUiLanguage();
   const isEn = uiLanguage === 'en';
   return (
     <div className="pov-matrix">
+      {affectedQuestionIds && affectedQuestionIds.length > 0 && onRetestAffected && (
+        <div
+          className="pov-matrix-retest-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            padding: '10px 20px',
+            borderBottom: '1px solid #efeff1',
+            background: '#fcfcfd',
+            fontSize: '12.5px',
+            color: '#52525b',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>
+            {isEn
+              ? `Updates shipped for ${plural('en', affectedQuestionIds.length, {
+                  one: '{n} tracked question',
+                  other: '{n} tracked questions',
+                })}`
+              : `已有 ${affectedQuestionIds.length} 道监测问题的改进内容上线`}
+          </span>
+          <button
+            type="button"
+            className="pov-secondary-btn is-quiet"
+            disabled={!canRetest}
+            onClick={onRetestAffected}
+          >
+            <RefreshCw size={13} />
+            <span>{isEn ? 'Re-test affected questions' : '重测关联问题'}</span>
+          </button>
+        </div>
+      )}
       {displayedQuestions.map((question) => {
-        const categoryLabel = isBrandPrompt(question, project?.name)
+        const isBrand = isBrandPrompt(question, project?.name);
+        const categoryLabel = isBrand
           ? t('overview.catBrand')
           : question.category
             ? t(categoryMessageKeys[question.category])
@@ -50,6 +111,7 @@ export function OverviewQuestionMatrix({
           );
           return {
             engine,
+            cellRow,
             ...describeTileStatus(cellRow, isEn, couldNotVerifyLabel),
           };
         });
@@ -64,8 +126,36 @@ export function OverviewQuestionMatrix({
         const hitCount = tileItems.filter(
           (item) => item.state === 'found',
         ).length;
+
+        const verifiedAiRows = tileItems
+          .map((item) => item.cellRow)
+          .filter(
+            (r): r is AuditedResearchRow =>
+              Boolean(
+                r?.observation &&
+                  isAiAnswerRow(r) &&
+                  r.audit?.answerComplete &&
+                  r.audit.mention !== 'unknown',
+              ),
+          );
+        const firstPicks = verifiedAiRows.map((r) =>
+          resolveAuditFirstPick({
+            audit: r.audit,
+            answerText: r.observation?.summary,
+            project,
+          }),
+        );
+        const hasOwnFirstPick = !isBrand && firstPicks.some((fp) => fp.isOwnFirstPick);
+        const aheadRivals = [
+          ...new Set(
+            firstPicks
+              .filter((fp) => !fp.isOwnFirstPick && fp.topRival)
+              .map((fp) => fp.topRival!),
+          ),
+        ];
+
         const qWinners =
-          searchedCount > 0 && hitCount === 0
+          searchedCount > 0 && hitCount === 0 && aheadRivals.length === 0
             ? extractQuestionTopWinners(
                 question,
                 matrixEngines,
@@ -74,6 +164,21 @@ export function OverviewQuestionMatrix({
                 3,
               )
             : [];
+
+        const retestDelta =
+          batch && shippedTargets && shippedTargets.length > 0
+            ? resolveQuestionRetestAttribution({
+                question,
+                batchId: batch.id,
+                projectId: batch.projectId,
+                engines: matrixEngines,
+                language: activeLanguage,
+                audits: batch.answerAudits ?? [],
+                shippedTargets,
+                project,
+                isBrand,
+              })
+            : null;
 
         return (
           <div key={question.id} className="pov-matrix-row">
@@ -106,11 +211,30 @@ export function OverviewQuestionMatrix({
                   {question[activeLanguage] || question.en || question.zh}
                 </span>
               </div>
+              {!isBrand && aheadRivals.length > 0 && (
+                <div className="pov-q-winners">
+                  <span>{isEn ? '#1 pick:' : '首推 #1：'}</span>
+                  <b data-i18n-skip="">{aheadRivals.slice(0, 2).join(' · ')}</b>
+                </div>
+              )}
               {qWinners.length > 0 && (
                 <div className="pov-q-winners">
                   <span>{isEn ? 'AI cited:' : 'AI 引用了：'}</span>
                   <b data-i18n-skip="">
                     {qWinners.map((w) => w.label).join(' · ')}
+                  </b>
+                </div>
+              )}
+              {retestDelta && (
+                <div className="pov-q-winners">
+                  <span>
+                    {isEn ? 'Before -> After' : '重测变化'} (
+                    <span data-i18n-skip="">{retestDelta.targetLabel}</span>):
+                  </span>
+                  <b style={retestDelta.improved ? { color: '#15803d' } : undefined}>
+                    {formatRetestStage(retestDelta.beforeStage, isEn)} ({retestDelta.beforeHits}/{retestDelta.beforeTotal})
+                    {' -> '}
+                    {formatRetestStage(retestDelta.afterStage, isEn)} ({retestDelta.afterHits}/{retestDelta.afterTotal})
                   </b>
                 </div>
               )}
@@ -177,7 +301,23 @@ export function OverviewQuestionMatrix({
                   <span className="pov-tile-stage">{isEn ? 'Not tested' : '尚未搜索'}</span>
                 ) : hitCount > 0 ? (
                   <>
-                    <span className="pov-tile-stage">{isEn ? 'Mentioned' : '已提及'}</span>
+                    <span className="pov-tile-stage">
+                      {isBrand
+                        ? isEn
+                          ? 'Mentioned'
+                          : '已提及'
+                        : hasOwnFirstPick
+                          ? isEn
+                            ? '#1 pick'
+                            : '首推 #1'
+                          : verifiedAiRows.length > 0
+                            ? isEn
+                              ? 'Named (not #1)'
+                              : '已提及（非首推）'
+                            : isEn
+                              ? 'Mentioned'
+                              : '已提及'}
+                    </span>
                     <strong>
                       {hitCount}/{verifiedCount || searchedCount}
                     </strong>

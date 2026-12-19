@@ -123,7 +123,7 @@ export function OverviewInsightsHero({
               </div>
               {!sourceOnly && (
                 <div className="pov-kpi-pill">
-                  <span>{isEn ? 'Official Cited' : '官方引用'}</span>
+                  <span>{isEn ? 'Website cited' : '附了官网链接'}</span>
                   <strong className={citation.yes > 0 ? 'is-pos' : ''}>
                     {citation.yes}/{citation.completed}
                   </strong>
@@ -219,7 +219,7 @@ export function OverviewInsightsHero({
                 <small>/{competitorSnapshot.measuredAnswers}</small>
               </span>
               <span className="pov-hero-stat-label">
-                {t('term.siteCited')}
+                {isEn ? 'Answers citing your site' : '条回答附了官网链接'}
                 {citation.unknown > 0 && (
                   <em className="pov-hero-pending">
                     {isEn ? ` · ${citation.unknown} pending` : ` · 另 ${citation.unknown} 条待核`}

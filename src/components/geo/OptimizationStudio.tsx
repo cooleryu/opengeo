@@ -44,7 +44,7 @@ export interface OptimizationStudioProps {
   onBackOverview: () => void;
   onOpenQuestions: () => void;
   onSelectRun?: (runId: string) => void;
-  onStatusChange?: (viewModel: OptimizationRunViewModel | null) => void;
+  onStatusChange?: (viewModel: OptimizationRunViewModel | null, latestShippedAt?: string | null) => void;
   onRefresh?: () => void;
 }
 
@@ -121,7 +121,7 @@ export default function OptimizationStudio({
         setRuns(payload.runs ?? []);
         setPageAudit(payload.pageAudit ?? null);
         if (payload.actionBoard !== undefined) setActionBoard(payload.actionBoard ?? null);
-        statusCallbackRef.current?.(nextVm);
+        statusCallbackRef.current?.(nextVm, payload.latestShippedAt ?? null);
       } finally {
         if (!isCancelled?.()) setLoading(false);
       }
@@ -486,6 +486,7 @@ export default function OptimizationStudio({
       if (readerState?.deliverable.id === deliverable.id) {
         setReaderState(null);
       }
+      await loadOptimization(undefined, true);
       onRefresh?.();
     } catch (err) {
       setError(
@@ -570,6 +571,7 @@ export default function OptimizationStudio({
       if (readerState?.deliverable.id === deliverable.id) {
         setReaderState(null);
       }
+      await loadOptimization(undefined, true);
       onRefresh?.();
     } catch (err) {
       setError(
@@ -723,12 +725,42 @@ export default function OptimizationStudio({
         board={actionBoard}
         pageAudit={pageAudit}
         onBoardChange={(nextBoard) => {
+          const prevCompleted = (actionBoard?.cards ?? []).filter((c) => Boolean(c.completedAt)).length;
+          const nextCompleted = (nextBoard?.cards ?? []).filter((c) => Boolean(c.completedAt)).length;
           setActionBoard(nextBoard);
           writeCachedOptimizationSnapshot(projectId, uiLanguage, { actionBoard: nextBoard }, selectedRunId);
+          if (nextCompleted !== prevCompleted) {
+            void loadOptimization(undefined, true);
+            onRefresh?.();
+          }
         }}
         onPageAuditChange={(nextAudit) => {
+          const prevShipped = pageAudit?.shippedRecords?.length ?? 0;
+          const nextShipped = nextAudit.shippedRecords?.length ?? 0;
           setPageAudit(nextAudit);
           writeCachedOptimizationSnapshot(projectId, uiLanguage, { pageAudit: nextAudit }, selectedRunId);
+          if (nextShipped !== prevShipped) {
+            void loadOptimization(undefined, true);
+            onRefresh?.();
+          }
+        }}
+        onRetestQuestions={async (questionIds) => {
+          try {
+            await fetch('/api/geo/browser-collect', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'start',
+                projectId,
+                engine: 'all',
+                force: true,
+                ...(questionIds.length > 0 ? { questionIds } : {}),
+              }),
+            });
+          } catch {
+            // Best-effort start; Overview displays collection controls or active run state.
+          }
+          onBackOverview();
         }}
         onError={setError}
         onNotice={setNotice}

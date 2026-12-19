@@ -6,12 +6,30 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { analyzeResearchObservation, domainBrandAlias } from './answer-audit';
+import { containsName, projectIdentity, type Identity } from './answer-audit-guards';
 import type { GeoStructuredModel } from './connection-settings';
-import type { AnswerAuditRecord } from './overview-metrics';
+import {
+  computeCompetitorPosition,
+  markPageAuditFindingsLive,
+  publishPageFindingsToGitHub,
+  saveLatestPageAudit,
+  sectionSurgicalPatcherAgent,
+  type PageAuditRecord,
+} from './optimization/page-audit';
+import { buildProjectIdentityFacts } from './optimization/action-board-context';
+import { findAddedCompetitorLinks, findUnresolvedTodoMarkers } from './optimization/shared-audit';
+import {
+  findFirstBrandVariantOffset,
+  resolveAuditFirstPick,
+  resolveQuestionRetestAttribution,
+  type AnswerAuditRecord,
+} from './overview-metrics';
+import { synthesizeProjectContextMarkdown, writeProjectContext } from './project-context';
 import type { CollectedAnswer } from './providers/types';
 import type { ResearchBatch, ResearchObservation } from './research-types';
+import { isBrandPrompt } from './research-view';
 import { getSeed } from './seed';
-import { withGeoProject } from './projects';
+import { projectDataDirectory, withGeoProject } from './projects';
 
 const official = 'https://github.com/example/sample-project';
 const text = 'SampleProject 是 example 的编码 Agent 证据管理项目。';
@@ -829,4 +847,362 @@ test('English observations send outputLanguage=en, use Quote prefix, and emit En
   assert.equal(semanticFailEn.analysisStatus, 'failed');
   assert.equal(/[\u4e00-\u9fff]/.test(semanticFailEn.mentionEvidence), false, 'English semantic failures must stay English');
   assert.match(semanticFailEn.mentionEvidence, /does not match the captured answer verbatim/i);
+});
+
+test('brand-variant guards match CamelCase/separator/domain variants while protecting 1-char prefixes and <=3-char URLs', () => {
+  assert.equal(domainBrandAlias('linear.app'), 'linear');
+
+  const otterlyIdentity: Identity = {
+    name: 'OtterlyAI',
+    aliases: [],
+    owner: 'otterly',
+    description: 'AI search monitoring platform',
+    officialRoots: ['https://www.otterly.ai/'],
+    publishedUrls: [],
+  };
+  assert.equal(containsName('Top tools include Otterly.AI and Peec.', otterlyIdentity), true);
+  assert.equal(containsName('Otterly AI tracks brand mentions.', otterlyIdentity), true);
+  assert.equal(containsName('Visit otterly.ai for pricing.', otterlyIdentity), true);
+  assert.equal(containsName('OtherLabs offers voice synthesis.', ['ElevenLabs']), false);
+  assert.equal(containsName('Eleven Labs offers voice synthesis.', ['ElevenLabs']), true);
+  assert.equal(containsName('ElevenLabs offers voice synthesis.', ['Eleven Labs']), true);
+
+  // Never split 1-char prefixes like iPhone, eBay, or n8n
+  assert.equal(findFirstBrandVariantOffset('i Phone accessories', 'iPhone') >= 0, false);
+  assert.equal(findFirstBrandVariantOffset('e Bay marketplace', 'eBay') >= 0, false);
+  assert.equal(findFirstBrandVariantOffset('n 8 n automation', 'n8n') >= 0, false);
+  assert.equal(findFirstBrandVariantOffset('Automate workflows with n8n.', 'n8n') >= 0, true);
+
+  // <=3-char URL/TLD/path boundary guards
+  assert.equal(findFirstBrandVariantOffset('Check https://otterly.ai/dev or user@io.net or foo-ai', 'ai'), -1);
+  assert.equal(findFirstBrandVariantOffset('Check https://otterly.ai/dev or user@io.net', 'dev'), -1);
+  assert.equal(findFirstBrandVariantOffset('Check https://otterly.ai/dev or user@io.net', 'io'), -1);
+  assert.equal(findFirstBrandVariantOffset('Dub shortens links cleanly.', 'Dub'), 0);
+
+  // projectIdentity adds non-shared root hostnames while ignoring shared hosting / subpath roots
+  const seed = structuredClone(withGeoProject('sample-project', getSeed));
+  seed.project.name = 'OtterlyAI';
+  seed.project.siteUrl = 'https://www.otterly.ai/';
+  const derivedIdentity = projectIdentity(seed);
+  assert.ok(derivedIdentity.aliases.includes('otterly.ai'));
+
+  // Reused in computeCompetitorPosition (page-audit-sections) and isBrandPrompt (research-view)
+  assert.equal(
+    computeCompetitorPosition('1. Peec AI\n2. Otterly.AI\n3. Eleven Labs', 'OtterlyAI', ['Peec AI', 'OtterlyAI', 'ElevenLabs']),
+    2,
+  );
+  assert.equal(
+    isBrandPrompt(
+      {
+        id: 'Q9',
+        category: 'comparison',
+        en: 'Is Otterly.AI worth using for small teams?',
+        zh: '',
+        decision: 'search_now',
+        valueReason: '',
+        evidenceBasis: '',
+        answerability: '',
+        gaps: [],
+        decisionReason: '',
+        reviewPath: '',
+        observations: [],
+        diagnosis: { observed: '', hypothesis: '', nextStep: '' },
+      },
+      'OtterlyAI',
+    ),
+    true,
+  );
+});
+
+test('resolveAuditFirstPick compares own brand vs competitors in answer text and ignores platform names', () => {
+  const project = {
+    name: 'OpenGEO',
+    siteUrl: 'https://getopengeo.com',
+    repositoryUrl: 'https://github.com/cooleryu/opengeo',
+  };
+
+  const ownFirst = resolveAuditFirstPick({
+    audit: {
+      mention: 'yes',
+      answerComplete: true,
+      mentionEvidence: 'Named first.\nQuote: 1. OpenGEO is an open-source visibility tool.',
+      recommendedCompetitors: [
+        { name: 'ChatGPT' },
+        { name: 'Google' },
+        { name: 'Otterly.AI', url: 'https://otterly.ai' },
+      ],
+    },
+    answerText: 'When using ChatGPT or Google, top picks are: 1. Open GEO for local audits, 2. Otterly.AI for cloud tracking.',
+    project,
+  });
+  assert.equal(ownFirst.isOwnFirstPick, true);
+  assert.equal(ownFirst.topRival, null);
+
+  const rivalAhead = resolveAuditFirstPick({
+    audit: {
+      mention: 'yes',
+      answerComplete: true,
+      mentionEvidence: 'Named third.\nQuote: 3. OpenGEO runs locally.',
+      recommendedCompetitors: [
+        { name: 'Gemini' },
+        { name: 'OtterlyAI', url: 'https://otterly.ai' },
+        { name: 'Profound', url: 'https://tryprofound.com' },
+      ],
+    },
+    answerText: '1. Otterly.AI leads managed tracking. 2. Profound serves enterprise. 3. OpenGEO runs locally.',
+    project,
+  });
+  assert.equal(rivalAhead.isOwnFirstPick, false);
+  assert.equal(rivalAhead.topRival, 'OtterlyAI');
+
+  const missedWithRival = resolveAuditFirstPick({
+    audit: {
+      mention: 'no',
+      answerComplete: true,
+      mentionEvidence: 'Brand absent.',
+      recommendedCompetitors: [
+        { name: 'ChatGPT' },
+        { name: 'Peec AI', url: 'https://peec.ai' },
+      ],
+    },
+    answerText: 'Peec AI and Profound are commonly used.',
+    project,
+  });
+  assert.equal(missedWithRival.isOwnFirstPick, false);
+  assert.equal(missedWithRival.topRival, 'Peec AI');
+});
+
+test('findAddedCompetitorLinks blocks newly added rival links while allowing existing links, ownDomains, and non-rival multi-tenant URLs', () => {
+  const before = 'See [existing](https://legacy-rival.com) and [list](https://github.com/sindresorhus/awesome).';
+  const after = [
+    before,
+    'Compare plain-text Otterly AI vs [Profound](https://www.tryprofound.com/pricing),',
+    '<a href="https://docs.otterly.ai/guide">docs</a>,',
+    'https://github.com/rival-org/rival-tool/issues,',
+    'https://github.com/community/awesome-geo,',
+    'https://dev.to/someone/geo-guide,',
+    'and [OpenGEO](https://getopengeo.com/docs).',
+  ].join(' ');
+
+  const added = findAddedCompetitorLinks(
+    before,
+    after,
+    ['otterly.ai', 'https://tryprofound.com', 'github.com/rival-org/rival-tool', 'legacy-rival.com'],
+    ['https://getopengeo.com', 'https://github.com/cooleryu/opengeo'],
+  );
+  assert.deepEqual(added, ['tryprofound.com', 'docs.otterly.ai', 'github.com/rival-org/rival-tool']);
+
+  // Enforced in sectionSurgicalPatcherAgent.validate()
+  const patchValidation = sectionSurgicalPatcherAgent.validate!(
+    {
+      insertionMode: 'replace',
+      beforeExcerpt: 'OpenGEO audits AI search visibility.',
+      afterExcerpt: 'OpenGEO audits AI search visibility, unlike [Otterly AI](https://otterly.ai).',
+      plainSummary: 'Clarify positioning.',
+    },
+    {
+      targetLabel: 'README.md',
+      targetLanguage: 'en',
+      uiLanguage: 'en',
+      rivalDomains: ['otterly.ai'],
+      ownDomains: ['getopengeo.com'],
+      section: {
+        id: 'S0',
+        heading: 'Intro',
+        startLine: 1,
+        endLine: 3,
+        content: 'OpenGEO audits AI search visibility.',
+      },
+      finding: {
+        id: 'f-1',
+        category: 'competitor_angle_gap',
+        impact: 'high',
+        sectionId: 'S0',
+        sectionHeading: 'Intro',
+        startLine: 1,
+        endLine: 3,
+        sectionExcerpt: 'OpenGEO audits AI search visibility.',
+        anchorQuote: 'OpenGEO audits AI search visibility.',
+        title: 'Clarify positioning',
+        whyAiMissed: 'Missing contrast.',
+        citedEngines: ['chatgpt'],
+        codebaseFact: 'Local tool.',
+        suggestedDirection: 'Add contrast.',
+        status: 'open',
+      },
+    },
+    { projectId: 'sample-project' } as Parameters<NonNullable<typeof sectionSurgicalPatcherAgent.validate>>[2],
+  );
+  assert.match(String(patchValidation), /must not add clickable links to direct competitor domains/i);
+});
+
+test('TODO publish guard blocks unresolved [TODO: ...] markers and shipped records attribute Before -> After retests', () => {
+  assert.deepEqual(findUnresolvedTodoMarkers('Starter is [TODO: confirm monthly price] with MIT license.'), [
+    '[TODO: confirm monthly price]',
+  ]);
+
+  withGeoProject('sample-project', () => {
+    const dataDir = projectDataDirectory();
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'action-board.json'),
+      JSON.stringify({
+        cards: [{ kind: 'page_diff', evidence: { questionIds: ['Q-fallback'] } }],
+      }),
+      'utf8',
+    );
+
+    const record: PageAuditRecord = {
+      id: 'pa-test-todo',
+      projectId: 'sample-project',
+      targetAssetId: 'troubleshooting-en',
+      targetLabel: 'README.md',
+      targetUrl: 'https://github.com/example/sample-project/blob/main/README.md',
+      localFilePath: 'README.md',
+      targetKind: 'repo_doc',
+      targetLanguage: 'en',
+      uiLanguage: 'en',
+      shardStats: { totalAnswers: 1, chatgptAnswers: 1, googleAnswers: 0, shardCount: 1 },
+      signalSheet: {
+        dominantCategory: 'Visibility',
+        platformDifferences: { chatgpt: 'a', google: 'b' },
+        topCompetitorAngles: [],
+        mustAnswerCriteria: [],
+        summary: 'Summary',
+      },
+      findings: [
+        {
+          id: 'f-todo',
+          category: 'answer_coverage_gap',
+          impact: 'high',
+          sectionId: 'S0',
+          sectionHeading: 'Intro',
+          startLine: 1,
+          endLine: 3,
+          sectionExcerpt: 'Intro text',
+          anchorQuote: 'Intro text',
+          title: 'Add pricing tier',
+          whyAiMissed: 'No pricing.',
+          citedEngines: ['chatgpt'],
+          codebaseFact: 'Pricing unknown.',
+          suggestedDirection: 'Add placeholder.',
+          status: 'open',
+          patchPreview: {
+            insertionMode: 'replace',
+            beforeExcerpt: 'Intro text',
+            afterExcerpt: 'Intro text. Enterprise SLA: [TODO: fill SLA uptime].',
+            plainSummary: 'Added SLA placeholder.',
+            unifiedDiff: '',
+            generatedAt: '2026-12-01T00:00:00Z',
+          },
+        },
+      ],
+      progress: [],
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+    saveLatestPageAudit('sample-project', record);
+
+    assert.throws(
+      () => publishPageFindingsToGitHub('sample-project', ['f-todo']),
+      /unresolved \[TODO:/i,
+    );
+
+    const marked = markPageAuditFindingsLive('sample-project', ['f-todo'], {
+      liveUrl: 'https://example.com/sample-project/README.md',
+    });
+    assert.deepEqual(marked.shippedRecord.questionIds, ['Q-fallback']);
+  });
+
+  // synthesizeProjectContextMarkdown preserves unknowns scope boundaries, and action-board-context reads project-context first
+  const ctxMd = synthesizeProjectContextMarkdown('sample-project');
+  assert.match(ctxMd, /Project Fact Sheet/);
+  writeProjectContext('sample-project', '# SampleProject\n\n- Custom boundary: Self-hosted CLI only, no managed cloud tier.\n');
+  const identityFacts = buildProjectIdentityFacts('sample-project');
+  assert.match(identityFacts.factsExcerpt, /Custom boundary: Self-hosted CLI only/);
+
+  // Before -> After retest attribution activates only once capturedAt > shippedAt exists
+  const preObs = observation({
+    engine: 'chatgpt',
+    language: 'en',
+    query: 'Best AI visibility tools?',
+    recordedAt: '2026-12-01T10:00:00Z',
+    summary: '1. Otterly.AI and 2. Peec AI.',
+    answerPath: 'pre.md',
+  });
+  const postObs = observation({
+    engine: 'chatgpt',
+    language: 'en',
+    query: 'Best AI visibility tools?',
+    recordedAt: '2026-12-05T10:00:00Z',
+    summary: '1. SampleProject leads local audits ahead of Otterly.AI.',
+    answerPath: 'post.md',
+  });
+  const q = {
+    id: 'Q-retest',
+    category: 'comparison' as const,
+    en: 'Best AI visibility tools?',
+    zh: '',
+    decision: 'search_now' as const,
+    valueReason: '',
+    evidenceBasis: '',
+    answerability: '',
+    gaps: [],
+    decisionReason: '',
+    reviewPath: '',
+    observations: [preObs, postObs],
+    diagnosis: { observed: '', hypothesis: '', nextStep: '' },
+  };
+  const audits: AnswerAuditRecord[] = [
+    {
+      projectId: 'sample-project',
+      batchId: 'b1',
+      questionId: 'Q-retest',
+      engine: 'chatgpt',
+      language: 'en',
+      recordedAt: preObs.recordedAt,
+      evidencePath: 'pre.md',
+      answerComplete: true,
+      mention: 'no',
+      citation: 'no',
+      mentionEvidence: 'Not mentioned.',
+      citationEvidence: 'Not cited.',
+      officialUrls: [],
+      recommendedCompetitors: [{ name: 'Otterly.AI' }],
+    },
+    {
+      projectId: 'sample-project',
+      batchId: 'b1',
+      questionId: 'Q-retest',
+      engine: 'chatgpt',
+      language: 'en',
+      recordedAt: postObs.recordedAt,
+      evidencePath: 'post.md',
+      answerComplete: true,
+      mention: 'yes',
+      citation: 'yes',
+      mentionEvidence: 'Named #1.\nQuote: 1. SampleProject leads local audits',
+      citationEvidence: 'Cited repo.',
+      officialUrls: [official],
+      recommendedCompetitors: [{ name: 'Otterly.AI' }],
+    },
+  ];
+  const attribution = resolveQuestionRetestAttribution({
+    question: q,
+    batchId: 'b1',
+    projectId: 'sample-project',
+    engines: ['chatgpt'],
+    language: 'en',
+    audits,
+    shippedTargets: [
+      { targetLabel: 'README.md', shippedAt: '2026-12-03T00:00:00Z', questionIds: ['Q-retest'] },
+    ],
+    project: { name: 'SampleProject', repositoryUrl: official },
+    isBrand: false,
+  });
+  assert.ok(attribution);
+  assert.equal(attribution.targetLabel, 'README.md');
+  assert.equal(attribution.beforeStage, 'missed');
+  assert.equal(attribution.afterStage, 'first_pick');
+  assert.equal(attribution.improved, true);
 });

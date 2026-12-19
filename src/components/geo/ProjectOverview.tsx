@@ -1,12 +1,17 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
 import { resolveProjectTargetLanguage } from '@/lib/geo/i18n';
+import {
+  fetchOptimizationSnapshot,
+  readCachedOptimizationSnapshot,
+  type OptimizationApiSnapshot,
+} from '@/lib/geo/optimization-client-cache';
 import type {
   ResearchBatch,
   ResearchEngine,
@@ -25,7 +30,9 @@ import {
 import {
   auditRows,
   isAiAnswerRow,
+  resolveAuditFirstPick,
   summarizeMetric,
+  type ShippedQuestionTarget,
 } from '@/lib/geo/overview-metrics';
 import {
   CONSUMER_RESEARCH_ENGINES,
@@ -144,6 +151,9 @@ export default function ProjectOverview({
   });
   const [earlyRetestHours, setEarlyRetestHours] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number | null>(null);
+  const [optSnapshot, setOptSnapshot] = useState<OptimizationApiSnapshot | null>(() =>
+    previewOnly ? null : readCachedOptimizationSnapshot(batch.projectId, uiLanguage),
+  );
   const questionSectionRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -151,6 +161,17 @@ export default function ProjectOverview({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setNowMs(Date.now());
   }, []);
+
+  useEffect(() => {
+    if (previewOnly || !batch.projectId) return;
+    let cancelled = false;
+    void fetchOptimizationSnapshot(batch.projectId, uiLanguage).then((snap) => {
+      if (!cancelled && snap) setOptSnapshot(snap);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [batch.projectId, latestShippedAt, previewOnly, uiLanguage]);
 
   const inScope = uiState.scope === scopeKey;
   const focus: FocusFilter = inScope ? uiState.focus : 'all';
@@ -319,9 +340,26 @@ export default function ProjectOverview({
     return { yes: m.yes, total: m.yes + m.no };
   };
   const brandLabel = project?.name?.trim() || (isEn ? 'your brand' : '品牌名');
-  const discoverySplit = splitCounts(
-    rows.filter((r) => !isBrandPrompt(r.question, project?.name)),
+  const discoveryRows = rows.filter((r) => !isBrandPrompt(r.question, project?.name));
+  const discoverySplit = splitCounts(discoveryRows);
+  const discoveryVerifiedAiRows = discoveryRows.filter(
+    (r) =>
+      r.observation &&
+      isAiAnswerRow(r) &&
+      r.audit?.answerComplete &&
+      r.audit.mention !== 'unknown',
   );
+  const discoveryFirstPick = {
+    first: discoveryVerifiedAiRows.filter(
+      (r) =>
+        resolveAuditFirstPick({
+          audit: r.audit,
+          answerText: r.observation?.summary,
+          project,
+        }).isOwnFirstPick,
+    ).length,
+    total: discoveryVerifiedAiRows.length,
+  };
   const brandSplit = splitCounts(
     rows.filter((r) => isBrandPrompt(r.question, project?.name)),
   );
@@ -478,6 +516,52 @@ export default function ProjectOverview({
     couldNotVerifyLabel,
   });
 
+  const shippedTargets = useMemo<ShippedQuestionTarget[]>(() => {
+    const targets: ShippedQuestionTarget[] = [];
+    const pageAudit = optSnapshot?.pageAudit;
+    const actionBoard = optSnapshot?.actionBoard;
+    const pageDiffFallbackIds =
+      actionBoard?.cards.find((c) => c.kind === 'page_diff')?.evidence.questionIds ?? [];
+
+    for (const rec of pageAudit?.shippedRecords ?? []) {
+      const fromFindings = (pageAudit?.findings ?? [])
+        .filter((f) => rec.findingIds.includes(f.id))
+        .flatMap((f) => f.questionIds ?? []);
+      const qIds =
+        rec.questionIds && rec.questionIds.length > 0
+          ? rec.questionIds
+          : fromFindings.length > 0
+            ? [...new Set(fromFindings)]
+            : pageDiffFallbackIds;
+      if (qIds.length > 0) {
+        targets.push({
+          targetLabel: rec.targetLabel,
+          shippedAt: rec.shippedAt,
+          questionIds: qIds,
+        });
+      }
+    }
+
+    for (const card of actionBoard?.cards ?? []) {
+      if (card.completedAt && card.evidence.questionIds.length > 0) {
+        targets.push({
+          targetLabel: card.target.label,
+          shippedAt: card.completedAt,
+          questionIds: card.evidence.questionIds,
+        });
+      }
+    }
+
+    return targets;
+  }, [optSnapshot]);
+
+  const affectedQuestionIds = useMemo(() => {
+    const validIds = new Set(
+      allQuestions.filter((q) => q.decision === 'search_now').map((q) => q.id),
+    );
+    return [...new Set(shippedTargets.flatMap((t) => t.questionIds).filter((id) => validIds.has(id)))];
+  }, [allQuestions, shippedTargets]);
+
   const unmeasuredConsumerEngines = CONSUMER_RESEARCH_ENGINES.filter(
     (e) => !availableEngines.includes(e),
   );
@@ -588,6 +672,7 @@ export default function ProjectOverview({
           mentionDisplay={mentionDisplay}
           brandSplit={brandSplit}
           discoverySplit={discoverySplit}
+          discoveryFirstPick={discoveryFirstPick}
           brandLabel={brandLabel}
         />
 
@@ -668,6 +753,7 @@ export default function ProjectOverview({
         ) : (
           <>
             <OverviewQuestionMatrix
+              batch={batch}
               displayedQuestions={displayedQuestions}
               project={project}
               matrixEngines={matrixEngines}
@@ -677,6 +763,21 @@ export default function ProjectOverview({
               onQuestion={onQuestion}
               allPlatforms={allPlatforms}
               selectedEngine={selectedEngine}
+              shippedTargets={shippedTargets}
+              affectedQuestionIds={affectedQuestionIds}
+              canRetest={!previewOnly && !startingCollect && collectJob?.status !== 'running'}
+              onRetestAffected={() => {
+                if (!affectedQuestionIds.length) return;
+                void startCollect({
+                  engine:
+                    selectedEngine === 'chatgpt' || selectedEngine === 'google'
+                      ? selectedEngine
+                      : 'all',
+                  force: true,
+                  questionIds: affectedQuestionIds,
+                  optimizationRunId: activeOptimizationRunId ?? undefined,
+                });
+              }}
             />
 
             {focus === 'all' &&

@@ -46,7 +46,7 @@ metadata:
 
 - [page-audit-mapper.md](page-audit-mapper.md)：把单个平台的一小批实测回答压缩成结构化信号。
 - [page-audit-reducer.md](page-audit-reducer.md)：把各分片信号去重合并成一份跨平台信号表。
-- [page-section-auditor.md](page-section-auditor.md)：对照信号表逐块检查当前页面，挑出最值得改的几处。
+- [page-section-auditor.md](page-section-auditor.md)：对照信号表逐块检查当前页面，挑出最值得改的几处，并通过可选的 `questionIds` 关联受影响的买家问题 ID（上线记录 `PageAuditShippedRecord` 会保留这些 `questionIds` 或回退读取 `page_diff` 卡片的 `evidence.questionIds`，用于后续原题重测的 `Before -> After` 归因对比）。
 - [section-surgical-patcher.md](section-surgical-patcher.md)：只针对用户选中的一条诊断和对应区块写最小改动。
 
 ## 参数

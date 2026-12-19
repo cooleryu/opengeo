@@ -37,6 +37,9 @@ export function OverviewCitationCard({
     >
       <div className="pov-metric-head">
         <span>{t('overview.officialCitation')}</span>
+        <small style={{ fontWeight: 450, fontSize: '11.5px', color: '#71717a' }}>
+          {isEn ? 'Linked to your site or repo' : '参考来源挂了你网址'}
+        </small>
       </div>
 
       <div className={`pov-gauge-row ${!sourceOnly && citationDisplay.isCalmZero ? 'is-calm-zero' : ''}`.trim()}>

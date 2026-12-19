@@ -36,7 +36,10 @@ import {
 } from './TaskWorkspace';
 import OptimizationHeroCard from './OptimizationHeroCard';
 import OptimizationStudio from './OptimizationStudio';
-import { fetchOptimizationSnapshot } from '@/lib/geo/optimization-client-cache';
+import {
+  fetchOptimizationSnapshot,
+  readCachedOptimizationSnapshot,
+} from '@/lib/geo/optimization-client-cache';
 import type { OptimizationRunViewModel } from '@/lib/geo/optimization/types';
 import { readQuestionGenerationStream } from './question-generation-stream';
 import type { QuestionGenerationProgress } from '@/lib/geo/question-types';
@@ -76,6 +79,7 @@ function OpenGeoAppInner() {
   const actionError = useRef('');
   const [questionGenerationProgress, setQuestionGenerationProgress] = useState<QuestionGenerationProgress>();
   const [optViewModel, setOptViewModel] = useState<OptimizationRunViewModel | null>(null);
+  const [apiLatestShippedAt, setApiLatestShippedAt] = useState<string | null>(null);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const projectButton = useRef<HTMLButtonElement>(null);
   const [storedData, setData] = useState<GeoState | null>(null),
@@ -87,6 +91,23 @@ function OpenGeoAppInner() {
   const [robotsNotice, setRobotsNotice] = useState<RobotsCheckResult | null>(null);
   const [dismissedRobotsOrigin, setDismissedRobotsOrigin] = useState<string | null>(null);
   const robotsProjectId = storedData?.project.id || '';
+
+  useEffect(() => {
+    const activePid = storedData?.project.id || '';
+    if (!activePid) {
+      setApiLatestShippedAt(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchOptimizationSnapshot(activePid, uiLanguage).then((payload) => {
+      if (cancelled || !payload) return;
+      if (payload.viewModel !== undefined) setOptViewModel(payload.viewModel ?? null);
+      setApiLatestShippedAt(payload.latestShippedAt ?? null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [storedData?.project.id, uiLanguage, page]);
 
   useEffect(() => {
     if (!robotsProjectId) {
@@ -213,6 +234,8 @@ function OpenGeoAppInner() {
         projectRef.current = requestedProject;
         setData(null);
         setProjectId(requestedProject);
+        setOptViewModel(null);
+        setApiLatestShippedAt(null);
         setError('');
         setToast('');
         setQuestionGenerationProgress(undefined);
@@ -679,6 +702,7 @@ function OpenGeoAppInner() {
       .map((d) => d.appliedRecord?.appliedAt || d.updatedAt)
       .filter((iso): iso is string => Boolean(iso && Number.isFinite(Date.parse(iso))))
       .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
+  const effectiveLatestShippedAt = apiLatestShippedAt ?? latestDeliverableShippedAt;
   const optNavBadge =
     optStatus === 'awaiting_approval'
       ? { label: t('status.awaitingApproval'), tone: 'emerald' }
@@ -829,13 +853,19 @@ function OpenGeoAppInner() {
                         hideCitedStrip={page === 'overview'}
                         onOpenStudio={(runId) => navigate('tasks', runId ?? '')}
                         onOpenQuestions={() => navigate('question-plan')}
-                        onStatusChange={setOptViewModel}
+                        onStatusChange={(vm) => {
+                          setOptViewModel(vm);
+                          const cached = readCachedOptimizationSnapshot(data.project.id, uiLanguage);
+                          if (cached?.latestShippedAt !== undefined) {
+                            setApiLatestShippedAt(cached.latestShippedAt ?? null);
+                          }
+                        }}
                       />
                     }
                     batch={data.latestResearch}
                     project={data.project}
                     activeOptimizationRunId={activeOptimizationRunId}
-                    latestShippedAt={latestDeliverableShippedAt}
+                    latestShippedAt={effectiveLatestShippedAt}
                     view={page === 'overview' ? 'overview' : 'questions'}
                     detailsOnly={
                       page === 'question-plan' || page === 'competitor'
@@ -1041,11 +1071,19 @@ function OpenGeoAppInner() {
                   )}
                   onRefresh={() => {
                     void refresh();
+                    void fetchOptimizationSnapshot(data.project.id, uiLanguage, { force: true }).then((payload) => {
+                      if (!payload) return;
+                      if (payload.viewModel !== undefined) setOptViewModel(payload.viewModel ?? null);
+                      setApiLatestShippedAt(payload.latestShippedAt ?? null);
+                    });
                   }}
                   onBackOverview={() => navigate('overview')}
                   onOpenQuestions={() => navigate('question-plan')}
                   onSelectRun={(runId) => navigate('tasks', runId)}
-                  onStatusChange={setOptViewModel}
+                  onStatusChange={(vm, shippedAt) => {
+                    setOptViewModel(vm);
+                    if (shippedAt !== undefined) setApiLatestShippedAt(shippedAt);
+                  }}
                 />
               )}
             </div>

@@ -35,6 +35,7 @@ title: 页面分块活页体检官
    - `answer_coverage_gap`：实测买家高频提问里的关键门槛或使用场景（如定价结构、适用边界、核心集成/兼容性、如何快速上手等），当前页面对应区块漏答或写得太隐晦。
    - `weak_claim_check`（**克制减法规则——默认静默！**）：**只有当你真的在原文里抓到明显无来源依据的夸大数字/空口号（如“8,000+ 用户”“10x 提升”），或者与已核实项目事实明显打架的过时描述时，才顺手出最多 1 条**；如果原文本身客观诚实、没有虚标硬伤，**绝对不要硬凑这一类**！
 
-4. **输出语言与文风**
+4. **输出语言、关联问题（`questionIds`）与文风**
    - 诊断卡的 `title`、`whyAiMissed`、`codebaseFact`、`suggestedDirection` 使用控制台语言（`uiLanguage`），大白话、短句、零 AI 黑话（严禁出现“身份锚点 / 实体消歧 / 证据密度 / 不是 A 而是 B”）。
    - `citedEngines` 只填与该条证据真正相关的平台（`chatgpt` / `google`）。
+   - 若输入包含 `buyerQuestions`（或 `aiAnswerEvidence[].questionId`），在每条诊断卡的可选字段 `questionIds` 中填入该处改动直接回应的 1～4 个真实 `questionId`（严格从输入已有的 ID 中挑选，绝不编造未知 ID，以便上线后做原题 `Before -> After` 重测归因）。

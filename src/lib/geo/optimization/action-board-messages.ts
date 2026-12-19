@@ -9,6 +9,8 @@ const MESSAGES = {
   'board.allDone': { en: 'All done. Re-run your questions to see what moved.', zh: '都做完了，重测一轮看看变化。' },
   'board.refresh': { en: 'Refresh plan', zh: '重新生成建议' },
   'board.refreshing': { en: 'Refreshing…', zh: '更新中…' },
+  'board.retestAffected': { en: 'Re-test affected questions', zh: '重测关联问题' },
+  'board.retestingAffected': { en: 'Starting re-test…', zh: '正在启动重测…' },
   'board.preparing': { en: 'Drafting cards…', zh: '正在起草卡片…' },
   'board.emptyTitle': { en: 'Turn this round into next steps', zh: '把这一轮实测变成下一步动作' },
   'board.emptyBody': {
