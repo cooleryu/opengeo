@@ -316,8 +316,3 @@ export function finishCollectSnapshot(
   );
   return next;
 }
-
-/** Finalize an optimization retest only when the run completed cleanly with zero skipped answers. */
-export function shouldFinalizeRetest(snap: BrowserCollectJobSnapshot): boolean {
-  return snap.status === 'completed' && snap.skippedCount === 0 && Boolean(snap.optimizationRunId);
-}

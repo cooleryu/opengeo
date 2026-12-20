@@ -11,13 +11,12 @@ import {
   newCollectTracking,
   noteCollectStderr,
   parseCollectEvent,
-  shouldFinalizeRetest,
   type CollectRunTracking,
 } from './browser-collect-events';
 import type { BrowserCollectJobSnapshot } from './browser-collect-types';
 import { BrowserCollectionError } from './browser-collection';
+import { requireGeoModelConnection } from './connection-settings';
 import { translateServerCode } from './i18n-server';
-import { finalizeOptimizationBrowserRetest } from './optimization';
 import { resolveGeoProject, withGeoProject } from './projects';
 import { getLatestResearch } from './research';
 
@@ -85,7 +84,6 @@ function idleSnapshot(projectId: string | null = null): BrowserCollectJobSnapsho
     engine: 'all',
     force: false,
     batchStartedAt: null,
-    optimizationRunId: null,
     spaceId: null,
     questionIds: null,
     completedCount: 0,
@@ -246,6 +244,7 @@ export interface ResumeBrowserCollectInput {
   jobId?: string;
   roundId?: string;
   spaceId?: number;
+  mode?: 'model' | 'agent';
 }
 
 export function resumeBrowserCollectJob(input: ResumeBrowserCollectInput): BrowserCollectJobSnapshot {
@@ -268,6 +267,9 @@ export function resumeBrowserCollectJob(input: ResumeBrowserCollectInput): Brows
     }
     if (input.roundId && state.snapshot.roundId !== input.roundId) {
       throw BrowserCollectionError.coded('stale_request', 409);
+    }
+    if ((state.snapshot.mode ?? 'model') !== 'agent') {
+      requireGeoModelConnection();
     }
     if (state.child.stdin && !state.child.stdin.destroyed) {
       state.tracking.handoff = null;
@@ -312,7 +314,7 @@ export function resumeBrowserCollectJob(input: ResumeBrowserCollectInput): Brows
   }
   const resolvedSpaceId = input.spaceId ?? (sameSnap ? state.snapshot.spaceId : null) ?? persisted?.spaceId ?? undefined;
   const resolvedRoundId = input.roundId ?? (sameSnap ? state.snapshot.roundId : null) ?? persisted?.roundId ?? undefined;
-  const resolvedMode = (sameSnap ? state.snapshot.mode : undefined) ?? persisted?.mode ?? 'agent';
+  const resolvedMode = (sameSnap ? state.snapshot.mode : undefined) ?? persisted?.mode ?? input.mode ?? 'agent';
   const resolvedSince = (sameSnap ? state.snapshot.batchStartedAt : null) ?? persisted?.startedAt ?? undefined;
   const resolvedEngine = sameSnap ? state.snapshot.engine : inferPersistedEngine(persisted);
   const resolvedQuestionIds = sameSnap && state.snapshot.questionIds
@@ -339,7 +341,6 @@ export interface StartBrowserCollectInput {
   force?: boolean;
   since?: string;
   questionIds?: string[];
-  optimizationRunId?: string;
   spaceId?: number;
   mode?: 'model' | 'agent';
   roundId?: string;
@@ -370,6 +371,9 @@ export function startBrowserCollectJob(
     if (!sameParams) {
       throw BrowserCollectionError.coded('collect_already_running', 409);
     }
+    if (mode !== 'agent') {
+      requireGeoModelConnection();
+    }
     state.tracking.handoff = null;
     state.snapshot = {
       ...state.snapshot,
@@ -397,15 +401,15 @@ export function startBrowserCollectJob(
 
   const engine = requestedEngine;
 
-  if (input.optimizationRunId && !VALID_ID.test(input.optimizationRunId)) {
-    throw BrowserCollectionError.coded('invalid_request', 400);
-  }
   if (input.roundId && !VALID_ID.test(input.roundId)) {
     throw BrowserCollectionError.coded('invalid_request', 400);
   }
   const cleanQuestionIds = (input.questionIds ?? []).filter((id) => VALID_ID.test(id));
   if (input.questionIds && cleanQuestionIds.length !== input.questionIds.length) {
     throw BrowserCollectionError.coded('invalid_request', 400);
+  }
+  if (mode !== 'agent') {
+    requireGeoModelConnection();
   }
   const spaceId =
     typeof input.spaceId === 'number' && Number.isSafeInteger(input.spaceId) && input.spaceId > 0
@@ -464,7 +468,6 @@ export function startBrowserCollectJob(
   if (input.resume) args.push('--resume', 'true');
   if (validatedSince) args.push('--since', validatedSince);
   if (cleanQuestionIds.length) args.push('--questions', cleanQuestionIds.join(','));
-  if (input.optimizationRunId) args.push('--optimization-run-id', input.optimizationRunId);
   if (spaceId) args.push('--space', String(spaceId));
 
   const now = new Date().toISOString();
@@ -481,7 +484,6 @@ export function startBrowserCollectJob(
     engine,
     force: Boolean(input.force),
     batchStartedAt: validatedSince || now,
-    optimizationRunId: input.optimizationRunId ?? null,
     spaceId,
     questionIds: cleanQuestionIds.length ? cleanQuestionIds : null,
     completedCount: 0,
@@ -569,13 +571,6 @@ export function startBrowserCollectJob(
       stoppedByUser: state.stoppedByUser,
       at: new Date().toISOString(),
     });
-    if (shouldFinalizeRetest(finished) && finished.optimizationRunId) {
-      try {
-        finalizeOptimizationBrowserRetest(projectId, finished.optimizationRunId);
-      } catch {
-        // Nothing new to compare, or the collector already finalized it.
-      }
-    }
     state.snapshot = finished;
   });
 

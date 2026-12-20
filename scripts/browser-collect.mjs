@@ -50,10 +50,6 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, i, a
 }, []));
 const base = args.base || process.env.OPENGEO_BASE_URL || 'http://127.0.0.1:4327';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const optimizationRunId = args['optimization-run-id']?.trim() || '';
-if (optimizationRunId && !/^[A-Za-z0-9_-]{1,120}$/.test(optimizationRunId)) {
-  throw new Error('优化任务编号无效。');
-}
 const collectMode = (args.mode || 'model').trim().toLowerCase();
 if (!['model', 'agent'].includes(collectMode)) {
   throw new Error('--mode 只支持 model 或 agent。');
@@ -89,25 +85,14 @@ async function failRound(reason, message) {
   await exitAfterFlush(1);
 }
 
-async function finalizeRetestIfNeeded() {
-  if (!optimizationRunId || !args.project) return;
-  try {
-    const res = await fetch(`${base}/api/geo/optimization`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: base },
-      body: JSON.stringify({
-        projectId: args.project,
-        action: 'finalize_retest',
-        runId: optimizationRunId,
-      }),
-    });
-    if (!res.ok) {
-      const payload = await res.json().catch(() => ({}));
-      console.error(`复测汇总未完成：${payload.error ?? res.status}`);
-    }
-  } catch (err) {
-    console.error(`复测汇总请求失败：${err instanceof Error ? err.message : String(err)}`);
-  }
+async function isRemoteModelConfigured() {
+  const settingsRes = await fetch(`${base}/api/geo/settings`).catch(() => null);
+  if (!settingsRes?.ok) return null;
+  const payload = await settingsRes.json().catch(() => null);
+  if (!payload || typeof payload !== 'object') return null;
+  if (typeof payload.modelConfigured === 'boolean') return payload.modelConfigured;
+  if (typeof payload.model?.configured === 'boolean') return payload.model.configured;
+  return null;
 }
 
 if (args.saved) {
@@ -115,15 +100,22 @@ if (args.saved) {
   const payload = JSON.parse(await fs.readFile(path.join(root, 'data', 'browser-captures', `${args.saved}.json`), 'utf8'));
   if (payload.captureId !== args.saved) throw new Error('采集编号与保存文件不一致。');
   const savedMode =
-    payload.raw?.collectionMode === 'agent' || payload.raw?.collector === 'agent-dom-capture'
-      ? 'agent'
-      : payload.raw?.collectionMode === 'model' || payload.raw?.collector === 'ai-page-reader'
-        ? 'model'
-        : null;
+    payload.raw?.collectionMode === 'model' || payload.raw?.collectionMode === 'agent'
+      ? payload.raw.collectionMode
+      : payload.raw?.collector === 'agent-dom-capture'
+        ? 'agent'
+        : payload.raw?.collector === 'ai-page-reader'
+          ? 'model'
+          : null;
   if (args.mode && savedMode && args.mode !== savedMode) {
     throw new Error(`保存的采集模式为 ${savedMode}，与传入的 --mode ${args.mode} 不一致。`);
   }
   const replayMode = args.mode ?? savedMode ?? 'model';
+  if (replayMode !== 'agent' && (await isRemoteModelConfigured()) === false) {
+    const err = new Error('尚未配置 AI 分析模型：请先在 OpenGEO 设置中配置模型 API Key，或使用 --mode agent 回放。');
+    err.code = 'MODEL_NOT_CONFIGURED';
+    throw err;
+  }
   if (args['retry-analysis'] === 'true') payload.retryAnalysis = true;
   await submitBrowserCapture({ base, root, mode: replayMode }, payload);
   process.exit(0);
@@ -141,6 +133,18 @@ if (args.space && !/^\d+$/.test(args.space)) throw new Error('浏览器工作区
 const response = await fetch(`${base}/api/geo?project=${encodeURIComponent(args.project)}`).catch(() => null);
 if (!response?.ok) await failRound('app_unreachable', '无法读取本地项目，请先启动 OpenGEO（npm run dev）。');
 const state = await response.json();
+if (collectMode !== 'agent') {
+  const configured =
+    typeof state?.settings?.modelConfigured === 'boolean'
+      ? state.settings.modelConfigured
+      : await isRemoteModelConfigured();
+  if (configured === false) {
+    await failRound(
+      'model_not_configured',
+      '尚未配置 AI 分析模型：请先在 OpenGEO 设置中配置模型 API Key，或改用 --mode agent 免模型采集。',
+    );
+  }
+}
 const batch = state.latestResearch;
 if (!batch?.questions?.length) {
   await failRound('no_questions', '当前项目还没有已确认的研究问题批次，请先在概览页面确认问题。');
@@ -271,7 +275,6 @@ if (args.question) {
     resume: args.resume === 'true',
     humanPause: humanPace,
     captureId,
-    ...(optimizationRunId ? { optimizationRunId } : {}),
   });
 } else {
   const engineArg = args.engine ?? priorReceipt?.engine ?? 'all';
@@ -314,7 +317,6 @@ if (args.question) {
         resume: false,
         humanPause: humanPace,
         captureId: savedItem.captureId || `browser-${randomUUID()}`,
-        ...(optimizationRunId ? { optimizationRunId } : {}),
       });
     }
     const langs = new Set(queue.map((item) => item.language));
@@ -322,7 +324,6 @@ if (args.question) {
     if (!queue.length) {
       emit({ type: 'nothing_to_do' });
       console.log(`原轮次 ${roundId} 的全部问题均已完成采集，无需重复运行。`);
-      await finalizeRetestIfNeeded();
       await exitAfterFlush(0);
     }
     await saveRoundReceipt();
@@ -375,14 +376,12 @@ if (args.question) {
           resume: false,
           humanPause: humanPace,
           captureId: priorCaptureByKey.get(`${q.id}:${engine}:${itemLang}`) ?? priorCaptureFallbackByKey.get(`${q.id}:${engine}`) ?? `browser-${randomUUID()}`,
-          ...(optimizationRunId ? { optimizationRunId } : {}),
         });
       }
     }
     if (!queue.length) {
       emit({ type: 'nothing_to_do' });
       console.log(`当前批次全部问题已完成 ${engines.join(' / ')} (${language}) 采集，无需重复运行（如需重采请加 --force true）。`);
-      await finalizeRetestIfNeeded();
       await exitAfterFlush(0);
     }
     await saveRoundReceipt();
@@ -696,8 +695,6 @@ async function runChromeDriver() {
       return;
     }
 
-    // Only finalize a retest when the round completed without skipped answers.
-    if (summary.failedCount === 0) await finalizeRetestIfNeeded();
     console.log(
       `本轮批量采集完成（跳过失败: ${summary.failedCount}，待人工核实: ${summary.reviewPendingCount}）！请刷新 OpenGEO 概览查看最新表现。`,
     );
@@ -1087,8 +1084,6 @@ await task.finish({ keep: [] });
       return;
     }
 
-    // Only finalize a retest when the round completed without skipped answers.
-    if (summary.failedCount === 0) await finalizeRetestIfNeeded();
     console.log(
       `本轮批量采集完成（跳过失败: ${summary.failedCount}，待人工核实: ${summary.reviewPendingCount}）！请刷新 OpenGEO 概览查看最新表现。`,
     );

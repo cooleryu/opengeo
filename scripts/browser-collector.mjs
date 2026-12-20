@@ -1,12 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { extractAgentObservation } from '../plugin/skills/ai-search-visibility-check/scripts/answer-capture.mjs';
+import { detectRobotCheck, extractAgentObservation } from '../plugin/skills/ai-search-visibility-check/scripts/answer-capture.mjs';
 import { resolveCapturedLinks } from '../plugin/skills/ai-search-visibility-check/scripts/quick-check.mjs';
 
-// The browser only does what a person would: open the site, type the question,
-// wait for the page to settle and copy what is on screen. Deciding what the page
-// shows, where the answer is and which links it cites is the AI page reader's job
-// (src/lib/geo/page-reader.ts), so nothing here depends on one site's layout.
+// The browser opens the target search engine, submits the prompt, waits for the
+// page to settle, and runs deterministic DOM answer/citation extraction locally
+// (zero LLM page-reader calls) before submitting immutable evidence for review.
 
 // Each failure carries a code so the app can say what went wrong in the reader's language
 // (reasons are listed in collect-events.mjs); the message stays the detailed local log.
@@ -131,8 +130,10 @@ export function capturePage() {
   const findGoogleAiOverviewContainer = () => {
     const boundaryHeadingRe = /^(?:web results|search results|people also ask|discussions and forums|related searches|sponsored|more results|网页搜索结果|搜索结果|大家还在问|相关搜索|赞助商广告)$/i;
     const overviewHeadingRe = /^(?:ai overview|ai 概览)$/i;
+    const organicBlockSelector = '#rso, #search, [data-rpos], div.g';
     let passedOrganicBoundary = false;
     let headingEl = null;
+    let headingText = '';
     for (const el of root.querySelectorAll('h1, h2, h3, [role="heading"], div, span')) {
       if (!visible(el) || el.children.length > 2) continue;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -143,20 +144,26 @@ export function capturePage() {
       }
       if (!passedOrganicBoundary && overviewHeadingRe.test(t)) {
         headingEl = el;
+        headingText = t;
         break;
       }
     }
     if (!headingEl) return null;
-    const containsOrganicBoundary = (node) => [...node.querySelectorAll('h1, h2, h3, [role="heading"]')].some((h) =>
-      visible(h) && boundaryHeadingRe.test((h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim()),
-    );
+    const containsOrganicBoundary = (node) =>
+      Boolean(node.matches?.(organicBlockSelector) || node.querySelector?.(organicBlockSelector)) ||
+      [...node.querySelectorAll('h1, h2, h3, [role="heading"]')].some((h) =>
+        visible(h) && boundaryHeadingRe.test((h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim()),
+      );
     let container = headingEl.parentElement;
-    let best = container;
+    let best = null;
     while (container && container !== root && container !== document.body) {
       if (containsOrganicBoundary(container)) break;
       best = container;
       container = container.parentElement;
     }
+    if (!best) return null;
+    const bestText = (best.innerText || best.textContent || '').replace(/\s+/g, ' ').trim();
+    if (bestText.length <= headingText.length) return null;
     return best;
   };
   let pageText = '';
@@ -447,7 +454,10 @@ export function applyChatgptPersonalizationConditions(conditions, personalizatio
   let mode = conditions.mode;
   let noteSuffix;
   if (state === 'unpersonalized' || state === 'switched') {
-    mode = conditions.mode === 'temporary_chat' ? 'temporary_chat_unpersonalized' : conditions.mode;
+    mode =
+      conditions.mode === 'temporary_chat' || conditions.mode === 'web_agent_capture'
+        ? 'temporary_chat_unpersonalized'
+        : conditions.mode;
     noteSuffix = `Personalization toggle: ${state}.`;
   } else if (state === 'personalized') {
     mode = 'temporary_chat_personalized';
@@ -531,33 +541,6 @@ async function fetchLocal(url, init, retries = 1, externalSignal) {
   throw taggedError(`${lastError?.message ?? 'fetch failed'}${detail}`, 'APP_UNREACHABLE');
 }
 
-async function readPage(input, snapshot, attempt, externalSignal) {
-  const timeoutSignal = AbortSignal.timeout(240000);
-  const signal = externalSignal && typeof AbortSignal.any === 'function'
-    ? AbortSignal.any([timeoutSignal, externalSignal])
-    : timeoutSignal;
-  const pageCapture = {
-    pageUrl: snapshot.pageUrl,
-    title: snapshot.title,
-    headerText: snapshot.headerText,
-    pageText: snapshot.pageText,
-    links: snapshot.links,
-    signInVisible: snapshot.signInVisible,
-  };
-  const response = await fetchLocal(`${input.base}/api/geo/browser-pages`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: input.base },
-    body: JSON.stringify({ projectId: input.projectId, batchId: input.batchId, questionId: input.questionId,
-      captureId: input.captureId, attempt, query: input.query, language: input.language, engine: input.engine, ...pageCapture }),
-    signal,
-  }, 1, externalSignal);
-  const reading = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw taggedError(`AI 读取页面未完成：${reading.error ?? response.status}`,
-      reading.code === 'model_not_configured' ? 'MODEL_NOT_CONFIGURED' : 'PAGE_READ_FAILED');
-  }
-  return reading;
-}
-
 /** Runs in the page. Marks a safe, non-link citation expansion control inside Google AI Overview or ChatGPT's turn toolbar. */
 export function markCitationExpandControl(engine) {
   const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : true);
@@ -566,8 +549,10 @@ export function markCitationExpandControl(engine) {
   if (engine === 'google') {
     const boundaryHeadingRe = /^(?:web results|search results|people also ask|discussions and forums|related searches|sponsored|more results|网页搜索结果|搜索结果|大家还在问|相关搜索|赞助商广告)$/i;
     const overviewHeadingRe = /^(?:ai overview|ai 概览)$/i;
+    const organicBlockSelector = '#rso, #search, [data-rpos], div.g';
     let passedOrganicBoundary = false;
     let headingEl = null;
+    let headingText = '';
     for (const el of root.querySelectorAll('h1, h2, h3, [role="heading"], div, span')) {
       if (!visible(el) || el.children.length > 2) continue;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -578,21 +563,26 @@ export function markCitationExpandControl(engine) {
       }
       if (!passedOrganicBoundary && overviewHeadingRe.test(t)) {
         headingEl = el;
+        headingText = t;
         break;
       }
     }
     if (!headingEl) return null;
-    const containsOrganicBoundary = (node) => [...node.querySelectorAll('h1, h2, h3, [role="heading"]')].some((h) =>
-      visible(h) && boundaryHeadingRe.test((h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim()),
-    );
+    const containsOrganicBoundary = (node) =>
+      Boolean(node.matches?.(organicBlockSelector) || node.querySelector?.(organicBlockSelector)) ||
+      [...node.querySelectorAll('h1, h2, h3, [role="heading"]')].some((h) =>
+        visible(h) && boundaryHeadingRe.test((h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim()),
+      );
     let container = headingEl.parentElement;
-    let aiScope = container;
+    let aiScope = null;
     while (container && container !== root && container !== document.body) {
       if (containsOrganicBoundary(container)) break;
       aiScope = container;
       container = container.parentElement;
     }
     if (!aiScope) return null;
+    const scopeText = (aiScope.innerText || aiScope.textContent || '').replace(/\s+/g, ' ').trim();
+    if (scopeText.length <= headingText.length) return null;
     const controls = [...aiScope.querySelectorAll('button, [role="button"]')]
       .filter((el) => visible(el) && !el.disabled && el.tagName !== 'A' && !el.closest('a[href]'));
     const showAll = controls.find((el) => {
@@ -654,10 +644,9 @@ export async function collectBrowserQuestion(
     const prior = JSON.parse(await fs.readFile(captureFile, 'utf8'));
     if (prior.projectId !== input.projectId || prior.batchId !== input.batchId || prior.questionId !== input.questionId ||
       prior.query !== input.query || prior.engine !== input.engine || prior.language !== input.language) throw new Error('采集编号已对应其他问题。');
-    const replayPayload = input.optimizationRunId ? { ...prior, optimizationRunId: input.optimizationRunId } : prior;
-    if (deferSubmit) return { deferred: true, captureFile, payload: replayPayload };
+    if (deferSubmit) return { deferred: true, captureFile, payload: prior };
     onStage?.('saving');
-    return submitBrowserCapture(input, replayPayload);
+    return submitBrowserCapture(input, prior);
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
   const engine = ENGINES[input.engine];
@@ -701,7 +690,21 @@ export async function collectBrowserQuestion(
         tempChatPersonalization = await ensureUnpersonalizedTemporaryChat(page, { waitMs: toggleWaitMs, signal });
       }
       if (!(await askQuestion(page, input.query, input.humanPause, { retryMs: quiet.inputRetryMs ?? quiet.retryMs ?? 1200 }))) {
-        console.log('页面上没有可点击的输入框，交给 AI 判断页面状态…');
+        checkAborted();
+        const failSnapshot = await page.evaluate(capturePage);
+        const robot = detectRobotCheck({
+          pageUrl: failSnapshot.pageUrl,
+          title: failSnapshot.title,
+          pageText: failSnapshot.pageText,
+          phase: 'pre',
+        });
+        if (robot) {
+          throw taggedError(`${engine.label} 需要人工验证：请在浏览器窗口里完成“我不是机器人”检查后点击继续。未把这次搜索记为零。`, 'NEEDS_HUMAN_HANDOFF', { handoffReason: 'robot_check' });
+        }
+        if (failSnapshot.signInVisible || (await page.evaluate(signInShown))) {
+          throw taggedError(`${engine.label} 需要先登录，请在打开的浏览器窗口登录后点击继续。`, 'NEEDS_HUMAN_HANDOFF', { handoffReason: 'sign_in' });
+        }
+        throw taggedError(`没有取得可用回答：${engine.label} 页面未显示可点击的提问输入框。`, 'NO_ANSWER');
       }
       onQuestionAsked?.();
     });
@@ -728,34 +731,29 @@ export async function collectBrowserQuestion(
     }
     const snapshot = await page.evaluate(capturePage);
     checkAborted();
-    let reading;
-    if (agentMode) {
-      let resolvedLinks = snapshot.links ?? [];
-      let resolvedDrawerLinks = Array.isArray(snapshot.citationDrawerLinks) ? snapshot.citationDrawerLinks : [];
-      try {
-        resolvedLinks = await resolveCapturedLinks(resolvedLinks, { maxResolve: 40 });
-        if (resolvedDrawerLinks.length) {
-          resolvedDrawerLinks = await resolveCapturedLinks(resolvedDrawerLinks, { maxResolve: 40 });
-        }
-      } catch {
-        // Keep raw captured links if optional redirect resolution fails.
+    let resolvedLinks = snapshot.links ?? [];
+    let resolvedDrawerLinks = Array.isArray(snapshot.citationDrawerLinks) ? snapshot.citationDrawerLinks : [];
+    try {
+      resolvedLinks = await resolveCapturedLinks(resolvedLinks, { maxResolve: 40 });
+      if (resolvedDrawerLinks.length) {
+        resolvedDrawerLinks = await resolveCapturedLinks(resolvedDrawerLinks, { maxResolve: 40 });
       }
-      reading = extractAgentObservation({
-        engine: input.engine,
-        query: input.query,
-        language: input.language,
-        snapshot: resolvedDrawerLinks.length ? { ...snapshot, citationDrawerLinks: resolvedDrawerLinks } : snapshot,
-        quietSettled: Boolean(quietSettled),
-        resolvedLinks,
-      });
-      reading.resolvedLinks = resolvedLinks;
-    } else {
-      reading = await readPage(input, snapshot, attempt, signal);
+    } catch {
+      // Keep raw captured links if optional redirect resolution fails.
     }
+    const reading = extractAgentObservation({
+      engine: input.engine,
+      query: input.query,
+      language: input.language,
+      snapshot: resolvedDrawerLinks.length ? { ...snapshot, citationDrawerLinks: resolvedDrawerLinks } : snapshot,
+      quietSettled: Boolean(quietSettled),
+      resolvedLinks,
+    });
+    reading.resolvedLinks = resolvedLinks;
     checkAborted();
     if (reading.state === 'not_finished') {
       lastNote = reading.message ?? '';
-      console.log(agentMode ? '页面尚未稳定或未检测到完整回答节点，稍等后再读…' : 'AI 判断回答还没生成完，稍等后再读…');
+      console.log('页面尚未稳定或未检测到完整回答节点，稍等后再读…');
       await sleepWithSignal(quiet.retryMs ?? 8000, signal);
       checkAborted();
       continue;
@@ -775,13 +773,12 @@ export async function collectBrowserQuestion(
         : reading.observation?.conditions;
     const payload = {
       projectId: input.projectId, batchId: input.batchId, questionId: input.questionId,
-      ...(input.optimizationRunId ? { optimizationRunId: input.optimizationRunId } : {}),
       query: input.query, language: input.language, engine: input.engine, captureId: input.captureId,
       recordedAt: new Date().toISOString(), pageUrl: snapshot.pageUrl,
       ...reading.observation,
       ...(observationConditions ? { conditions: observationConditions } : {}),
       raw: {
-        collector: agentMode ? 'agent-dom-capture' : 'ai-page-reader',
+        collector: 'dom-capture',
         collectionMode: agentMode ? 'agent' : 'model',
         attempt,
         reader: reading.reader,

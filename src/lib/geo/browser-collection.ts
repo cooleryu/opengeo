@@ -5,7 +5,6 @@ import { z } from 'zod';
 import { analyzeResearchObservation } from './answer-audit';
 import { requireLocalRequest } from './local-request';
 import type { GeoStructuredModel } from './connection-settings';
-import { ensureProjectRelationalData, withProjectDb } from './db';
 import { attachOverviewData } from './overview-data';
 import { evidenceLocation, resolveGeoProject, withGeoProject } from './projects';
 import { appendResearchObservation, getResearchBatch, getResearchRun, ResearchStoreError, saveResearchRun, type ResearchRunRecord } from './research-store';
@@ -183,39 +182,6 @@ function stripOptimizationLink(input: CaptureInput): Omit<CaptureInput, 'optimiz
   return rest;
 }
 
-function linkBrowserObservationToOptimizationRun(
-  projectId: string,
-  optimizationRunId: string | undefined,
-  observationId: string | undefined,
-): void {
-  if (!optimizationRunId || !observationId) return;
-  withProjectDb(projectId, (db, id) => {
-    ensureProjectRelationalData(id, db);
-    const row = db
-      .prepare(
-        'SELECT followup_obs_ids_json FROM opengeo_optimization_runs WHERE project_id = ? AND id = ?',
-      )
-      .get(id, optimizationRunId) as { followup_obs_ids_json: string } | undefined;
-    if (!row) return;
-    db.prepare(
-      'UPDATE opengeo_observations SET optimization_run_id = ? WHERE project_id = ? AND id = ?',
-    ).run(optimizationRunId, id, observationId);
-    let ids: string[] = [];
-    try {
-      const parsed = JSON.parse(row.followup_obs_ids_json);
-      if (Array.isArray(parsed)) ids = parsed.filter((item): item is string => typeof item === 'string');
-    } catch {
-      ids = [];
-    }
-    if (!ids.includes(observationId)) {
-      ids.push(observationId);
-      db.prepare(
-        'UPDATE opengeo_optimization_runs SET followup_obs_ids_json = ?, updated_at = ? WHERE project_id = ? AND id = ?',
-      ).run(JSON.stringify(ids), new Date().toISOString(), id, optimizationRunId);
-    }
-  });
-}
-
 /** Save immutable browser evidence and the observation before awaiting the existing AI audit. */
 export async function ingestBrowserObservation(value: unknown, options: BrowserIngestOptions = {}) {
   const parsed = browserObservationSchema.safeParse(value);
@@ -252,11 +218,9 @@ export async function ingestBrowserObservation(value: unknown, options: BrowserI
     const current = resultFor(capture, duplicate);
     if (current.status === 'analyzing') return current;
     if (current.audit && (!retryAnalysis || !current.retryable)) {
-      if (current.observation) linkBrowserObservationToOptimizationRun(input.projectId, input.optimizationRunId, current.observation.id);
       return current;
     }
     if (current.run && current.run.status !== 'running' && !retryAnalysis) {
-      if (current.observation) linkBrowserObservationToOptimizationRun(input.projectId, input.optimizationRunId, current.observation.id);
       return current;
     }
     // A process-owned exclusive lease prevents duplicate model calls across requests or workers.
@@ -273,11 +237,9 @@ export async function ingestBrowserObservation(value: unknown, options: BrowserI
       const fresh = resultFor(capture, duplicate, true);
       run = fresh.run;
       if (fresh.audit && (!retryAnalysis || !fresh.retryable)) {
-        if (fresh.observation) linkBrowserObservationToOptimizationRun(input.projectId, input.optimizationRunId, fresh.observation.id);
         return { ...fresh, duplicate: true };
       }
       if (run && run.status !== 'running' && !retryAnalysis) {
-        if (fresh.observation) linkBrowserObservationToOptimizationRun(input.projectId, input.optimizationRunId, fresh.observation.id);
         return { ...fresh, duplicate: true };
       }
       if (!run) run = saveResearchRun(input.projectId, {
@@ -290,7 +252,6 @@ export async function ingestBrowserObservation(value: unknown, options: BrowserI
       });
       const observation = fresh.observation ?? observationFromCapture(capture);
       appendResearchObservation(input.projectId, input.batchId, input.questionId, observation);
-      linkBrowserObservationToOptimizationRun(input.projectId, input.optimizationRunId, observation.id);
       if (run.status === 'running') run = saveResearchRun(input.projectId, { ...run, completedCount: 1, phase: 'analyzing', updatedAt: new Date().toISOString() });
       const { review, ...analysisOptions } = options;
       const audit = review ? review(batch, input.questionId, observation) : await analyzeResearchObservation(batch, input.questionId, observation,

@@ -55,7 +55,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ job: localizeBrowserCollectSnapshot(stopBrowserCollectJob(scope), lang) });
     }
     if (action === 'resume') {
-      const job = resumeBrowserCollectJob({ projectId, baseOrigin, jobId, roundId, spaceId });
+      const mode = body.mode === 'agent' || body.mode === 'model' ? body.mode : undefined;
+      const job = resumeBrowserCollectJob({ projectId, baseOrigin, jobId, roundId, spaceId, mode });
       return NextResponse.json({ job: localizeBrowserCollectSnapshot(job, lang) });
     }
     if (action === 'start') {
@@ -69,8 +70,6 @@ export async function POST(request: NextRequest) {
       const questionIds = Array.isArray(body.questionIds)
         ? body.questionIds.filter((item): item is string => typeof item === 'string')
         : undefined;
-      const optimizationRunId =
-        typeof body.optimizationRunId === 'string' ? body.optimizationRunId : undefined;
 
       const job = startBrowserCollectJob({
         projectId,
@@ -79,7 +78,6 @@ export async function POST(request: NextRequest) {
         force,
         since: since || undefined,
         questionIds,
-        optimizationRunId,
         spaceId,
         mode,
         roundId,

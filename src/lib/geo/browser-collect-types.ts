@@ -15,7 +15,8 @@ export interface BrowserCollectJobSnapshot {
   engine: 'all' | 'chatgpt' | 'google';
   force?: boolean;
   batchStartedAt?: string | null;
-  optimizationRunId: string | null;
+  /** Optional deprecated field retained only for legacy fixture type compatibility. */
+  optimizationRunId?: string | null;
   spaceId: number | null;
   /** Question ids this run was limited to (null: every confirmed question); resume reuses them. */
   questionIds?: string[] | null;
