@@ -7,6 +7,7 @@ import type { GeoSeed } from './types';
 
 const saveSchema = z.object({
   candidateId: z.string().min(1).max(180).optional(),
+  previousCandidateId: z.string().min(1).max(180).optional(),
   sourceQuestionId: z.string().min(1).max(160).optional(),
   query: z.string().trim().min(3, '问题至少需要 3 个字。').max(300, '问题请控制在 300 字以内。'),
   queryEn: z.string().trim().max(300).optional(),
@@ -32,11 +33,50 @@ function editableCandidate(plan: GeoQuestionPlan, id: string): QuestionCandidate
   return candidate;
 }
 
+function normalizeWording(value: string): string {
+  return value.normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+
+function isPureEnglishWording(value: string): boolean {
+  return !/[\p{Script=Han}]/u.test(value) && /[A-Za-z]{3,}/.test(value);
+}
+
 /** Saves a human draft without invoking a model or changing measured source questions. */
 export function saveManualQuestion(plan: GeoQuestionPlan, seed: GeoSeed, input: unknown, research?: ResearchBatch | null): GeoQuestionPlan {
   const values = saveSchema.parse(input);
-  const previous = values.candidateId ? editableCandidate(plan, values.candidateId) : undefined;
-  const queryEn = values.queryEn === undefined ? previous?.queryEn : values.queryEn || undefined;
+  if (
+    values.candidateId &&
+    values.previousCandidateId &&
+    values.candidateId !== values.previousCandidateId
+  ) {
+    throw new Error('Conflicting candidateId and previousCandidateId.');
+  }
+  const targetCandidateId = values.candidateId ?? values.previousCandidateId;
+  const previous = targetCandidateId ? editableCandidate(plan, targetCandidateId) : undefined;
+  const queryChanged = Boolean(
+    previous && normalizeWording(values.query) !== normalizeWording(previous.query),
+  );
+  const englishQuery = isPureEnglishWording(values.query);
+  let queryEn: string | undefined;
+  if (values.queryEn === undefined) {
+    // Never inherit a stale English translation when the primary prompt wording changed.
+    queryEn = previous && !queryChanged ? previous.queryEn : undefined;
+  } else {
+    const trimmedEn = values.queryEn.trim();
+    if (!trimmedEn) {
+      queryEn = undefined;
+    } else if (
+      englishQuery &&
+      (normalizeWording(trimmedEn) === normalizeWording(values.query) ||
+        (queryChanged &&
+          previous?.queryEn &&
+          normalizeWording(trimmedEn) === normalizeWording(previous.queryEn)))
+    ) {
+      queryEn = undefined;
+    } else {
+      queryEn = trimmedEn;
+    }
+  }
   if (queryEn && queryEn.length < 3) throw new Error('英文问法至少需要 3 个字符；未准备好可以留空。');
   if (new Set(values.assetIds).size !== values.assetIds.length) throw new Error('题目引用了重复的材料。');
   const assets = values.assetIds.map(id => {

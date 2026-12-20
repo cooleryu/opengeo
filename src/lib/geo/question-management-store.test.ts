@@ -85,7 +85,7 @@ test('pending and excluded questions cannot be selected, and confirmation is lim
     await assert.rejects(act('select_question', { candidateId: first.id, selected: true }), /未通过审核/);
     const edited = await act('save_question', { ...draft, candidateId: first.id, query: '怎样为正在播放的录像关闭可能剧透的推荐？' });
     const replacement = edited.candidates.at(-1)!;
-    assert.equal(replacement.queryEn, first.queryEn);
+    assert.equal(replacement.queryEn, undefined);
     assert.equal(replacement.review.status, 'pending');
     await assert.rejects(act('select_question', { candidateId: first.id, selected: true }), /新版本/);
     assert.equal(getQuestionPlan().candidates.filter(item => item.selected).length, 7);

@@ -5,6 +5,7 @@ import type { GeoSeed } from './types';
 import { buildInitialQuestionPlan, validateQuestionPlan } from './question-planner';
 import { reviewManualQuestion, saveManualQuestion, type SaveQuestionInput } from './question-management';
 import { getLatestResearch } from './research';
+import { researchBatchFromPlan } from './research-batch-plan';
 
 const seed = seedData as unknown as GeoSeed;
 const draft: SaveQuestionInput = {
@@ -92,4 +93,81 @@ test('manual review cannot bypass malformed brand questions or fabricate source 
   changed.candidates.at(-1)!.assetIds = [seed.assets[0].id];
   changed.candidates.at(-1)!.evidence = [{ assetId: seed.assets[0].id, quote: '这是一段不存在于材料的编造证据，不能保存。' }];
   assert.throws(() => validateQuestionPlan(changed, seed), /摘录必须/);
+});
+
+test('editing prompt wording clears stale queryEn while non-wording edits preserve it and English edits sync to research batch', () => {
+  let plan = saveManualQuestion(buildInitialQuestionPlan(seed), seed, {
+    ...draft,
+    query: '编程助手运行旧计划前需要检查哪些变化？',
+    queryEn: 'What should an agent check before running an old plan?',
+  });
+  const first = plan.candidates.at(-1)!;
+  assert.equal(first.queryEn, 'What should an agent check before running an old plan?');
+
+  // 1. Metadata-only edit (query unchanged, queryEn omitted) preserves queryEn.
+  plan = saveManualQuestion(plan, seed, {
+    ...draft,
+    previousCandidateId: first.id,
+    query: first.query,
+    rationale: '补充新的业务价值说明，但保持原题字面不变。',
+  });
+  const metadataEdited = plan.candidates.at(-1)!;
+  assert.equal(metadataEdited.supersedesCandidateId, first.id);
+  assert.equal(metadataEdited.queryEn, first.queryEn);
+
+  // 2. Wording edit in Chinese without queryEn clears stale previous.queryEn.
+  plan = saveManualQuestion(plan, seed, {
+    ...draft,
+    previousCandidateId: metadataEdited.id,
+    query: '自动化工作流恢复执行时怎样校验外部依赖？',
+  });
+  const zhRewritten = plan.candidates.at(-1)!;
+  assert.equal(zhRewritten.supersedesCandidateId, metadataEdited.id);
+  assert.equal(zhRewritten.queryEn, undefined);
+
+  // 3. Explicit new queryEn on wording edit is honored.
+  plan = saveManualQuestion(plan, seed, {
+    ...draft,
+    candidateId: zhRewritten.id,
+    query: '自动化工作流恢复执行前怎样核对上下文？',
+    queryEn: 'How to verify context before resuming an automated workflow?',
+  });
+  const bilingualUpdated = plan.candidates.at(-1)!;
+  assert.equal(
+    bilingualUpdated.queryEn,
+    'How to verify context before resuming an automated workflow?',
+  );
+
+  // 4. Rewriting query directly into English clears stale previous.queryEn so English batches run the new English wording.
+  plan = saveManualQuestion(plan, seed, {
+    ...draft,
+    previousCandidateId: bilingualUpdated.id,
+    query: 'Which tools verify safety checks before resuming paused coding tasks?',
+  });
+  const enRewritten = plan.candidates.at(-1)!;
+  assert.equal(enRewritten.queryEn, undefined);
+
+  plan = reviewManualQuestion(plan, seed, {
+    candidateId: enRewritten.id,
+    decision: 'include',
+    reason: '确认在英文搜索中测试改写后的新问题。',
+  });
+  const readyPlan = validateQuestionPlan(
+    {
+      ...plan,
+      status: 'ready',
+      candidates: plan.candidates.map((item) => ({
+        ...item,
+        selected: item.id === enRewritten.id,
+      })),
+    },
+    seed,
+  );
+  const batch = researchBatchFromPlan(readyPlan, seed);
+  assert.equal(batch.questions.length, 1);
+  assert.equal(
+    batch.questions[0].en,
+    'Which tools verify safety checks before resuming paused coding tasks?',
+  );
+  assert.equal(batch.questions[0].zh, '');
 });

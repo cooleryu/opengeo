@@ -1,172 +1,154 @@
-# Getting Started: Run OpenGEO Locally and Capture Your First ChatGPT + Google AI Overview Answers
+# Getting Started: Run OpenGEO Locally for ChatGPT and Google AI Overviews
 
 [简体中文](getting-started.zh-CN.md)
 
-Ask ChatGPT or Google AI Overviews which tools track brand visibility in AI answers, and you get a tidy list — Otterly, Peec AI, Profound, Ahrefs, Semrush — with their pages cited underneath. Your own repository is not in that answer, and nothing in your docs tells those assistants what you actually do.
+Ask ChatGPT or Google AI Overviews which tools solve a problem in your category, and buyers act on the first few names and cited links returned. Model API calls rarely match what a real buyer sees in a browser, and editing pages without saving the exact before-and-after answers turns visibility work into guesswork.
 
-That gap keeps working against you. Buyers who used to scroll a results page now ask an assistant and act on the first three names it returns, and the pages those models have already read are the pages that get quoted. Running the questions yourself, keeping the real answers, and fixing the pages that lose is how you get into that set.
+OpenGEO gives you two ways to run the same local measurement and improvement loop on your own machine:
 
-This guide takes you from a fresh install to a first recorded round. By the end you will have a project built from your public links, real ChatGPT and Google AI Overview answers stored with their citation links, a read of the winner pages behind the questions that miss you, and a retest of the original question once a draft goes live.
-
-## How it works
-
-OpenGEO is a local workbench for one loop: ask the questions your customers ask AI search, keep the full answer and the pages it cited, find the questions where you are missing, and get a draft written for each gap. It runs on your own machine — the project profile, saved answers, and the keys you enter stay in local files and never leave your computer.
-
-Four things to recognise before you click anything:
-
-| Concept | What it is | Why you need it |
-| --- | --- | --- |
-| Your project profile | Your public homepage or repository page, plus a few sentences on who you serve and how you differ | The workbench reads it to understand your product; question generation and draft writing both depend on it |
-| Customer questions | The phrases a buyer would type into an AI to find something like yours, compare alternatives, or look you up by name | One fixed list is what makes before-and-after answers comparable |
-| Answer evidence | The full answer text saved after each question, plus the reference pages shown under it | You check conclusions against the original text instead of your memory |
-| Winner breakdown, matching drafts, retest | A read of the externally cited pages that beat you, the draft written against them, and the same question asked again after you publish | Each change maps to something you can actually observe |
-
-The loop in three moves: **create a project -> collect and compare answers -> break down the winners, adopt a draft, retest with the original question.**
+1. **Path A (Recommended · Zero API Key via Coding Agent)**: Install the OpenGEO skill in **Claude Code**, **Codex**, **Cursor**, or **Antigravity**. Your coding agent checks AI crawler access in 10 seconds, captures real browser answers, compares cited rival pages against yours, and helps you edit your repository directly. An optional local dashboard keeps your visual history.
+2. **Path B (Standalone Local Web App · Optional Model API Key)**: Run the local web app on `http://127.0.0.1:4327`, create a project at `/new` (manually without an API key, or with an optional model key for automatic site analysis and prompt proposals), collect live browser answers, and track changes across **Overview**, **Questions**, and **Competitors**.
 
 ```mermaid
 flowchart LR
-    A["List the questions customers actually ask"] --> B["Collect answers with their citation links"]
-    B --> C["Spot questions that miss you or cite someone else"]
-    C --> D["Read the cited winner pages and get matching drafts"]
-    D --> E["Adopt one draft and publish it yourself"]
-    E --> F["Ask the same question again on the same platform"]
+    A["1. Check site access or create project"] --> B["2. Lock 1 to 8 buyer questions"]
+    B --> C["3. Capture real ChatGPT & Google AI answers"]
+    C --> D["4. Inspect cited rivals & fix gaps in your repo"]
+    D --> E["5. Re-run identical prompts & compare 3 metrics"]
 ```
 
-## 1 · Launch the workbench and create a project
+---
 
-The quickest way to get the UI open is to hand the repository to the AI coding assistant you already use — Claude Code, Cursor, Codex and Antigravity all work. Paste `https://github.com/cooleryu/opengeo` and say: "follow the repo instructions, run it on my machine, and open the UI for me." It installs the dependencies, starts the local service, and gives you an address to open in your browser.
+## Path A (Recommended): Zero API Key via Coding Agent
 
-From there you stay in the browser. The first screen is the new-project form, and it asks for three things:
+If you already use **Claude Code**, **Codex**, **Cursor**, or **Antigravity**, you do not need any extra LLM API key. Requires **Node.js 22+** (zero npm dependencies) and Chrome, Edge, Chromium, or Brave on a desktop session for browser capture.
 
-1. **Display language: English or Chinese.** Set it at the top of the form. Every analysis report, draft and UI label follows that choice afterwards, so pick the language you want to read results in. If your UI is in Chinese while you are targeting English readers, you can keep the workspace in Chinese and turn on the Chinese companion draft option alongside English deliverables.
-2. **Project type: open-source project, or software or website.** This only changes how the generated questions are worded and angled — nothing else. You can change it later.
-3. **A public link and a few sentences of positioning.** Your homepage, repository page or product site all work. Then describe who uses it, what problem it solves, and what makes it stronger than the alternatives. Those sentences drive everything downstream, so two minutes here pays for itself.
+### 1. Install the skill once
 
-Click **Start analysis**. This step uses your analysis model; if none is set up yet, the form asks for one first and continues once you save it. It reads the public pages it can reach and shows you what it understood, then derives up to 8 core questions from a buyer's point of view: a direct brand search, a category recommendation, a specific scenario need, and a competitor comparison. Read them, cut what does not fit, and add a phrase customers have actually said to you. You never start from a blank page.
+```bash
+npx skills add cooleryu/opengeo
+```
 
-Pages behind a login cannot be read. The project stays in your list, so retry with a publicly reachable URL.
+Prefer cloning directly? Clone this repository and point your coding agent to [`plugin/skills/ai-search-visibility-check/SKILL.md`](../plugin/skills/ai-search-visibility-check/SKILL.md).
 
-When the project is created you land on **Overview**, which answers two things only: do these answers mention you, and do the cited links include your domain. Mentions and citations are counted separately — being named in the prose and being cited as a source are different wins, and the workbench keeps them apart.
+### 2. Ask your coding agent to check your site
 
-![Overview screen showing AI answer mentions, official website citations, platform breakdown, and monitored customer questions](images/overview-en.png)
+> `Check if ChatGPT and Google AI recommend https://yourdomain.com`
 
-*Live Overview screen — mentions and website citations are tracked separately across your core prompts, with the optimization summary right in the middle.*
+Your coding agent runs five deterministic stages locally:
 
-<details><summary>Prefer to start from a terminal? (developer option)</summary>
+| Stage | What runs on your machine |
+| --- | --- |
+| **1. 10-second readiness check** | Fetches your public page and `robots.txt` for AI search bots (`OAI-SearchBot`, `Googlebot`, `PerplexityBot`, `Claude-SearchBot`), WAF/403 blocks, raw static HTML vs JavaScript-rendered HTML gaps, `noindex`, and canonical tags. |
+| **2. Live browser capture** | Opens an isolated browser profile (`~/.opengeo-check/profile`) to ask real buyer questions in **ChatGPT** (Temporary Chat) and **Google AI Overviews**, saving full answer text and source links. |
+| **3. Cited competitor comparison** | Compares raw HTML and rendered HTML of your pages against the exact external URLs AI cited instead of you. |
+| **4. Repo fixes with human review** | Drafts concrete page or documentation updates directly in your repository for your review and confirmation before any commit or deploy. |
+| **5. Live verify and round comparison** | Verifies deployed URLs (`verify`) and re-runs identical prompts later (`diff`) to compare results across rounds. |
 
-Requires **Node.js 24**. From the repository root:
+### 3. Optional: Sync into the local visual dashboard
 
-```sh
+Want saved visual history alongside your coding agent? Start the local web app (**Node.js 24**):
+
+```bash
+git clone https://github.com/cooleryu/opengeo.git && cd opengeo
 npm install
 npm run dev
 ```
 
-Then open [http://127.0.0.1:4327](http://127.0.0.1:4327). The app starts without any API keys (or copy `.env.example` to `.env.local` to set them up front). Creating and analyzing a project does need an analysis model, though: if none is configured yet, the new-project form asks for a provider and key, then starts the analysis as soon as you save. You can change providers in **Settings** at any time.
+Open [http://127.0.0.1:4327](http://127.0.0.1:4327). While the local service is running, the coding-agent skill syncs your project, confirmed buyer questions, and captured answers straight into **Overview**, **Questions**, and **Competitors** with no extra API key.
 
-</details>
+---
 
-## 2 · Connect services and collect real answers
+## Path B: Standalone Local Web App (Optional Model API Key)
 
-Open **Settings** and fill in what you already have. Two separate things live there: the model service that reads your product, audits saved answers and writes drafts; and the platforms you collect answers from. One working provider is enough for the first round.
+You can also run OpenGEO directly from the browser UI at [http://127.0.0.1:4327](http://127.0.0.1:4327) (**Node.js 24**, `npm install && npm run dev`).
 
-| What you want to collect | How OpenGEO gets it | What you can check afterwards |
-| --- | --- | --- |
-| ChatGPT answers | Launch collection one-click inside your own browser session at a human pace, or ask in a private window and paste the answer text plus cited links | The full answer, every link it listed, and whether your domain is among them |
-| Google AI Overviews | Same two paths, recorded against the same question list | Whether the overview names you, and which sites the source panel points to |
+### 1. Create a project at `/new`
 
-Browser capture works inside your own logged-in session, so the answer you save is the answer a real person gets — not a server-side approximation. When a platform shows a verification prompt, capture stops and hands control back to you instead of trying to slip past it; nothing in the workbench works around those checks. If you would rather not run capture at all, ask the question in a private window and paste the full answer and its links into the matching record. Both paths land in the same project library.
+Open `http://127.0.0.1:4327/new`. Choose either setup path:
 
-```mermaid
-flowchart TD
-    A["ChatGPT or Google AI Overviews in your browser"] --> B["1-click capture question by question at a human pace"]
-    B --> C["Verification prompt: pause and hand control back"]
-    A --> D["Or ask in a private window and paste answer plus links"]
-    C --> G["Same project library: full text plus citation links"]
-    D --> G
-    G --> H["Overview counts mentions and citations separately"]
-```
+- **Manual setup (no API key required)**: Enter your public **Website or GitHub URL**, **Product name** (auto-filled from the URL if left blank), **1 to 2 sentence positioning** (at least 5 characters), and **Target language** (`English` or `Simplified Chinese`). Click **Create Project & Add Questions** to save the project immediately with zero model calls and jump straight to **Questions** (`/?view=question-plan`).
+- **Optional AI site analysis**: If you connect an AI model API key in `/new` or **Settings**, OpenGEO can read your public pages, summarize your product positioning, and propose up to 8 buyer questions automatically.
 
-When you paste, paste the whole answer and every link, not the one sentence you liked. Every later judgement about "did it cite me?" is checked against that saved text and that link list.
+### 2. Confirm 1 to 8 buyer questions
 
-**Optional: pick one main competitor to compare.** Same question set, same platform, side by side. That immediately separates two very different situations — nobody in your category got mentioned for this question at all, or a specific competitor page was cited while yours was ignored. The first means you need content that answers the question; the second means you should study the angle they wrote from.
+In **Questions**, add or review the prompts real buyers ask when looking for a tool in your category, comparing alternatives, or looking up your brand by name:
 
-![Question detail drawer showing the exact prompt, full captured answer, and extracted competitors for that question](images/question-answer-en.png)
+- **Edit wording inline**: Click **Edit** on any candidate (or **Edit for next batch** on an active question) to refine wording inline without re-typing from scratch. Rewriting a prompt clears stale translations so future runs always measure your updated text.
+- **Keep discovery prompts unbiased**: Category and problem prompts should not include your brand name or domain; use the **Brand** category for direct brand lookups.
+- **Confirm batch**: Select 1 to 8 reviewed prompts and click **Confirm batch** to lock the prompt set for repeatable before-and-after measurement.
 
-*Question detail — click any prompt from Overview to inspect the exact saved answer and see which competitors appeared instead of you.*
+### 3. Capture real ChatGPT and Google AI Overviews answers
 
-For the first pass, run the questions the workbench already prepared (up to 8) on one or two platforms you actually care about. That is enough to see the direction: which questions name you, which cite a competitor comparison page, which return no link to your site at all. Not sure yet? Start with the one-minute check on the Overview: it asks one question on Google AI Overview, needs no sign-in, and shows what a saved answer looks like before you commit to a full round.
+From **Overview**, run a 1-minute single-question check on Google AI Overviews or run the full round across **ChatGPT** and **Google**:
 
-## 3 · Break down the winners, review each draft, and retest with the original question
+- **Deterministic DOM capture (0 model calls to read pages)**: The local collector extracts the rendered AI answer text and source links directly from the browser DOM in an isolated profile (`data/browser-profile/`).
+- **1 model verdict call per AI answer (standalone mode only)**: When running without a coding agent, your configured model makes 1 structured call per captured AI answer to verify brand mentions, identity disambiguation, and named competitors. Ordinary Google web search results without an AI Overview make 0 model calls.
+- **Manual paste option**: You can also ask prompts in a private window (including on Gemini, Perplexity, or Copilot) and paste the full answer text and links into the matching question record.
 
-Open **Action Plan** for a question where you are missing — a category recommendation that lists three competitors, or an answer that quotes someone else's comparison post. OpenGEO first probes the pages the AI actually cited for that question and reads their skeleton: the headings they use, what they answer in the first two sentences, which dimensions they compare. A summary of those reference winners sits at the top of the page, so you know what you are up against before you read a single draft.
+![OpenGEO overview screen showing brand mentions, website citations, platform breakdown, and monitored buyer questions](images/overview-en.png)
 
-It then writes one to three complementary drafts for that question — typically a README front page, a getting-started guide, and a public comparison or hands-on article — rather than restating the same point three ways. Each draft opens as **new draft against original text**, and each passes an independent review before it reaches you, so you are editing something publishable instead of a pile of suggestions.
+*Overview tracks brand mentions, website citations, and top-pick status across ChatGPT and Google.*
 
-Nothing gets pushed out in bulk. If a draft fits, click **Confirm & Push to GitHub** (or **Mark Published** after publishing externally). If you want to wait, click **Skip** and come back later. Publishing itself stays with you: the workbench writes nothing to your remote repository until you explicitly confirm pushing, or copy an article out yourself.
+### 4. Inspect evidence across the three views and compare rounds
 
-Once the content is live, ask the original question again — same platform, same entry point, same wording — and open both records on one timeline. You are comparing your own two answers, not guessing across sources.
+All results are organized into three focused views:
 
-```mermaid
-flowchart TD
-    A["Pick a question that misses you"] --> B["Read the cited winner pages and their structure"]
-    B --> C["Get one to three complementary drafts"]
-    C --> D["Compare the new draft with the original, side by side"]
-    D --> E["Confirm & Push to GitHub, or Skip"]
-    E --> F["You publish it yourself"]
-    F --> G["Ask the original question again, same platform and entry point"]
-    G --> H["Both records sit on one timeline"]
-    H --> A
-```
+| View | What it answers |
+| --- | --- |
+| **Overview** | How often AI answers mention your brand, cite your primary website domain, and name you first (`#1 Pick`), plus side-by-side deltas across capture rounds. |
+| **Questions** | Full saved answer text, cited source URLs, and platform status for every monitored buyer prompt, plus inline editing for future batches. |
+| **Competitors** | Which rival products and external pages ChatGPT and Google AI Overviews recommend or cite instead of you. |
 
-![Action Plan screen showing the draft list, cited winner references, markdown article view, and publish controls](images/improvement-tracking-en.png)
+![OpenGEO prompt detail showing the buyer question, real ChatGPT and Google AI answers, whether you were mentioned or linked, and named competitors](images/question-answer-en.png)
 
-*Action Plan — read each draft in full, compare before/after changes on existing pages, switch to a Chinese companion translation when needed, and publish one piece at a time.*
+*Question detail opens the exact saved AI answer, cited URLs, and named competitors for any prompt.*
 
-## Cost and local data
+After shipping documentation or website improvements, re-run the same confirmed prompt batch from **Overview**. OpenGEO compares the latest AI answer against the prior round on the exact same question, platform, and language across three independent metrics:
 
-Five things hold true however you use it.
+1. **Brand Mention**: Whether the AI answer names your product (excluding homonym collisions).
+2. **Website Citation**: Whether the cited sources link directly to your primary website domain (tracked separately from GitHub repository links or third-party articles).
+3. **Named First (`#1 Pick`)**: Whether your product is recommended first among alternatives, alongside newly gained or lost cited URLs.
 
-- Browsing past answers, adjusting settings and reading drafts costs nothing. No request leaves your machine until you start something.
-- Requests go out only when you trigger them: project analysis, collecting answers, draft generation, a retest. Those calls hit the model account you configured and are billed by that provider at their own rates, and an idle workbench does not keep spending. Answers are captured in your own browser rather than through a search API, but every answer you save — one per question per platform — usually takes two or three model calls: one to read the answer page (one more each time it was still loading), then one to check mentions and citations. A full round of 8 questions on ChatGPT and Google is 16 answers, so roughly 32 to 48 calls.
-- Collection is paced the way a person would ask, so a full round takes a while: plan on a minute or more per answer, which puts 16 answers at 15 minutes or longer. The one-minute check on the Overview asks a single question on Google AI Overview first.
-- API keys, login state and the project database live in local files on your computer, not on anyone's server. Keep those files out of public commits.
-- Stopping the local service loses nothing. Start it again and continue where you stopped; with the service down, the UI simply will not open.
+---
 
-## Frequently asked questions
+## Privacy, Browser Profiles, Human Handoff, and Cost
 
-### Can I collect ChatGPT and Google AI Overview answers without buying a search API?
+| Topic | How OpenGEO handles it |
+| --- | --- |
+| **Local storage only** | Saved answers, HTML snapshots, SQLite records (`data/`), and optional provider keys stay on your machine. OpenGEO runs no cloud telemetry and uploads nothing to an OpenGEO server. |
+| **Isolated browser profiles** | The coding-agent skill uses `~/.opengeo-check/profile` and the local web app uses `data/browser-profile/`. Neither opens or reads your personal daily Chrome profile. Delete either directory anytime to clear saved sign-ins. |
+| **Human handoff on checks** | When ChatGPT or Google asks for sign-in or human verification, capture pauses cleanly without recording a false zero and hands control to you in the open browser window until you click resume. |
+| **Transparent cost** | Browsing history, editing prompts, and DOM page extraction use **0 model calls**. Path A uses your coding agent with no extra API key. Path B calls your configured model only when you trigger site analysis, AI prompt generation, or the 1-call-per-AI-answer verdict check (at most 16 calls for 8 prompts across ChatGPT and Google AI Overviews). |
 
-Yes. Those two platforms are recorded from your own browser session, or from a private window where you paste the answer and its links back, with no search API involved. What the workbench does need is an analysis model key you already have. Creating and analyzing a project uses it, and so does one-click browser collection, because each captured answer page is read by the model before it is saved; the mention and citation check and the drafts use it too. Pasting answers by hand works without a key: you can still store answers and read them yourself, but the checks and drafts need a configured model.
+---
 
-### Do I have to invent the monitoring questions myself?
+## Frequently Asked Questions
 
-No. Creating a project reads your public links, works out what your product is, and derives the question set for you: a direct brand search, a category recommendation, a specific scenario need, and a competitor comparison, narrowed down to at most 8 core questions. Review them, delete the ones that do not sound like your buyers, or add a sentence a customer actually said to you.
+### Do I need an LLM API key to get started?
 
-### Why does an API answer look different from what I see on the web or in the mobile app?
+No. Path A runs end to end through Claude Code, Codex, Cursor, or Antigravity with zero extra API key. In Path B, `/new` also lets you create a project and manage questions manually without an API key; an API key in **Settings** is only needed if you want the web app itself to auto-analyze your site, generate prompt suggestions, or score captured answers without a coding agent.
 
-This is normal. Retrieval settings, the number of results pulled in, memory and personalisation differ between API endpoints and consumer apps, so the same model can legitimately answer differently through different doors. Compare one entry point before and after a change; comparing an API answer against a mobile-app answer gives you a difference that has nothing to do with your content.
+### Why capture in a real browser instead of calling model APIs?
 
-### How should I choose between OpenGEO, paid monthly SaaS, and other open-source monitors?
+Consumer AI search products and raw model APIs use different retrieval pipelines, citation panels, and ranking logic. Capturing **ChatGPT** (Temporary Chat) and **Google AI Overviews** in a clean local browser records the exact answer text and source cards real buyers see, and re-testing through the same entry point keeps before-and-after comparisons accurate.
 
-They overlap on watching, and diverge on what happens after you see the number. Pick by team size, budget, and whether you need a dashboard to report or a draft to ship.
+### How does OpenGEO compare with cloud SaaS dashboards and other open-source tools?
 
-| | Asking AI by hand plus a spreadsheet | Paid monthly SaaS (Otterly.AI, Peec AI, Profound) | Monitoring-only open source (Elmo, Gego, Limelit Open) | OpenGEO local workbench |
+| Dimension | Manual checks + spreadsheet | Cloud monitoring SaaS (Otterly.AI, Peec AI, Profound) | Server-focused open source (Elmo, Gego, Limelit Open) | OpenGEO (Skill + Local Dashboard) |
 | --- | --- | --- | --- | --- |
-| Cost | Free, costs your time | Monthly subscription, usually scaled by questions and engines | Free software, you host and maintain it | Open source and free; you pay only the model calls made on your own key |
-| Who runs collection | You, by hand, whenever you remember | The vendor, on a schedule, while your laptop is closed | Your server or CLI | Your machine, whenever you start the service |
-| What gets captured | Whatever you bothered to paste | ChatGPT, Google AI Overviews, AI Mode, Gemini, Claude, Perplexity, Copilot and more, where supported | Scheduled prompts across several engines, with citations and mentions captured | ChatGPT and Google AI Overviews from your own browser session, plus manual incognito paste |
-| What you get out | A pile of rows and your own judgement | Dashboards, share of voice, trend lines, weekly reports | Mention and citation counts in a hosted dashboard | Full answer text with citation links, a winner breakdown, a draft per gap, and a same-question retest |
-| Where the data lives | Your laptop | The vendor's servers | Your own infrastructure | Your own laptop |
-| Best fit | A first rough gut check | Teams that need scheduled reports and wide engine coverage | Teams that want raw tracking data on infrastructure they control | Teams that want to know which page to fix next week and get the draft written along the way |
+| **Price** | Free, high manual effort | Monthly subscription ($29 to $499+/mo) | Free software, self-hosted server | Free MIT open source on your own computer |
+| **Collection engine** | Copy and paste by hand | Vendor cloud crawlers on a schedule | Server scripts or API polling | Local desktop browser (ChatGPT Temporary Chat + Google AI Overviews) plus manual paste |
+| **Extra API key needed** | None | None (included in subscription) | Provider or search API keys required | None with a coding agent; optional model key for standalone web verdicts |
+| **Fixing the gaps** | Manual guesswork | Analytics and trend charts | Mention and citation charts | Cited competitor HTML diff + repo fixes via your coding agent + 3-metric round comparison |
+| **Best fit** | Quick one-time spot check | Marketing teams needing hands-off daily sweeps across hundreds of prompts | Engineering teams running scheduled server dashboards | Developers, founders, and content teams fixing specific pages and verifying real browser gains |
 
-The two sides also work together fine: a paid platform for scheduled trend reporting, this workbench for first-hand answers, the cited pages behind them, and the draft you actually ship.
+### How long after deploying changes should I re-run the prompt batch?
 
-### After I ship the doc or publish the article, how long should I wait before retesting?
+Search indexes and AI retrieval caches take time to recrawl updated pages. Use the `verify` check right after deployment to confirm crawlers and raw HTML expose your updated facts, then wait several days to a couple of weeks (or submit updated URLs in Google Search Console and IndexNow) before re-running the prompt batch to measure **Brand Mention**, **Website Citation**, and **Named First (`#1 Pick`)** changes.
 
-Longer than feels natural. Search engines and model crawlers need time to pick up and re-read a page, so a retest a few minutes after publishing usually returns the old answer and tells you nothing. Give it days rather than minutes. If several rounds still show no change, open the citation list for that question before rewriting anything: you may have edited a page the model never cites, while the answer was quoting a third-party review or a comparison post the whole time.
+### Does OpenGEO modify my repository or publish changes automatically?
 
-### Will OpenGEO publish anything for me?
+Never. Neither the coding-agent skill nor the local web app commits, pushes, or deploys files without your explicit confirmation.
 
-No. Drafts stay drafts until you explicitly adopt them or copy them into your repository, your docs or your blog. Nothing pushes to GitHub or any live site without your confirmation, so your judgement stays on the final publish step.
-
-Stuck on a step? Open an issue with the saved answer or a screenshot and it gets much easier to pin down: `https://github.com/cooleryu/opengeo/issues/new`.
+Questions or bug reports? Open an issue at [github.com/cooleryu/opengeo/issues/new](https://github.com/cooleryu/opengeo/issues/new).
