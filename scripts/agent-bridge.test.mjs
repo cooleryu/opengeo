@@ -341,7 +341,8 @@ test('collectBrowserQuestion in agent mode skips /api/geo/browser-pages and post
     assert.ok(obsPost);
     assert.equal(obsPost.body.analysisMode, 'agent_deferred');
     assert.equal(obsPost.body.entryType, 'web_answer');
-    assert.equal(obsPost.body.raw.collector, 'agent-dom-capture');
+    assert.equal(obsPost.body.raw.collector, 'dom-capture');
+    assert.equal(obsPost.body.raw.collectionMode, 'agent');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tempRoot, { recursive: true, force: true });

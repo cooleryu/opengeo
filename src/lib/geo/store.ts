@@ -23,8 +23,6 @@ import { buildSearchProtocolKey } from './search-protocol';
 import { isConsumerResearchEngine } from './research-engines';
 import type { ResearchBatch, ResearchEngine } from './research-types';
 import { isAiAnswerRow } from './overview-metrics';
-import { readLatestPageAudit } from './optimization/page-audit';
-import { getLatestOptimizationRun } from './optimization/repository';
 import { evaluateOutcome, buildStrategyMemory, selectStrategies } from './learning';
 import { buildInitialQuestionPlan, validateQuestionPlan } from './question-planner';
 import { generateMarketQuestionPlan } from './market-question-planner';
@@ -373,13 +371,10 @@ function taskDisplayMetadata(projectId: string): Record<string, HistoryContext> 
 }
 
 export function computeFirstRunState(input: {
-  modelConfigured: boolean;
   projectDescription?: string;
   onboardingStatus?: string | null;
   questionCount: number;
   latestResearch: ResearchBatch | null;
-  hasPageAudit: boolean;
-  latestRunStatus?: string | null;
 }): GeoFirstRunState {
   const productReady =
     input.onboardingStatus != null
@@ -397,15 +392,10 @@ export function computeFirstRunState(input: {
       ),
     ),
   );
-  const actionPlanReady =
-    input.hasPageAudit ||
-    Boolean(input.latestRunStatus && input.latestRunStatus !== 'failed');
   return {
-    modelReady: input.modelConfigured,
     productReady,
     questionsReady,
     answersReady,
-    actionPlanReady,
   };
 }
 
@@ -419,16 +409,11 @@ export function getGeoState(): GeoState {
   const questions = seed.questions;
   const latestResearch = readRelationalOverview(seed.project.id);
   const onboarding = getProjectOnboarding(seed.project.id);
-  const latestAudit = readLatestPageAudit(seed.project.id);
-  const latestRun = getLatestOptimizationRun(seed.project.id);
   const firstRun = computeFirstRunState({
-    modelConfigured: model.modelConfigured,
     projectDescription: seed.project.description,
     onboardingStatus: onboarding?.status ?? null,
     questionCount: questions.length,
     latestResearch,
-    hasPageAudit: Boolean(latestAudit),
-    latestRunStatus: latestRun?.status ?? null,
   });
   return {
     firstRun,

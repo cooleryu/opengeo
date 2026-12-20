@@ -64,9 +64,6 @@ export { OverviewAudit, OverviewMention } from './project-overview/OverviewAudit
 export { overviewObservationDates } from './project-overview/overview-format';
 
 type Props = {
-  projectOptimization?: ReactNode;
-  activeOptimizationRunId?: string | null;
-  latestShippedAt?: string | null;
   project?: Pick<GeoProject, 'siteUrl' | 'repositoryUrl' | 'targetLanguage'> & {
     name?: string;
   };
@@ -85,17 +82,9 @@ type Props = {
   onCompetitor: () => void;
   onQuestions: () => void;
   onRefresh?: () => void;
-  onAssets?: () => void;
-  onPlan?: (
-    question?: ResearchQuestion,
-    language?: 'zh' | 'en',
-    engine?: ResearchEngine,
-  ) => Promise<void> | void;
 };
 
 export default function ProjectOverview({
-  projectOptimization,
-  activeOptimizationRunId,
   project,
   previewOnly = false,
   previewComparison,
@@ -106,7 +95,6 @@ export default function ProjectOverview({
   onCompetitor,
   onQuestions,
   onRefresh,
-  onPlan,
 }: Props) {
   const { uiLanguage, t } = useUiLanguage();
   const isEn = uiLanguage === 'en';
@@ -121,7 +109,6 @@ export default function ProjectOverview({
   } = useBrowserCollect({
     projectId: batch.projectId,
     previewOnly,
-    activeOptimizationRunId,
     onRefresh,
   });
   const hasLangObs = (lang: 'zh' | 'en') =>
@@ -520,7 +507,6 @@ export default function ProjectOverview({
         collectJob={collectJob}
         selectedEngine={selectedEngine}
         startCollect={startCollect}
-        activeOptimizationRunId={activeOptimizationRunId}
         allPlatforms={allPlatforms}
         onFilters={onFilters}
       />
@@ -547,10 +533,6 @@ export default function ProjectOverview({
 
       {isColdZeroStage ? (
         <>
-          {projectOptimization && (
-            <div className="pov-optimization-slot">{projectOptimization}</div>
-          )}
-
           {previewOnly && previewComparison && (
             <div className="pov-competitor-slot">{previewComparison}</div>
           )}
@@ -621,10 +603,6 @@ export default function ProjectOverview({
                 onOpen={onCompetitor}
               />
             </div>
-          )}
-
-          {projectOptimization && (
-            <div className="pov-optimization-slot">{projectOptimization}</div>
           )}
         </>
       )}
@@ -699,10 +677,7 @@ export default function ProjectOverview({
       </section>
 
       {overviewGapSources.length > 0 && (
-        <OverviewGapSources
-          onPlan={onPlan}
-          overviewGapSources={overviewGapSources}
-        />
+        <OverviewGapSources overviewGapSources={overviewGapSources} />
       )}
     </div>
   );

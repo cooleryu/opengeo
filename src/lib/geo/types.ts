@@ -114,11 +114,9 @@ export interface GeoMonitor { enabled:boolean; mode:'replay'|'live'; timeOfDay:s
 export interface GeoWidgetBlock { id:string; type:'widget'; data:{ widgetType:string; params:Record<string, unknown> } }
 export interface GeoTask { projectOptimization?:ProjectOptimization; reviewContextUpdatedAt?:string; assetGovernance?:AssetGovernanceRecord; researchGapReview?:GeoDiagnosis; researchContext?:ResearchTaskContext; projectId?:string; canContinueRevision?:boolean; collectionProvider?:ResearchEngine; id:string; title:string; goal:string; status:GeoStatus; createdAt:string; updatedAt:string; blocks:GeoWidgetBlock[]; events:GeoEvent[]; proposal:GeoProposal|null; implementation:{kind:'rehearsal'|'user_confirmed';note:string;url:string;at:string;occurredAt?:string;proposalRevision?:number;proposalDigest?:string}|null; monitor:GeoMonitor; runs:GeoRun[]; source:'evidence'|'model'; error?:string; workflow?:GeoWorkflow; workflowHistory?:GeoWorkflow[] }
 export interface GeoFirstRunState {
-  modelReady: boolean;
   productReady: boolean;
   questionsReady: boolean;
   answersReady: boolean;
-  actionPlanReady: boolean;
 }
 
 export interface GeoState extends GeoSeed { firstRun?:GeoFirstRunState; governanceRecords?:AssetGovernanceRecord[]; claimReviews?:ClaimReviewRecord[]; latestResearch?:ResearchBatch|null; projects:GeoProject[]; visibility:GeoVisibility; questionPlan:GeoQuestionPlan; questionGeneration?:QuestionGenerationJob|null; tasks:GeoTask[]; strategies?:StrategyMemory[]; settings:{collectionProviders: Array<{ id: ResearchEngine; label: string; configured: boolean; missing: string[]; model: string | null; costNote: string }>;liveSearchConfigured:boolean;modelConfigured:boolean;questionModelConfigured?:boolean;modelName:string|null;mode:'demo';schedulerRunning:boolean} }

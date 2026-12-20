@@ -566,15 +566,13 @@ test('security and edge-case regressions: CDP egress, forensics accuracy, strict
 
 test('the app reads the same critic checklist and audit core as the skill', async () => {
   const { readSharedSkillReference } = await import('../src/lib/geo/agent-files.ts');
-  const shared = await import('../src/lib/geo/optimization/shared-audit.ts');
-  const checklist = readSharedSkillReference(shared.AUDIT_CRITIC_REFERENCE);
-  for (const reason of shared.CRITIC_REASONS) assert.ok(checklist.includes(`\`${reason}\``), `critic.md defines ${reason}`);
+  const auditCore = await import('../plugin/skills/ai-search-visibility-check/scripts/audit-report.mjs');
+  const checklist = readSharedSkillReference('critic.md');
+  for (const reason of auditCore.CRITIC_REASONS) assert.ok(checklist.includes(`\`${reason}\``), `critic.md defines ${reason}`);
   for (const name of ['../SKILL.md', 'nested/critic.md', '.hidden', 'Critic.md', '..']) {
     assert.throws(() => readSharedSkillReference(name), /Invalid shared skill reference/, name);
   }
-  assert.equal(shared.analyzePage, analyzePage);
-  assert.equal(shared.validateAudit, validateAudit);
-  assert.equal(shared.AUDIT_SCHEMA_VERSION, 1);
+  assert.equal(auditCore.AUDIT_SCHEMA_VERSION, 1);
 });
 
 test('entityMentions detects brand and rival presence across list items, headings, and body without polluting table_names_rival', () => {

@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react';
 import {
-  Activity,
   ArrowRight,
   BrainCircuit,
   Check,
@@ -14,7 +13,6 @@ import {
 } from 'lucide-react';
 import type { GeoConnectionSettings } from '@/lib/geo/connection-settings-types';
 import type { ResearchBatch, ResearchEngine } from '@/lib/geo/research-types';
-import type { TrafficSnapshot } from '@/lib/geo/traffic-types';
 import ModelSettingsCard from './ModelSettingsCard';
 import { useUiLanguage } from './UiLanguageContext';
 import './connection-settings.css';
@@ -24,7 +22,6 @@ type Props = {
   research: ResearchBatch | null | undefined;
   onSaved: () => void;
   onRecords: (engine: ResearchEngine) => void;
-  onOpenTraffic?: () => void;
 };
 type ProjectContextPayload = {
   projectId: string;
@@ -48,7 +45,6 @@ export default function ConnectionSettingsPanel({
   research,
   onSaved,
   onRecords,
-  onOpenTraffic,
 }: Props) {
   const { uiLanguage } = useUiLanguage();
   const isEn = uiLanguage === 'en';
@@ -59,7 +55,6 @@ export default function ConnectionSettingsPanel({
   const [contextDirty, setContextDirty] = useState(false);
   const [contextBusy, setContextBusy] = useState(false);
   const [contextFeedback, setContextFeedback] = useState<Feedback>({});
-  const [trafficSnapshot, setTrafficSnapshot] = useState<TrafficSnapshot | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -133,21 +128,6 @@ export default function ConnectionSettingsPanel({
       })
       .catch(() => {
         if (!controller.signal.aborted) setContextData(null);
-      });
-
-    fetch(
-      `/api/geo/traffic?project=${encodeURIComponent(projectId)}`,
-      { cache: 'no-store', signal: controller.signal },
-    )
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return (await response.json()) as TrafficSnapshot;
-      })
-      .then((snap) => {
-        if (!controller.signal.aborted) setTrafficSnapshot(snap);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setTrafficSnapshot(null);
       });
 
     return () => controller.abort();
@@ -395,75 +375,6 @@ export default function ConnectionSettingsPanel({
           </div>
         </section>
       </details>
-
-      <section id="traffic" className="cs-group" aria-labelledby="cs-traffic-title">
-        <header className="cs-group-heading">
-          <span className="cs-group-icon cs-traffic-icon">
-            <Activity size={21} />
-          </span>
-          <div>
-            <h2 id="cs-traffic-title">
-              {isEn ? 'Website traffic & AI referrals (Optional)' : '网站流量与 AI 引流统计（可选集成）'}
-            </h2>
-            <p>
-              {isEn
-                ? 'Connect Umami when you are ready to track real visits and conversions coming from AI answers.'
-                : '默认不占主导航空壳；当你准备追踪来自 ChatGPT、Google AI 的真实网站访问与转化时，可随时接入 Umami。'}
-            </p>
-          </div>
-        </header>
-
-        <div className="cs-traffic-opt-card">
-          {trafficSnapshot &&
-          (trafficSnapshot.status === 'ready' || trafficSnapshot.status === 'empty') ? (
-            <div className="cs-traffic-row">
-              <div>
-                <div className="cs-traffic-title-line">
-                  <strong>
-                    {isEn ? 'Analytics connected' : '网站统计已接通'}
-                  </strong>
-                  <span className="cs-status is-saved">
-                    {trafficSnapshot.provider ?? 'Umami'}
-                  </span>
-                </div>
-                <p>
-                  {isEn
-                    ? 'Live website visitor and AI referral metrics are active for this project.'
-                    : '当前项目已接入访问统计，可直接查看真实 AI 引流与页面表现。'}
-                </p>
-              </div>
-              {onOpenTraffic && (
-                <button
-                  type="button"
-                  className="cs-button cs-primary"
-                  onClick={onOpenTraffic}
-                >
-                  {isEn ? 'Open traffic report' : '查看流量与引流数据'}
-                  <ArrowRight size={14} />
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="cs-traffic-row">
-              <div>
-                <div className="cs-traffic-title-line">
-                  <strong>
-                    {isEn ? 'Connect Umami analytics when ready' : '按需接入 Umami 网站统计'}
-                  </strong>
-                  <span className="cs-status">
-                    {isEn ? 'Optional · Not connected' : '可选 · 暂未接入'}
-                  </span>
-                </div>
-                <p>
-                  {isEn
-                    ? 'Once you add Umami tracking to your site and configure its website ID and token in local settings, OpenGEO automatically breaks out AI search referrals and landing pages.'
-                    : '在你的站点加上 Umami 统计埋点并在本地配置站点 ID 与 Token 后，即可自动拆解来自 AI 搜索的真实访问与落地页；接入前不会在主导航留空页。'}
-                </p>
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
     </div>
   );
 }

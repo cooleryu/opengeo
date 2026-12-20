@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NextRequest } from 'next/server';
-import { POST as actionBoardPost } from '@/app/api/geo/action-board/route';
 import { POST as competitorPost } from '@/app/api/geo/competitor/route';
 import { POST as competitorCandidatesPost } from '@/app/api/geo/competitor-candidates/route';
-import { POST as optimizationPost } from '@/app/api/geo/optimization/route';
 import { POST as overviewOrderPost } from '@/app/api/geo/overview-order/route';
 import { PUT as projectContextPut } from '@/app/api/geo/project-context/route';
 import { POST as projectsPost } from '@/app/api/geo/projects/route';
@@ -14,7 +12,7 @@ import { PUT as settingsPut } from '@/app/api/geo/settings/route';
 import { handleConnectionTestRequest } from './connection-test';
 import { LocalRequestError, requireLocalRequest } from './local-request';
 
-const request = (headers: Record<string, string> = {}) => new Request('http://localhost:4327/api/geo/optimization', {
+const request = (headers: Record<string, string> = {}) => new Request('http://localhost:4327/api/geo/projects', {
   method: 'POST', headers: { host: '127.0.0.1:4327', origin: 'http://127.0.0.1:4327',
     'content-type': 'application/json', 'sec-fetch-site': 'same-origin', ...headers },
 });
@@ -51,10 +49,8 @@ test('local mutation routes reject DNS rebinding where Origin matches a non-loop
     });
 
   for (const response of [
-    await optimizationPost(rebind('/api/geo/optimization')),
     await settingsPut(rebind('/api/geo/settings', 'PUT')),
     await handleConnectionTestRequest(rebind('/api/geo/settings/test')),
-    await actionBoardPost(rebind('/api/geo/action-board')),
     await projectContextPut(rebind('/api/geo/project-context', 'PUT')),
     await projectsPost(rebind('/api/geo/projects')),
     await geoPost(rebind('/api/geo')),

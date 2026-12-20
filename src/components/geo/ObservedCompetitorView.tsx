@@ -6,7 +6,6 @@ import {
   Check,
   Copy,
   ExternalLink,
-  Sparkles,
 } from 'lucide-react';
 import {
   buildObservedCompetitorSnapshot,
@@ -29,7 +28,6 @@ interface Props {
   batch: ResearchBatch | null | undefined;
   onOpenOverview: () => void;
   onOpenQuestions: () => void;
-  onOpenActionPlan: () => void;
 }
 
 export default function ObservedCompetitorView({
@@ -37,7 +35,6 @@ export default function ObservedCompetitorView({
   batch,
   onOpenOverview,
   onOpenQuestions,
-  onOpenActionPlan,
 }: Props) {
   const { uiLanguage, t } = useUiLanguage();
   const isEn = uiLanguage === 'en';
@@ -139,14 +136,6 @@ export default function ObservedCompetitorView({
                   ? 'Copy shareable summary'
                   : '复制汇报战报'}
             </span>
-          </button>
-          <button
-            type="button"
-            className="ocv-primary-btn"
-            onClick={onOpenActionPlan}
-          >
-            <Sparkles size={14} />
-            <span>{isEn ? 'Open Action Plan' : '打开行动计划'}</span>
           </button>
         </div>
       </header>

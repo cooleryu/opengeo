@@ -4,7 +4,7 @@
  *
  * Usage: node scripts/check-layout.mjs [--base http://127.0.0.1:4327] [--project <id>] [--out <dir>] [--lang en,zh]
  *
- * It opens Overview, Questions, Competitors and the Action Plan, then every Action Plan pop-up,
+ * It opens Overview, Questions, and Competitors,
  * saves a screenshot of each, and fails on geometry a person would call broken:
  *   card-edge        a card with no visible edge (no border, no shadow, same colour as behind it)
  *   clipped-heading  a heading, title, name or table header cut off
@@ -29,7 +29,6 @@ const VIEWS = [
   ['overview', 'overview'],
   ['questions', 'question-plan'],
   ['competitors', 'competitor'],
-  ['action-plan', 'tasks'],
 ];
 
 /** Runs inside the page. Returns { fails, warns } for everything under `scopeSelector`. */
@@ -222,21 +221,8 @@ async function main() {
     });
     for (const [name, view] of VIEWS) {
       await page.goto(`${BASE}/?project=${encodeURIComponent(project)}&view=${view}`, { waitUntil: 'domcontentloaded', timeout: 120000 });
-      if (view === 'tasks') await page.waitForSelector('.ab-root', { timeout: 60000 });
       await settle(page);
       await record(page, `${lang}-${name}`, 'body');
-    }
-
-    const openers = await page.locator('.ab-hero .ab-cta, .ab-card, .ab-row').count();
-    for (let i = 0; i < openers; i += 1) {
-      await page.locator('.ab-hero .ab-cta, .ab-card, .ab-row').nth(i).click();
-      const dialog = page.locator('dialog.ab-modal[open]');
-      await dialog.waitFor({ timeout: 15000 });
-      await settle(page);
-      const kind = await dialog.evaluate((d) => [...d.classList].find((c) => c.startsWith('is-'))?.slice(3) ?? 'dialog');
-      await record(page, `${lang}-dialog-${i + 1}-${kind}`, 'dialog.ab-modal[open]');
-      await page.keyboard.press('Escape');
-      await dialog.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
     }
     if (pageErrors.length) results.push({ name: `${lang}-errors`, fails: pageErrors.map((e) => ({ rule: 'page-error', what: e, detail: '' })), warns: [] });
     await context.close();

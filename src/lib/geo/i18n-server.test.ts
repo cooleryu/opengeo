@@ -146,7 +146,6 @@ test('localizeOnboardingRecord and localizeBrowserCollectSnapshot translate code
     projectId: 'p1',
     engine: 'all',
     status: 'running',
-    optimizationRunId: null,
     spaceId: null,
     completedCount: 1,
     skippedCount: 0,

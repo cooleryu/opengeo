@@ -104,38 +104,59 @@ export function OverviewEmptyCard({
           </>
         ) : (
           <div className="pov-empty-actions">
-            <button
-              type="button"
-              className="pov-primary-btn"
-              disabled={!!busy || genActive}
-              onClick={() =>
-                void act(
-                  'generate_questions',
-                  {
-                    planId: data.questionPlan.id,
-                    revision: data.questionPlan.revision,
-                    positioning:
-                      data.questionPlan.positioning ||
-                      data.project.description,
-                  },
-                  isEn
-                    ? 'Generated and reviewed recommended questions'
-                    : '已生成并审核推荐问题',
-                )
-              }
-            >
-              {busy === 'generate_questions' || genActive ? (
-                <>
-                  <Loader2 size={15} className="spin" />
-                  {t('overview.generatingQuestionsBtn')}
-                </>
-              ) : (
-                <>
-                  <Search size={15} />
-                  {t('overview.generateQuestionsBtn')}
-                </>
-              )}
-            </button>
+            {data.settings.modelConfigured ? (
+              <>
+                <button
+                  type="button"
+                  className="pov-primary-btn"
+                  disabled={!!busy || genActive}
+                  onClick={() =>
+                    void act(
+                      'generate_questions',
+                      {
+                        planId: data.questionPlan.id,
+                        revision: data.questionPlan.revision,
+                        positioning:
+                          data.questionPlan.positioning ||
+                          data.project.description,
+                      },
+                      isEn
+                        ? 'Generated and reviewed recommended questions'
+                        : '已生成并审核推荐问题',
+                    )
+                  }
+                >
+                  {busy === 'generate_questions' || genActive ? (
+                    <>
+                      <Loader2 size={15} className="spin" />
+                      {t('overview.generatingQuestionsBtn')}
+                    </>
+                  ) : (
+                    <>
+                      <Search size={15} />
+                      {t('overview.generateQuestionsBtn')}
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="pov-inline-link"
+                  onClick={() => navigate('question-plan')}
+                >
+                  {isEn ? 'Add questions manually' : '手动添加买家问题'} <ArrowRight size={14} />
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="pov-primary-btn"
+                disabled={!!busy}
+                onClick={() => navigate('question-plan')}
+              >
+                <Search size={15} />
+                {isEn ? 'Add buyer questions' : '添加买家问题'}
+              </button>
+            )}
           </div>
         )}
       </div>

@@ -1,19 +1,16 @@
 'use client';
 
-import { ArrowRight, ExternalLink, GitPullRequest, MessageSquarePlus } from 'lucide-react';
-import type { ResearchEngine, ResearchQuestion } from '@/lib/geo/research-types';
+import { ExternalLink, GitPullRequest, MessageSquarePlus } from 'lucide-react';
 import type { OverviewGapSource, OverviewGapSourceKind } from '@/lib/geo/research-view';
 import ResearchEngineIcon from '../ResearchEngineIcon';
 import { useUiLanguage } from '../UiLanguageContext';
 import { getPlatformName } from './overview-format';
 
 type OverviewGapSourcesProps = {
-  onPlan: ((question?: ResearchQuestion, language?: 'zh' | 'en', engine?: ResearchEngine) => Promise<void> | void) | undefined;
   overviewGapSources: OverviewGapSource[];
 };
 
 export function OverviewGapSources({
-  onPlan,
   overviewGapSources,
 }: OverviewGapSourcesProps) {
   const { uiLanguage } = useUiLanguage();
@@ -39,18 +36,9 @@ export function OverviewGapSources({
           </h2>
           <span className="pov-gap-sub">
             {isEn
-              ? 'Already cited by AI answers — submit a listing PR to open-source directories or join cited discussions'
-              : '这些外部清单与讨论帖已被 AI 回答直接引用——可向开源导航清单提 PR 申请收录，或参与社区讨论'}
+              ? 'Already cited by AI answers: submit a listing PR to open-source directories or join cited discussions'
+              : '这些外部清单与讨论帖已被 AI 回答直接引用，可向开源导航清单提 PR 申请收录，或参与社区讨论'}
           </span>
-        </div>
-        <div className="pov-section-tools">
-          <button
-            type="button"
-            className="pov-inline-link"
-            onClick={() => void onPlan?.()}
-          >
-            {isEn ? 'Open Action Plan' : '查看行动计划'} <ArrowRight size={13} />
-          </button>
         </div>
       </div>
 
@@ -130,23 +118,25 @@ export function OverviewGapSources({
                 </td>
                 <td className="is-action">
                   {src.actionHint === 'submit_pr' ? (
-                    <button
-                      type="button"
+                    <a
+                      href={src.url}
+                      target="_blank"
+                      rel="noreferrer"
                       className="pov-gap-action-btn is-primary"
-                      onClick={() => void onPlan?.()}
                     >
                       <GitPullRequest size={12} />
-                      <span>{isEn ? 'Submit listing PR' : '提 PR 申请收录'}</span>
-                    </button>
+                      <span>{isEn ? 'Open directory' : '打开导航仓库'}</span>
+                    </a>
                   ) : src.actionHint === 'community_draft' ? (
-                    <button
-                      type="button"
+                    <a
+                      href={src.url}
+                      target="_blank"
+                      rel="noreferrer"
                       className="pov-gap-action-btn"
-                      onClick={() => void onPlan?.()}
                     >
                       <MessageSquarePlus size={12} />
-                      <span>{isEn ? 'Draft note' : '去发声'}</span>
-                    </button>
+                      <span>{isEn ? 'Open discussion' : '打开讨论帖'}</span>
+                    </a>
                   ) : (
                     <a
                       href={src.url}

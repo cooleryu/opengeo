@@ -1,5 +1,4 @@
 import { COLLECT_MESSAGES_EN, COLLECT_MESSAGES_ZH } from './collect-messages';
-import { ACTION_BOARD_MESSAGES_EN, ACTION_BOARD_MESSAGES_ZH } from './optimization/action-board-messages';
 import type { ResearchBatch, ResearchEngine } from './research-types';
 
 export type GeoLanguage = 'en' | 'zh';
@@ -64,12 +63,10 @@ export function plural(
 }
 
 const zhMessages = {
-  ...ACTION_BOARD_MESSAGES_ZH,
   ...COLLECT_MESSAGES_ZH,
   'term.overview': '概览',
   'term.buyerQuestions': '买家问题',
   'term.whoAiRecommends': 'AI 推荐了谁',
-  'term.actionPlan': '行动计划',
   'term.settings': '设置',
   'term.aiAnswer': 'AI 回答',
   'term.mentioned': '提到你',
@@ -83,12 +80,9 @@ const zhMessages = {
   'term.published': '已发布',
   'term.retest': '复测',
   'nav.overview': '概览',
-  'nav.tasks': '行动计划',
   'nav.details': '明细核查',
   'nav.questions': '问题监测',
   'nav.competitor': '竞品对照',
-  'nav.traffic': '流量数据',
-  'nav.assets': '内容资产',
   'nav.newProject': '新建项目',
   'nav.currentProject': '当前项目',
   'nav.visitProject': '访问项目',
@@ -402,12 +396,10 @@ const zhMessages = {
 export type UiMessageKey = keyof typeof zhMessages;
 
 const enMessages: Record<UiMessageKey, string> = {
-  ...ACTION_BOARD_MESSAGES_EN,
   ...COLLECT_MESSAGES_EN,
   'term.overview': 'Overview',
   'term.buyerQuestions': 'Buyer questions',
   'term.whoAiRecommends': 'Who AI recommends',
-  'term.actionPlan': 'Action Plan',
   'term.settings': 'Settings',
   'term.aiAnswer': 'AI answer',
   'term.mentioned': 'Mentioned',
@@ -421,12 +413,9 @@ const enMessages: Record<UiMessageKey, string> = {
   'term.published': 'Published',
   'term.retest': 'Retest',
   'nav.overview': 'Overview',
-  'nav.tasks': 'Action Plan',
   'nav.details': 'Inspect Details',
   'nav.questions': 'Questions',
   'nav.competitor': 'Competitors',
-  'nav.traffic': 'Traffic',
-  'nav.assets': 'Content Assets',
   'nav.newProject': 'New Project',
   'nav.currentProject': 'Current Project',
   'nav.visitProject': 'Visit Project',

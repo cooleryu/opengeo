@@ -43,74 +43,57 @@ function countDone(state: ReturnType<typeof computeFirstRunState>): number {
   return Object.values(state).filter(Boolean).length;
 }
 
-test('firstRun checklist: 0/5 when no key, no product, no questions, no answers, no plan', () => {
+test('firstRun checklist: 0/3 when no product, no questions, no answers (zero-key friendly)', () => {
   const state = computeFirstRunState({
-    modelConfigured: false,
     projectDescription: '',
     onboardingStatus: null,
     questionCount: 0,
     latestResearch: null,
-    hasPageAudit: false,
-    latestRunStatus: null,
   });
   assert.deepEqual(state, {
-    modelReady: false,
     productReady: false,
     questionsReady: false,
     answersReady: false,
-    actionPlanReady: false,
   });
   assert.equal(countDone(state), 0);
 });
 
-test('firstRun checklist: 1/5 no key with product ready; 2/5 key + product ready, no questions', () => {
-  const noKey = computeFirstRunState({
-    modelConfigured: false,
-    projectDescription: 'Local-first GEO workbench',
+test('firstRun checklist: 1/3 when product ready via description or onboardingStatus ready', () => {
+  const byDescription = computeFirstRunState({
+    projectDescription: 'Open-source AI search visibility measurement tool',
     onboardingStatus: null,
     questionCount: 0,
     latestResearch: null,
-    hasPageAudit: false,
-    latestRunStatus: null,
   });
-  assert.equal(noKey.modelReady, false);
-  assert.equal(noKey.productReady, true);
-  assert.equal(countDone(noKey), 1);
+  assert.equal(byDescription.productReady, true);
+  assert.equal(countDone(byDescription), 1);
 
-  const keyNoQuestions = computeFirstRunState({
-    modelConfigured: true,
+  const byOnboarding = computeFirstRunState({
     projectDescription: '',
     onboardingStatus: 'ready',
     questionCount: 0,
     latestResearch: null,
-    hasPageAudit: false,
-    latestRunStatus: null,
   });
-  assert.deepEqual(keyNoQuestions, {
-    modelReady: true,
+  assert.deepEqual(byOnboarding, {
     productReady: true,
     questionsReady: false,
     answersReady: false,
-    actionPlanReady: false,
   });
-  assert.equal(countDone(keyNoQuestions), 2);
+  assert.equal(countDone(byOnboarding), 1);
 });
 
-test('firstRun checklist: 3/5 questions confirmed but no AI answers (Google web_search does not count)', () => {
+test('firstRun checklist: 2/3 questions confirmed but no AI answers (Google web_search does not count)', () => {
   const webSearchOnly = computeFirstRunState({
-    modelConfigured: true,
     onboardingStatus: 'ready',
     questionCount: 0,
     latestResearch: makeBatch([{ engine: 'google', entryType: 'web_search' }], 4),
-    hasPageAudit: false,
-    latestRunStatus: null,
   });
   assert.equal(webSearchOnly.questionsReady, true);
   assert.equal(webSearchOnly.answersReady, false);
-  assert.equal(countDone(webSearchOnly), 3);
+  assert.equal(countDone(webSearchOnly), 2);
 });
 
-test('firstRun checklist: 4/5 AI answers collected (web_answer, api_answer, or legacy chatgpt) but no plan (failed run does not count)', () => {
+test('firstRun checklist: 3/3 (complete & hidden) when AI answers collected without requiring model key or Action Plan', () => {
   for (const obs of [
     { engine: 'chatgpt' as const, entryType: 'web_answer' as const },
     { engine: 'google' as const, entryType: 'web_answer' as const },
@@ -118,39 +101,11 @@ test('firstRun checklist: 4/5 AI answers collected (web_answer, api_answer, or l
     { engine: 'chatgpt' as const },
   ]) {
     const state = computeFirstRunState({
-      modelConfigured: true,
       onboardingStatus: 'ready',
       questionCount: 4,
       latestResearch: makeBatch([obs], 4),
-      hasPageAudit: false,
-      latestRunStatus: 'failed',
     });
     assert.equal(state.answersReady, true);
-    assert.equal(state.actionPlanReady, false);
-    assert.equal(countDone(state), 4);
+    assert.equal(countDone(state), 3);
   }
-});
-
-test('firstRun checklist: 5/5 (hidden) reached via Page Audit alone OR non-failed OptimizationRun', () => {
-  const pageAuditOnly = computeFirstRunState({
-    modelConfigured: true,
-    onboardingStatus: 'ready',
-    questionCount: 4,
-    latestResearch: makeBatch([{ engine: 'chatgpt', entryType: 'web_answer' }], 4),
-    hasPageAudit: true,
-    latestRunStatus: null,
-  });
-  assert.equal(pageAuditOnly.actionPlanReady, true);
-  assert.equal(countDone(pageAuditOnly), 5);
-
-  const runOnly = computeFirstRunState({
-    modelConfigured: true,
-    onboardingStatus: 'ready',
-    questionCount: 4,
-    latestResearch: makeBatch([{ engine: 'chatgpt', entryType: 'web_answer' }], 4),
-    hasPageAudit: false,
-    latestRunStatus: 'awaiting_approval',
-  });
-  assert.equal(runOnly.actionPlanReady, true);
-  assert.equal(countDone(runOnly), 5);
 });

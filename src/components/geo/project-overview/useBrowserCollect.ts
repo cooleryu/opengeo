@@ -8,8 +8,6 @@ export type StartCollectOptions = {
   spaceId?: number;
   force?: boolean;
   since?: string;
-  /** Accepted and ignored for compile compatibility with legacy callers. */
-  optimizationRunId?: string;
   /** Ask only these questions (the quick check, or a resumed run that was limited to them). */
   questionIds?: string[];
 };
@@ -18,15 +16,12 @@ export type StartCollectOptions = {
 export function useBrowserCollect({
   projectId,
   previewOnly,
-  activeOptimizationRunId: _ignoredOptimizationRunId,
   onRefresh,
 }: {
   projectId: string;
   previewOnly: boolean;
-  activeOptimizationRunId?: string | null;
   onRefresh?: () => void;
 }) {
-  void _ignoredOptimizationRunId;
   const { uiLanguage } = useUiLanguage();
   const isEn = uiLanguage === 'en';
   const [collectJob, setCollectJob] = useState<BrowserCollectJobSnapshot | null>(null);

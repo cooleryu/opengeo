@@ -51,15 +51,10 @@ import type { GeoTask, GeoProject, ClaimReviewRecord } from '@/lib/geo/types';
 import { useUiLanguage } from './UiLanguageContext';
 
 type Props = {
-  projectOptimization?: ReactNode;
-  activeOptimizationRunId?: string | null;
-  latestShippedAt?: string | null;
   batch: ResearchBatch;
   project?: GeoProject;
   tasks?: GeoTask[];
-  onTask?: (id: string) => void;
   onCompetitor?: () => void;
-  onAssets?: () => void;
   view: 'overview' | 'questions';
   detailsOnly?: boolean;
   hideHeader?: boolean;
@@ -68,17 +63,7 @@ type Props = {
   onRefresh?: () => void;
   onOverview: () => void;
   onReview: () => void;
-  onImprove: (
-    question: ResearchQuestion,
-    language: 'zh' | 'en',
-    engine: ResearchEngine,
-  ) => void;
   claimReviews?: ClaimReviewRecord[];
-  onPlan?: (
-    question?: ResearchQuestion,
-    language?: 'zh' | 'en',
-    engine?: ResearchEngine,
-  ) => Promise<void> | void;
   onClaimReview?: (input: ClaimReviewInput) => Promise<void>;
 };
 type Drawer = {
@@ -331,20 +316,13 @@ export default function ResearchPanel({
   batch: latestBatch,
   project,
   tasks = [],
-  onTask,
   onCompetitor,
-  onAssets,
   view,
   detailsOnly = false,
   hideHeader = false,
   onEvidence,
   onQuestions,
   onRefresh,
-  onImprove,
-  projectOptimization,
-  activeOptimizationRunId,
-  latestShippedAt,
-  onPlan,
 }: Props) {
   const { uiLanguage } = useUiLanguage();
   const isEn = uiLanguage === 'en';
@@ -863,18 +841,13 @@ export default function ResearchPanel({
       )}
       <div className="rw-body">
           <ProjectOverview
-            projectOptimization={projectOptimization}
-            activeOptimizationRunId={activeOptimizationRunId}
-            latestShippedAt={latestShippedAt}
             project={project}
             batch={batch}
             filters={filters}
             onFilters={changeFilters}
             onQuestion={openQuestion}
-            onPlan={onPlan}
             onQuestions={onQuestions}
             onRefresh={onRefresh}
-            onAssets={onAssets}
             onEvidence={onEvidence}
             onCompetitor={onCompetitor ?? (() => {})}
             onSource={(source, rows) =>
@@ -917,14 +890,6 @@ export default function ResearchPanel({
                     </li>
                   ))}
                 </ol>
-                {progress.taskId && onTask && (
-                  <button
-                    className="pov-text-link"
-                    onClick={() => onTask(progress.taskId!)}
-                  >
-                    {progress.action} <ArrowRight size={13} />
-                  </button>
-                )}
               </details>
             }
           />

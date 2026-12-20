@@ -939,6 +939,34 @@
   background: #f5f8fd;
 }
 @media (max-width: 640px) {
+  .og-onboarding-topbar {
+    gap: 10px;
+    padding: 0 16px;
+  }
+  .og-onboarding-brand {
+    font-size: 17px;
+    gap: 7px;
+  }
+  .og-onboarding-topbar-right {
+    gap: 8px;
+  }
+  .og-onboarding .og-lang-switch button {
+    padding: 4px 7px;
+  }
+  .og-onboarding-agent-strip {
+    padding: 14px;
+  }
+  .og-onboarding-agent-cmd {
+    gap: 8px;
+    padding: 8px 8px 8px 11px;
+  }
+  .og-onboarding-agent-cmd code {
+    font-size: 11.5px;
+  }
+  .og-onboarding-copy-btn {
+    padding: 5px 9px;
+    font-size: 11.5px;
+  }
   .og-onboarding-mode-switch,
   .og-onboarding-radio-row {
     grid-template-columns: 1fr;

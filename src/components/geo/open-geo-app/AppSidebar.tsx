@@ -18,8 +18,6 @@ type AppSidebarProps = {
   navGroups: { id: string; label: null; items: { label: string; icon: LucideIcon; id: Page }[] }[];
   sidebarPage: Page;
   navigate: (nextPage: Page, taskId?: string, batchId?: string, hash?: string) => void;
-  optNavBadge: { label: string; tone: string } | null;
-  openModelSettings: () => void;
   page: Page;
 };
 
@@ -34,8 +32,6 @@ export function AppSidebar({
   navGroups,
   sidebarPage,
   navigate,
-  optNavBadge,
-  openModelSettings,
   page,
 }: AppSidebarProps) {
   const { uiLanguage, t } = useUiLanguage();
@@ -135,11 +131,6 @@ export function AppSidebar({
               >
                 <item.icon size={17} />
                 <span>{item.label}</span>
-                {item.id === 'tasks' && optNavBadge && (
-                  <small className={`og-nav-pill is-${optNavBadge.tone}`}>
-                    {optNavBadge.label}
-                  </small>
-                )}
               </button>
             ))}
           </div>
@@ -148,13 +139,13 @@ export function AppSidebar({
       {data?.firstRun && (() => {
         const fr = data.firstRun;
         const projectId = data.project.id;
-        const items = [
-          {
-            id: 'model',
-            done: fr.modelReady,
-            label: isEn ? 'Connect an AI model' : '连接 AI 模型',
-            onClick: () => openModelSettings(),
-          },
+        const items: Array<{
+          id: string;
+          done: boolean;
+          label: string;
+          href?: string;
+          onClick?: () => void;
+        }> = [
           {
             id: 'product',
             done: fr.productReady,
@@ -173,12 +164,6 @@ export function AppSidebar({
             label: isEn ? 'Collect AI answers' : '采集 AI 回答',
             onClick: () => navigate('overview'),
           },
-          {
-            id: 'plan',
-            done: fr.actionPlanReady,
-            label: isEn ? 'Create your Action Plan' : '生成行动计划',
-            onClick: () => navigate('tasks'),
-          },
         ];
         const doneCount = items.filter((item) => item.done).length;
         if (doneCount >= items.length) return null;
@@ -191,8 +176,8 @@ export function AppSidebar({
             <div className="og-first-run-header">
               <span>
                 {isEn
-                  ? `Get started · ${doneCount}/5`
-                  : `开始使用 · ${doneCount}/5`}
+                  ? `Get started · ${doneCount}/3`
+                  : `开始使用 · ${doneCount}/3`}
               </span>
             </div>
             <ol className="og-first-run-list">

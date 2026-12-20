@@ -21,7 +21,6 @@ type OverviewTopbarProps = {
   collectJob: BrowserCollectJobSnapshot | null;
   selectedEngine: 'all' | ResearchEngine;
   startCollect: (opts?: StartCollectOptions) => Promise<void>;
-  activeOptimizationRunId?: string | null;
   allPlatforms: boolean;
   onFilters: (patch: Partial<ResearchFilter>) => void;
 };
@@ -56,7 +55,6 @@ export function OverviewTopbar({
   collectJob,
   selectedEngine,
   startCollect,
-  activeOptimizationRunId,
   allPlatforms,
   onFilters,
 }: OverviewTopbarProps) {
@@ -64,9 +62,7 @@ export function OverviewTopbar({
   const isEn = uiLanguage === 'en';
   const targetEngine =
     selectedEngine === 'chatgpt' || selectedEngine === 'google' ? selectedEngine : 'all';
-  const remaining = activeOptimizationRunId
-    ? 0
-    : countUncollected(allQuestions, activeLanguage, targetEngine);
+  const remaining = countUncollected(allQuestions, activeLanguage, targetEngine);
   return (
     <header className="pov-topbar">
       <div className="pov-title-group">
@@ -94,7 +90,6 @@ export function OverviewTopbar({
               void startCollect({
                 engine: targetEngine,
                 force: true,
-                optimizationRunId: activeOptimizationRunId ?? undefined,
               });
             }}
           >

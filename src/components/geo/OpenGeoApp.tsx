@@ -17,36 +17,20 @@ import {
 } from 'lucide-react';
 import type { GeoAsset, GeoState } from '@/lib/geo/types';
 import type { RobotsCheckResult } from '@/lib/geo/robots-check';
-import { getBatchResearchEngines } from '@/lib/geo/research-engines';
-import { auditRows, isAiAnswerRow } from '@/lib/geo/overview-metrics';
-import {
-  extractTopExternalCitedSources,
-  getResearchRows,
-  type TopExternalCitedSource,
-} from '@/lib/geo/research-view';
 import type {
   ResearchBatch,
   ResearchEngine,
   ResearchQuestion,
 } from '@/lib/geo/research-types';
-import VisibilityPanel from './VisibilityPanel';
 import {
   getTaskWorkspaceGroups,
   isHistoricalTask,
 } from './TaskWorkspace';
-import OptimizationHeroCard from './OptimizationHeroCard';
-import OptimizationStudio from './OptimizationStudio';
-import {
-  fetchOptimizationSnapshot,
-  readCachedOptimizationSnapshot,
-} from '@/lib/geo/optimization-client-cache';
-import type { OptimizationRunViewModel } from '@/lib/geo/optimization/types';
 import { readQuestionGenerationStream } from './question-generation-stream';
 import type { QuestionGenerationProgress } from '@/lib/geo/question-types';
 import QuestionManagementPanel from './QuestionManagementPanel';
 import ResearchPanel, { clearResearchDetailParams } from './ResearchPanel';
 import ObservedCompetitorView from './ObservedCompetitorView';
-import TrafficPanel from './TrafficPanel';
 import ConnectionSettingsPanel from './ConnectionSettingsPanel';
 import DevI18nLeakHighlighter from './DevI18nLeakHighlighter';
 import { normalizeQuestionMonitoringUrl } from './question-monitoring-url';
@@ -78,8 +62,6 @@ function OpenGeoAppInner() {
   const refreshRequest = useRef<AbortController | null>(null);
   const actionError = useRef('');
   const [questionGenerationProgress, setQuestionGenerationProgress] = useState<QuestionGenerationProgress>();
-  const [optViewModel, setOptViewModel] = useState<OptimizationRunViewModel | null>(null);
-  const [apiLatestShippedAt, setApiLatestShippedAt] = useState<string | null>(null);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const projectButton = useRef<HTMLButtonElement>(null);
   const [storedData, setData] = useState<GeoState | null>(null),
@@ -91,23 +73,6 @@ function OpenGeoAppInner() {
   const [robotsNotice, setRobotsNotice] = useState<RobotsCheckResult | null>(null);
   const [dismissedRobotsOrigin, setDismissedRobotsOrigin] = useState<string | null>(null);
   const robotsProjectId = storedData?.project.id || '';
-
-  useEffect(() => {
-    const activePid = storedData?.project.id || '';
-    if (!activePid) {
-      setApiLatestShippedAt(null);
-      return;
-    }
-    let cancelled = false;
-    void fetchOptimizationSnapshot(activePid, uiLanguage).then((payload) => {
-      if (cancelled || !payload) return;
-      if (payload.viewModel !== undefined) setOptViewModel(payload.viewModel ?? null);
-      setApiLatestShippedAt(payload.latestShippedAt ?? null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [storedData?.project.id, uiLanguage, page]);
 
   useEffect(() => {
     if (!robotsProjectId) {
@@ -219,8 +184,9 @@ function OpenGeoAppInner() {
       if (normalizeQuestionMonitoringUrl(currentUrl))
         window.history.replaceState(window.history.state, '', currentUrl);
       const params = currentUrl.searchParams;
-      if (params.get('view') === 'history') {
-        params.set('view', 'tasks');
+      const rawView = params.get('view');
+      if (rawView && ['history', 'tasks', 'monitor', 'assets', 'traffic'].includes(rawView)) {
+        params.set('view', 'overview');
         params.delete('task');
         const url = new URL(window.location.href);
         url.search = params.toString();
@@ -234,8 +200,6 @@ function OpenGeoAppInner() {
         projectRef.current = requestedProject;
         setData(null);
         setProjectId(requestedProject);
-        setOptViewModel(null);
-        setApiLatestShippedAt(null);
         setError('');
         setToast('');
         setQuestionGenerationProgress(undefined);
@@ -349,19 +313,6 @@ function OpenGeoAppInner() {
       window.removeEventListener('focus', onFocus);
     };
   }, [page, projectId, refresh]);
-  useEffect(() => {
-    if (!projectId) {
-      setOptViewModel(null);
-      return;
-    }
-    let active = true;
-    void fetchOptimizationSnapshot(projectId, uiLanguage).then((payload) => {
-      if (active && payload) setOptViewModel(payload.viewModel ?? null);
-    });
-    return () => {
-      active = false;
-    };
-  }, [projectId, uiLanguage]);
 
   useEffect(() => {
     if (!projectMenuOpen) return;
@@ -474,7 +425,7 @@ function OpenGeoAppInner() {
     void refresh();
     projectButton.current?.focus();
   };
-  const act = async (
+  const act = useCallback(async (
     action: string,
     payload: Record<string, unknown> = {},
     message?: string,
@@ -536,10 +487,7 @@ function OpenGeoAppInner() {
       setBusy('');
       if (action === 'generate_questions') setQuestionGenerationProgress(undefined);
     }
-  };
-  const openTask = (id?: string) => {
-    navigate('tasks', id ?? '');
-  };
+  }, [isEn, task, uiLanguage]);
   const autoConfirmedPlanKeyRef = useRef<string>('');
   useEffect(() => {
     if (
@@ -555,7 +503,11 @@ function OpenGeoAppInner() {
       data.questionGeneration?.status === 'queued' ||
       data.questionGeneration?.status === 'running';
     const readyCandidates = data.questionPlan.candidates.filter(
-      (c) => c.selected && c.review.decision !== 'exclude',
+      (c) =>
+        c.selected &&
+        c.review.decision !== 'exclude' &&
+        c.review.status !== 'pending' &&
+        !c.supersededByCandidateId,
     );
     if (genActive || readyCandidates.length === 0) return;
     const planKey = `${data.project.id}:${data.questionPlan.id}:${data.questionPlan.revision}`;
@@ -571,7 +523,7 @@ function OpenGeoAppInner() {
         ? 'Buyer questions ready for browser collection'
         : '核心问题已就绪，可直接开始采集',
     );
-  }, [page, data, busy, uiLanguage]);
+  }, [page, data, busy, uiLanguage, act]);
   useEffect(() => {
     window.scrollTo({ top: 0 });
   }, [page]);
@@ -619,22 +571,6 @@ function OpenGeoAppInner() {
       ))}
     </div>
   );
-  const openActionPlanRef = useRef<() => void>(() => {});
-  openActionPlanRef.current = () => navigate('tasks');
-
-  const routeLegacyImprovementToActionPlan = () => {
-    navigate('tasks');
-  };
-  useEffect(() => {
-    const handler = () => openActionPlanRef.current();
-    window.addEventListener('geo-competitor-improve', handler);
-    return () => window.removeEventListener('geo-competitor-improve', handler);
-  }, []);
-  useEffect(() => {
-    if (page === 'assets') {
-      openActionPlanRef.current();
-    }
-  }, [page]);
   const openQuestionDetail = (
     question: ResearchQuestion,
     language: 'zh' | 'en',
@@ -690,31 +626,6 @@ function OpenGeoAppInner() {
     window.dispatchEvent(new PopStateEvent('popstate'));
   };
 
-  const optStatus = optViewModel?.run?.status ?? null;
-  const activeOptimizationRunId =
-    optViewModel?.run &&
-    ['awaiting_retest', 'remeasuring', 'completed'].includes(optViewModel.run.status)
-      ? optViewModel.run.id
-      : null;
-  const latestDeliverableShippedAt =
-    (optViewModel?.run?.deliverables ?? [])
-      .filter((d) => d.status === 'applied' && d.appliedRecord?.mode !== 'local_file')
-      .map((d) => d.appliedRecord?.appliedAt || d.updatedAt)
-      .filter((iso): iso is string => Boolean(iso && Number.isFinite(Date.parse(iso))))
-      .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
-  const effectiveLatestShippedAt = apiLatestShippedAt ?? latestDeliverableShippedAt;
-  const optNavBadge =
-    optStatus === 'awaiting_approval'
-      ? { label: t('status.awaitingApproval'), tone: 'emerald' }
-      : optStatus === 'awaiting_retest'
-        ? { label: t('status.awaitingRetest'), tone: 'amber' }
-        : optStatus &&
-            ['planning', 'drafting', 'reviewing', 'implementing', 'remeasuring'].includes(
-              optStatus,
-            )
-          ? { label: t('status.running'), tone: 'live' }
-          : null;
-
   const navGroups = [
     {
       id: 'primary',
@@ -726,34 +637,6 @@ function OpenGeoAppInner() {
   const sidebarPage = pageInfo.activeMenu ?? page;
   // Pages with a title use the shared page header; the rest draw their own full canvas.
   const customCanvasPage = !pageInfo.title;
-  const overviewMissedCount = useMemo(() => {
-    const b = data?.latestResearch;
-    if (!b) return 0;
-    const activeLang = resolveProjectTargetLanguage(data?.project, b);
-    const engines = getBatchResearchEngines(b);
-    const audited = auditRows(
-      b,
-      engines.flatMap((engine) =>
-        getResearchRows(b, { language: activeLang, kind: 'all', engine, result: 'all' }),
-      ),
-      b.answerAudits ?? [],
-    );
-    return b.questions.filter((q) => {
-      const m = audited.filter((r) => r.question.id === q.id && r.observation);
-      if (!m.length) return false;
-      return m.every((r) =>
-        isAiAnswerRow(r)
-          ? r.audit?.mention === 'no'
-          : r.observation?.status === 'not_observed',
-      );
-    }).length;
-  }, [data?.latestResearch, data?.project]);
-  const topCitedSources = useMemo<TopExternalCitedSource[]>(() => {
-    const b = data?.latestResearch;
-    if (!b || !data?.project) return [];
-    const activeLang = resolveProjectTargetLanguage(data.project, b);
-    return extractTopExternalCitedSources(b, data.project, activeLang, 4);
-  }, [data?.latestResearch, data?.project]);
   return (
     <div
       className={`og-app og-redesigned og-research-workspace ${!customCanvasPage ? 'og-b-workspace' : ''}`}
@@ -769,8 +652,6 @@ function OpenGeoAppInner() {
         navGroups={navGroups}
         sidebarPage={sidebarPage}
         navigate={navigate}
-        optNavBadge={optNavBadge}
-        openModelSettings={openModelSettings}
         page={page}
       />
       <main className="og-main">
@@ -843,35 +724,13 @@ function OpenGeoAppInner() {
                   <ResearchPanel
                     key={`research-${data.project.id}`}
                     hideHeader={page === 'overview'}
-                    projectOptimization={
-                      <OptimizationHeroCard
-                        key={data.project.id}
-                        projectId={data.project.id}
-                        questionCount={data.latestResearch.questions.length}
-                        missedQuestionCount={overviewMissedCount}
-                        topCitedSources={topCitedSources}
-                        hideCitedStrip={page === 'overview'}
-                        onOpenStudio={(runId) => navigate('tasks', runId ?? '')}
-                        onOpenQuestions={() => navigate('question-plan')}
-                        onStatusChange={(vm) => {
-                          setOptViewModel(vm);
-                          const cached = readCachedOptimizationSnapshot(data.project.id, uiLanguage);
-                          if (cached?.latestShippedAt !== undefined) {
-                            setApiLatestShippedAt(cached.latestShippedAt ?? null);
-                          }
-                        }}
-                      />
-                    }
                     batch={data.latestResearch}
                     project={data.project}
-                    activeOptimizationRunId={activeOptimizationRunId}
-                    latestShippedAt={effectiveLatestShippedAt}
                     view={page === 'overview' ? 'overview' : 'questions'}
                     detailsOnly={
                       page === 'question-plan' || page === 'competitor'
                     }
                     tasks={groups.tasks}
-                    onTask={openTask}
                     onRefresh={() => {
                       void refresh();
                     }}
@@ -881,12 +740,7 @@ function OpenGeoAppInner() {
                     onEvidence={openEvidence}
                     onQuestions={() => navigate('question-plan')}
                     onOverview={() => navigate('overview')}
-                    onAssets={() => navigate('tasks')}
                     onReview={() => navigate('question-plan')}
-                    onImprove={routeLegacyImprovementToActionPlan}
-                    onPlan={async () => {
-                      routeLegacyImprovementToActionPlan();
-                    }}
                     claimReviews={data.claimReviews ?? []}
                     onClaimReview={async (review) => {
                       const result = await act(
@@ -906,7 +760,7 @@ function OpenGeoAppInner() {
                     }}
                   />
                 )}
-              {page === 'overview' && !data.latestResearch && data.questions.length === 0 && (() => {
+              {page === 'overview' && !data.latestResearch && (() => {
                 const targetLang = resolveProjectTargetLanguage(data.project, null);
                 const langLabel = t(
                   targetLang === 'en'
@@ -914,7 +768,11 @@ function OpenGeoAppInner() {
                     : 'overview.targetLangZhLabel',
                 );
                 const readyCandidates = data.questionPlan.candidates.filter(
-                  (c) => c.selected && c.review.decision !== 'exclude',
+                  (c) =>
+                    c.selected &&
+                    c.review.decision !== 'exclude' &&
+                    c.review.status !== 'pending' &&
+                    !c.supersededByCandidateId,
                 );
                 const genActive =
                   data.questionGeneration?.status === 'queued' ||
@@ -932,15 +790,6 @@ function OpenGeoAppInner() {
                   />
                 );
               })()}
-              {page === 'overview' && !data.latestResearch && data.questions.length > 0 && (
-                <VisibilityPanel
-                  data={data}
-                  onQuestions={() => navigate('question-plan')}
-                  onTask={() => openTask()}
-                  onAsset={setAsset}
-                  onEvidence={openEvidence}
-                />
-              )}
               {page === 'settings' && (
                 <ConnectionSettingsPanel
                   projectId={data.project.id}
@@ -948,7 +797,6 @@ function OpenGeoAppInner() {
                   onSaved={() => {
                     void refresh();
                   }}
-                  onOpenTraffic={() => navigate('traffic')}
                   onRecords={(engine) => {
                     const url = new URL(window.location.href);
                     clearResearchDetailParams(url);
@@ -987,11 +835,7 @@ function OpenGeoAppInner() {
                   batch={data.latestResearch}
                   onOpenOverview={() => navigate('overview')}
                   onOpenQuestions={() => navigate('question-plan')}
-                  onOpenActionPlan={() => navigate('tasks')}
                 />
-              )}
-              {page === 'traffic' && (
-                <TrafficPanel projectId={data.project.id} />
               )}
               {page === 'question-plan' && (
                 <QuestionManagementPanel
@@ -1054,36 +898,6 @@ function OpenGeoAppInner() {
                   projectId={projectId}
                   questionRequest={questionRequest}
                   navigate={navigate}
-                />
-              )}
-              {pageInfo.workspace === 'action-plan' && (
-                <OptimizationStudio
-                  key={`studio-${data.project.id}`}
-                  projectId={data.project.id}
-                  projectName={data.project.name}
-                  repositoryUrl={data.project.repositoryUrl}
-                  siteUrl={data.project.siteUrl}
-                  selectedRunId={selectedTask || undefined}
-                  batch={data.latestResearch}
-                  targetLanguage={resolveProjectTargetLanguage(
-                    data.project,
-                    data.latestResearch,
-                  )}
-                  onRefresh={() => {
-                    void refresh();
-                    void fetchOptimizationSnapshot(data.project.id, uiLanguage, { force: true }).then((payload) => {
-                      if (!payload) return;
-                      if (payload.viewModel !== undefined) setOptViewModel(payload.viewModel ?? null);
-                      setApiLatestShippedAt(payload.latestShippedAt ?? null);
-                    });
-                  }}
-                  onBackOverview={() => navigate('overview')}
-                  onOpenQuestions={() => navigate('question-plan')}
-                  onSelectRun={(runId) => navigate('tasks', runId)}
-                  onStatusChange={(vm, shippedAt) => {
-                    setOptViewModel(vm);
-                    if (shippedAt !== undefined) setApiLatestShippedAt(shippedAt);
-                  }}
                 />
               )}
             </div>
