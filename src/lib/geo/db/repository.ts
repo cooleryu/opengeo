@@ -166,36 +166,24 @@ type JoinedAuditRow = RelationalAuditRow & {
 function joinedRowToAudit(row: JoinedAuditRow): AnswerAuditRecord {
   const limitations = parseJsonArray<string>(row.limitations_json);
   const recommendedCompetitors = typeof row.recommended_competitors_json === 'string' // NULL = unspecified
-    ? parseJsonArray<{ name: string; url?: string }>(row.recommended_competitors_json).filter(
-        (item) => item && typeof item.name === 'string' && item.name.trim(),
-      )
+    ? parseJsonArray<{ name: string; url?: string }>(row.recommended_competitors_json)
+        .filter((item) => item && typeof item.name === 'string' && item.name.trim())
     : undefined;
   return {
-    projectId: row.project_id,
-    batchId: row.batch_id,
-    questionId: row.question_id,
-    engine: row.engine,
-    language: row.language,
-    recordedAt: row.recorded_at,
-    mention: row.mention,
-    citation: row.citation,
-    mentionEvidence: row.mention_evidence,
-    citationEvidence: row.citation_evidence,
+    ...(!row.observation_id.startsWith('embedded:') ? { observationId: row.observation_id } : {}),
+    projectId: row.project_id, batchId: row.batch_id, questionId: row.question_id,
+    engine: row.engine, language: row.language, recordedAt: row.recorded_at,
+    mention: row.mention, citation: row.citation,
+    mentionEvidence: row.mention_evidence, citationEvidence: row.citation_evidence,
     officialUrls: parseJsonArray<string>(row.official_urls_json),
     ...(recommendedCompetitors ? { recommendedCompetitors } : {}),
-    evidencePath: row.resolved_evidence_path,
-    answerComplete: row.answer_complete === 1,
-    schemaVersion: 1,
+    evidencePath: row.resolved_evidence_path, answerComplete: row.answer_complete === 1, schemaVersion: 1,
     ...(row.reviewed_at ? { reviewedAt: row.reviewed_at } : {}),
     ...(row.method ? { method: row.method } : {}),
     ...(row.analysis_status ? { analysisStatus: row.analysis_status } : {}),
     ...(row.analysis_model ? { analysisModel: row.analysis_model } : {}),
-    ...(row.reasoning_effort
-      ? { reasoningEffort: row.reasoning_effort as AnswerAuditRecord['reasoningEffort'] }
-      : {}),
-    ...(limitations.length || row.method !== null || row.analysis_status !== null
-      ? { limitations }
-      : {}),
+    ...(row.reasoning_effort ? { reasoningEffort: row.reasoning_effort as AnswerAuditRecord['reasoningEffort'] } : {}),
+    ...(limitations.length || row.method !== null || row.analysis_status !== null ? { limitations } : {}),
   };
 }
 

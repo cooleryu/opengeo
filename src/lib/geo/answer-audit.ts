@@ -18,7 +18,7 @@ import type { ResearchBatch, ResearchObservation } from './research-types';
 import { withGeoProject } from './projects';
 import { getSeed } from './seed';
 
-export { domainBrandAlias } from './answer-audit-guards';
+export { domainBrandAlias, hasCanonicalWebsiteUrl, hasWebsiteHostCitation } from './answer-audit-guards';
 
 const parameterSchema = z.object({
   inputLimitBytes: z.number().int().positive(),

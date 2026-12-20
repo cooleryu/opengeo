@@ -5,6 +5,16 @@ import type { GeoDiagnosis, GeoWorkflow, StrategyMemory } from './workflow-types
 import type { ResearchBatch, ResearchQuestion, ResearchObservation, ResearchEngine } from './research-types';
 import type { CompetitorCandidate, CompetitorSelection } from './competitor-types';
 import type { ProjectOptimization } from './project-optimization-types';
+export type {
+  AnswerAuditRecord,
+  AuditedCompetitor,
+  AuditedResearchRow,
+  AuditFirstPickResult,
+  FirstPickProjectIdentity,
+  MetricSummary,
+  OverviewComparison,
+  OverviewMetricScopes,
+} from './overview-metrics';
 
 export interface ResearchCompetitorReference {
   selectionId: string;

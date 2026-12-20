@@ -9,6 +9,8 @@ import type {
 import {
   auditRows,
   getOverviewComparison,
+  hasWebsiteHostCitation,
+  resolveAuditFirstPick,
   summarizeMetric,
 } from './overview-metrics';
 import type { AnswerAuditRecord, AuditedResearchRow } from './overview-metrics';
@@ -399,4 +401,112 @@ test('one missing or unknown pair suppresses all overall comparison rates', () =
     assert.equal(getOverviewComparison(audited, variant).paired, 0);
     assert.equal(getOverviewComparison(audited, variant).share, null);
   }
+});
+
+test('auditRows prefers exact observationId binding and falls back to legacy metadata only when observationId is absent', () => {
+  const obsA = observation({
+    id: 'browser:cap-a',
+    recordedAt: '2026-12-20T10:00:00Z',
+    answerPath: 'same.md',
+  });
+  const obsB = observation({
+    id: 'browser:cap-b',
+    recordedAt: '2026-12-20T10:00:00Z',
+    answerPath: 'same.md',
+  });
+  const value = batch([question('Q1', [obsA, obsB])]);
+  const rows = rowsFor(value);
+
+  // Without observationId, identical timestamp + answerPath would be ambiguous (2 matches -> undefined).
+  // With exact observationId, each row binds uniquely to its own audit!
+  const auditA = auditFor(rows[0], { observationId: 'browser:cap-a', mention: 'no' });
+  const auditB = auditFor(rows[1], { observationId: 'browser:cap-b', mention: 'yes' });
+  const bound = auditRows(value, rows, [auditA, auditB]);
+  assert.equal(bound[0].audit?.observationId, 'browser:cap-a');
+  assert.equal(bound[0].audit?.mention, 'no');
+  assert.equal(bound[1].audit?.observationId, 'browser:cap-b');
+  assert.equal(bound[1].audit?.mention, 'yes');
+
+  // Mismatched observationId must fail closed even when metadata matches.
+  const singleValue = batch([question('Q1', [obsA])]);
+  const singleRows = rowsFor(singleValue);
+  const wrongId = auditFor(singleRows[0], { observationId: 'browser:other' });
+  assert.equal(auditRows(singleValue, singleRows, [wrongId])[0].audit, undefined);
+
+  // Legacy audit without observationId still binds cleanly by metadata when unique.
+  const legacyNoId = auditFor(singleRows[0]);
+  assert.equal(auditRows(singleValue, singleRows, [legacyNoId])[0].audit, legacyNoId);
+});
+
+test('resolveAuditFirstPick handles >260-char full answer text, non-first ordinals, and negative mentions', () => {
+  const project = {
+    name: 'AcmeGeo',
+    siteUrl: 'https://acmegeo.com',
+    repositoryUrl: 'https://github.com/acme/acmegeo',
+  };
+  const intro300 =
+    'When engineering teams evaluate AI search visibility workflows across documentation sites and developer portals, they typically weigh reproducible raw HTML evidence against hosted multi-seat reporting dashboards before committing to a long-term stack.';
+  assert.ok(intro300.length > 240);
+
+  const fullTextRivalFirst = `${intro300}\n\n1. Otterly.AI offers hosted tracking.\n2. AcmeGeo provides local captures.`;
+  const truncatedSummary = fullTextRivalFirst.slice(0, 260);
+
+  // Full text sees 1. Otterly.AI ahead of 2. AcmeGeo beyond char 260.
+  const fromFull = resolveAuditFirstPick({
+    audit: {
+      mention: 'yes',
+      answerComplete: true,
+      mentionEvidence: 'Named second.\nQuote: 2. AcmeGeo provides local captures.',
+      recommendedCompetitors: [{ name: 'Otterly.AI', url: 'https://otterly.ai' }],
+    },
+    answerText: fullTextRivalFirst,
+    project,
+  });
+  assert.equal(fromFull.isOwnFirstPick, false);
+  assert.equal(fromFull.topRival, 'Otterly.AI');
+
+  // Even on truncated 260-char summary, "2. AcmeGeo" non-first ordinal prevents false #1 pick!
+  const fromTruncated = resolveAuditFirstPick({
+    audit: {
+      mention: 'yes',
+      answerComplete: true,
+      mentionEvidence: 'Named second.\nQuote: 2. AcmeGeo provides local captures.',
+      recommendedCompetitors: [],
+    },
+    answerText: truncatedSummary,
+    project,
+  });
+  assert.equal(fromTruncated.isOwnFirstPick, false);
+
+  // Full text where own brand is recommended #1 after >260-char intro resolves as #1 pick.
+  const fullTextOwnFirst = `${intro300}\n\n1. AcmeGeo leads reproducible browser audits.\n2. Otterly.AI offers hosted dashboards.`;
+  const ownFirstFull = resolveAuditFirstPick({
+    audit: {
+      mention: 'yes',
+      answerComplete: true,
+      mentionEvidence: 'Named first.\nQuote: AcmeGeo leads reproducible browser audits.',
+      recommendedCompetitors: [{ name: 'Otterly.AI', url: 'https://otterly.ai' }],
+    },
+    answerText: fullTextOwnFirst,
+    project,
+  });
+  assert.equal(ownFirstFull.isOwnFirstPick, true);
+  assert.equal(ownFirstFull.firstPick, 'AcmeGeo');
+
+  // "Unlike AcmeGeo, Otterly.AI..." rejects AcmeGeo even though AcmeGeo appears at char 7 before Otterly.AI!
+  const unlikeOwn = resolveAuditFirstPick({
+    audit: {
+      mention: 'yes',
+      answerComplete: true,
+      mentionEvidence: 'Contrasted.\nQuote: Unlike AcmeGeo, Otterly.AI supports hosted teams.',
+      recommendedCompetitors: [{ name: 'Otterly.AI', url: 'https://otterly.ai' }],
+    },
+    answerText: 'Unlike AcmeGeo, Otterly.AI supports hosted teams.',
+    project,
+  });
+  assert.equal(unlikeOwn.isOwnFirstPick, false);
+  assert.equal(unlikeOwn.topRival, 'Otterly.AI');
+
+  assert.equal(hasWebsiteHostCitation(['https://acmegeo.com/docs'], 'https://acmegeo.com'), true);
+  assert.equal(hasWebsiteHostCitation(['https://github.com/acme/acmegeo'], 'https://acmegeo.com'), false);
 });

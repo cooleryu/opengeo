@@ -3,11 +3,16 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import {
   extractDedicatedBrandHost,
+  hasCanonicalWebsiteUrl,
+  hasWebsiteHostCitation,
   matchesBrandVariant,
   type AuditedCompetitor,
 } from "./overview-metrics";
+
+export { hasCanonicalWebsiteUrl, hasWebsiteHostCitation };
 import type { CollectedAnswer } from "./providers/types";
-import { projectDataDirectory, withGeoProject } from "./projects";
+import { evidenceLocation, projectDataDirectory, withGeoProject } from "./projects";
+import type { ResearchObservation } from "./research-types";
 import { matchesProjectURL } from "./search-protocol";
 import type { GeoSeed } from "./types";
 
@@ -210,19 +215,19 @@ export function canClaimProjectUrl(url: string, candidateUrls: Set<string>, seed
 }
 
 export function getCandidateCitations(answer: CollectedAnswer): Array<{ title: string; url: string }> {
-  if (answer.evidence?.citationSource === 'native') {
-    return answer.citations;
+  if (answer.evidence?.citationSource !== 'native') {
+    return [];
   }
   const seen = new Set<string>();
-  const combined: Array<{ title: string; url: string }> = [];
-  for (const item of [...answer.citations, ...(answer.sources ?? [])]) {
+  const verified: Array<{ title: string; url: string }> = [];
+  for (const item of answer.citations ?? []) {
     const parsed = item ? webUrl(item.url) : undefined;
     if (!parsed || CHROME_OR_POLICY_HOSTS.has(parsed.hostname.toLowerCase())) continue;
     if (seen.has(item.url)) continue;
     seen.add(item.url);
-    combined.push({ title: item.title || parsed.hostname, url: item.url });
+    verified.push({ title: item.title || parsed.hostname, url: item.url });
   }
-  return combined;
+  return verified;
 }
 
 function containsProjectIdentityCue(text: string, seed: GeoSeed, identity: Identity): boolean {
@@ -364,21 +369,34 @@ export function semanticIssue(
     .map((c) => c.url)
     .filter((url) => belongsToProject(url, seed, identity));
   if (result.citation === 'yes') {
-    if (!result.officialUrls.length || result.officialUrls.some((url) =>
-      !canClaimProjectUrl(url, candidateUrls, seed, identity))) {
+    if (
+      answer.evidence?.citationSource !== 'native' ||
+      !result.officialUrls.length ||
+      result.officialUrls.some((url) => !canClaimProjectUrl(url, candidateUrls, seed, identity))
+    ) {
       return isEn
-        ? 'Confirmed citation lacks verifiable official URLs or claims a link not owned by this project.'
-        : '确认引用缺少可核实来源，或链接不属于本项目官网、仓库及已发布自有内容。';
+        ? 'Confirmed citation requires an owned project URL from the platform citation list; ordinary body links and unverified sources cannot count as citations.'
+        : '确认引用缺少可核实的平台引用来源，或链接不属于本项目官网、仓库及已发布自有内容。';
     }
   } else if (result.officialUrls.length) {
     return isEn
       ? 'Citation was not confirmed, yet official URLs were returned.'
       : '尚未确认引用，却返回了已确认自有引用链接。';
   }
-  if (result.citation === 'no' && exactOwnedCandidates.length) {
-    return isEn
-      ? 'Captured citations include an owned project URL, contradicting the no-citation verdict.'
-      : '采集到的引用或来源包含本项目自有链接，与未引用结论矛盾。';
+  if (result.citation === 'no') {
+    if (exactOwnedCandidates.length) {
+      return isEn
+        ? 'Captured citations include an owned project URL, contradicting the no-citation verdict.'
+        : '采集到的引用或来源包含本项目自有链接，与未引用结论矛盾。';
+    }
+    const canConfirmAbsence =
+      answer.evidence?.citationSource === 'none' ||
+      (answer.evidence?.citationSource === 'native' && answer.evidence?.citationsComplete === true);
+    if (!canConfirmAbsence) {
+      return isEn
+        ? 'Citation list completeness or provenance was not verified for this capture, so non-citation cannot be confirmed; keep citation unknown and explain why in limitations.'
+        : '尚未核实平台引用清单的完整性，不能确认未引用；请保留为待核实并说明限制原因。';
+    }
   }
   return undefined;
 }
@@ -467,4 +485,44 @@ export function sanitizeRecommendedCompetitors(
     if (out.length >= 8) break;
   }
   return out;
+}
+
+const MAX_FULL_ANSWER_BYTES = 256 * 1024;
+
+/**
+ * Server-only full-text resolver for `ResearchObservation`. Reads `answerPath` (or markdown
+ * `evidencePath`) via `evidenceLocation` so server-side round comparisons and `agent-read`
+ * never suffer 260-char `observation.summary` truncation, falling back safely if missing.
+ */
+export function readObservationAnswerText(
+  observation: Pick<ResearchObservation, "answerPath" | "evidencePath" | "summary">,
+): string {
+  const candidates = [observation.answerPath, observation.evidencePath].filter(
+    (p): p is string => Boolean(p && p.trim()),
+  );
+  for (const relPath of candidates) {
+    const lower = relPath.toLowerCase();
+    const isJson = lower.endsWith(".json");
+    const isText = lower.endsWith(".md") || lower.endsWith(".txt");
+    if (!isJson && !isText && relPath !== observation.answerPath) continue;
+    try {
+      const target = evidenceLocation(relPath).target;
+      if (!fs.existsSync(target)) continue;
+      const stat = fs.statSync(target);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_FULL_ANSWER_BYTES) continue;
+      const raw = fs.readFileSync(target, "utf8");
+      if (isJson) {
+        const parsed = JSON.parse(raw) as { text?: unknown; input?: { answerText?: unknown } };
+        if (typeof parsed?.text === "string" && parsed.text.trim()) return parsed.text;
+        if (typeof parsed?.input?.answerText === "string" && parsed.input.answerText.trim()) {
+          return parsed.input.answerText;
+        }
+        continue;
+      }
+      if (raw.trim()) return raw;
+    } catch {
+      // Fall back safely when evidence file is unavailable.
+    }
+  }
+  return observation.summary ?? "";
 }
