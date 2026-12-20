@@ -6,7 +6,7 @@ import {
   buildOptimizationStrategicBrief,
   formatCitationLandscapeForContext,
   listWorkspaceRepoDocs,
-} from './optimization/citation-landscape';
+} from './citation-landscape';
 import { loadProjectSeed, readRuntimeProjects } from './project-data';
 import { projectDataDirectory, withGeoProject } from './projects';
 import { extractTopExternalCitedSources } from './research-view';

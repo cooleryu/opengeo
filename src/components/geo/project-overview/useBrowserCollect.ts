@@ -4,9 +4,11 @@ import { useUiLanguage } from '../UiLanguageContext';
 
 export type StartCollectOptions = {
   engine?: 'all' | 'chatgpt' | 'google';
+  mode?: 'model' | 'agent';
   spaceId?: number;
   force?: boolean;
   since?: string;
+  /** Accepted and ignored for compile compatibility with legacy callers. */
   optimizationRunId?: string;
   /** Ask only these questions (the quick check, or a resumed run that was limited to them). */
   questionIds?: string[];
@@ -16,7 +18,7 @@ export type StartCollectOptions = {
 export function useBrowserCollect({
   projectId,
   previewOnly,
-  activeOptimizationRunId,
+  activeOptimizationRunId: _ignoredOptimizationRunId,
   onRefresh,
 }: {
   projectId: string;
@@ -24,6 +26,7 @@ export function useBrowserCollect({
   activeOptimizationRunId?: string | null;
   onRefresh?: () => void;
 }) {
+  void _ignoredOptimizationRunId;
   const { uiLanguage } = useUiLanguage();
   const isEn = uiLanguage === 'en';
   const [collectJob, setCollectJob] = useState<BrowserCollectJobSnapshot | null>(null);
@@ -99,7 +102,6 @@ export function useBrowserCollect({
     if (previewOnly || startingCollect) return;
     setStartingCollect(true);
     setCollectActionError('');
-    const effectiveRunId = opts?.optimizationRunId ?? activeOptimizationRunId ?? undefined;
     try {
       const res = await fetch('/api/geo/browser-collect', {
         method: 'POST',
@@ -108,11 +110,11 @@ export function useBrowserCollect({
           action: 'start',
           projectId: projectId,
           engine: opts?.engine ?? 'all',
+          ...(opts?.mode ? { mode: opts.mode } : {}),
           ...(opts?.force ? { force: true } : {}),
           ...(opts?.since ? { since: opts.since } : {}),
           ...(opts?.spaceId ? { spaceId: opts.spaceId } : {}),
           ...(opts?.questionIds?.length ? { questionIds: opts.questionIds } : {}),
-          ...(effectiveRunId ? { optimizationRunId: effectiveRunId } : {}),
         }),
       });
       const payload = (await res.json()) as {
@@ -163,16 +165,63 @@ export function useBrowserCollect({
   };
 
   const resumeCollect = (job: BrowserCollectJobSnapshot) => {
-    void startCollect({
-      engine: job.engine,
-      spaceId: job.spaceId ?? undefined,
-      force: job.force,
-      since: job.force
-        ? (job.batchStartedAt ?? job.startedAt ?? undefined)
-        : undefined,
-      optimizationRunId: job.optimizationRunId ?? undefined,
-      questionIds: job.questionIds ?? undefined,
-    });
+    if (!job.roundId) {
+      void startCollect({
+        engine: job.engine,
+        mode: job.mode,
+        spaceId: job.spaceId ?? undefined,
+        force: job.force,
+        since: job.force
+          ? (job.batchStartedAt ?? job.startedAt ?? undefined)
+          : undefined,
+        questionIds: job.questionIds ?? undefined,
+      });
+      return;
+    }
+    if (previewOnly || startingCollect) return;
+    void (async () => {
+      setStartingCollect(true);
+      setCollectActionError('');
+      try {
+        const res = await fetch('/api/geo/browser-collect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'resume',
+            projectId: projectId,
+            roundId: job.roundId,
+            ...(job.spaceId ? { spaceId: job.spaceId } : {}),
+            ...(job.mode ? { mode: job.mode } : {}),
+          }),
+        });
+        const payload = (await res.json()) as {
+          error?: string;
+          job?: BrowserCollectJobSnapshot;
+        };
+        if (!res.ok) {
+          throw new Error(
+            payload.error ||
+              (isEn
+                ? 'Could not resume local browser collection.'
+                : '未能恢复本地浏览器采集。'),
+          );
+        }
+        if (payload.job) {
+          prevCompletedRef.current = payload.job.completedCount;
+          setCollectJob(payload.job);
+        }
+      } catch (err) {
+        setCollectActionError(
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? 'Failed to resume local browser collection.'
+              : '恢复本地浏览器采集失败。',
+        );
+      } finally {
+        setStartingCollect(false);
+      }
+    })();
   };
 
   return {
