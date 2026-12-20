@@ -14,6 +14,7 @@
      - `direct-content`：自家官网适合用高密度实证页直接争取的细分选型或实操痛点；
      - `outreach-monitor`：竞争激烈的大类核心词，重在监测 AI 引用哪些第三方榜单、评测与社区；
      - `brand-check`：直接询问本项目名称的品牌识别与定位核查。
+     - 注意：外部信号里的 `kd` 只衡量今天 Google 前排的外链强度，不代表 AI 回答已锁死；不要仅因为高 `kd` 就自动划给 `outreach-monitor`，高商业意图问题应优先纳入实测。
 3. **问法自然、简短、一套同时适配 ChatGPT 与 Google AI Overviews（严禁“2 词干瘪词根”也严禁“说明书长腔”）**：
    - `query` 语言严格服从 `project.targetLanguage`：当为 `"en"` 时，必须是海外真实用户会同时在 ChatGPT 和 Google 里自然敲出的**完整自然问句（通常 6—11 个词，零中文字符）**，例如 `"What are the best alternatives to Otterly AI?"`、`"How can I track if ChatGPT mentions my brand?"`；**不要只输出 2—3 词的干瘪 SEO 词根（如 `profound alternatives`）**，也**严禁把自家多个 README 卖点硬塞进 15+ 词的复合功能清单长句里“诱导命中”**。中文目标市场下保持自然完整的口语问句。
    - 一次只问一个核心问题，最多带 1 个真实买家常提的自然约束（如 `open-source`、`free`、`for small teams`、`with Salesforce`）。

@@ -493,3 +493,54 @@ test('competitor sitemap blocks private/loopback SSRF URLs, warns when robots 20
   const blogIdx = tieRes.signals.findIndex((s) => s.keyword === 'annual update');
   assert.ok(cmpIdx >= 0 && blogIdx >= 0 && cmpIdx < blogIdx, '/compare URL intent bonus must outrank /blog/ even when blog sorts earlier alphabetically');
 });
+
+test('high-KD non-comparison keywords still receive direct-content tacticHint while preserving raw kd', async () => {
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith('https://suggestqueries.google.com/')) {
+      return jsonResponse(['q', ['free ai visibility checker', 'profound alternatives']]);
+    }
+    if (url.includes('/keyword_overview/live')) {
+      return jsonResponse({
+        status_code: 20000,
+        cost: 0.0174,
+        tasks: [{
+          status_code: 20000,
+          cost: 0.0174,
+          result: [{
+            items: [
+              {
+                keyword: 'free ai visibility checker',
+                keyword_info: { search_volume: 210, cpc: 19.32 },
+                search_intent_info: { main_intent: 'commercial' },
+                keyword_properties: { keyword_difficulty: 48 },
+              },
+              {
+                keyword: 'profound alternatives',
+                keyword_info: { search_volume: 320, cpc: 58.0 },
+                search_intent_info: { main_intent: 'commercial' },
+                keyword_properties: { keyword_difficulty: 42 },
+              },
+            ],
+          }],
+        }],
+      });
+    }
+    return textResponse('', 404);
+  };
+
+  const res = await collectDemandSignals({
+    seeds: ['ai visibility'],
+    includeHn: false,
+    dataForSeo: { login: 'demo', password: 'secret' },
+    fetcher,
+  });
+
+  const checker = res.signals.find((s) => s.keyword === 'free ai visibility checker');
+  const alt = res.signals.find((s) => s.keyword === 'profound alternatives');
+  assert.ok(checker);
+  assert.equal(checker.kd, 48);
+  assert.equal(checker.tacticHint, 'direct-content');
+  assert.ok(alt);
+  assert.equal(alt.tacticHint, 'competitor-intercept');
+});

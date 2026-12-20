@@ -19,6 +19,7 @@ export const AI_CRAWLERS = Object.freeze([
   Object.freeze({ id: 'gptbot', token: 'GPTBot', group: 'training' }),
   Object.freeze({ id: 'google_extended', token: 'Google-Extended', group: 'training' }),
   Object.freeze({ id: 'claudebot', token: 'ClaudeBot', group: 'training' }),
+  Object.freeze({ id: 'ccbot', token: 'CCBot', group: 'training' }),
 ]);
 
 export const HERO_SEMANTIC_CHECK_IDS = Object.freeze([

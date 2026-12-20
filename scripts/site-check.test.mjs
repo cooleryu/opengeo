@@ -79,6 +79,47 @@ test('evaluateRobotsTxt parses large robots.txt past 1,000 rules and marks WAF, 
   assert.equal(waf.crawlers.every((c) => c.access === 'unknown'), true);
 });
 
+test('evaluateRobotsTxt reports CCBot in training crawlers without failing answer-bot readiness', () => {
+  const groupedCdnRobots = [
+    'User-agent: *',
+    'Allow: /',
+    '',
+    'User-agent: GPTBot',
+    'User-agent: CCBot',
+    'Disallow: /',
+  ].join('\n');
+
+  const res = evaluateRobotsTxt({ kind: 'ok', text: groupedCdnRobots, truncated: false }, '/');
+  assert.equal(res.source, 'parsed');
+  assert.equal(res.answerBotsAllowed, 4);
+  assert.equal(res.answerBotsTotal, 4);
+  assert.deepEqual(res.blockedAnswerBots, []);
+  assert.deepEqual(res.blockedTrainingBots, ['GPTBot', 'CCBot']);
+  const ccbot = res.crawlers.find((c) => c.id === 'ccbot');
+  assert.equal(ccbot?.group, 'training');
+  assert.equal(ccbot?.access, 'blocked');
+
+  const readiness = evaluateSiteReadiness({
+    url: 'https://acme.example/',
+    html: '<html lang="en"><head><title>Acme Voice</title><meta name="description" content="Local voice dictation app for macOS developers and writers."><link rel="canonical" href="https://acme.example/"><script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Acme Voice"}</script></head><body><h1>Acme Voice</h1><p>Local voice dictation app for macOS.</p></body></html>',
+    status: 200,
+    headers: {},
+    robots: res,
+  });
+  assert.equal(readiness.checks.find((c) => c.id === 'robots_answer_bots')?.status, 'pass');
+
+  const allowOverrideRobots = [
+    'User-agent: *',
+    'Disallow: /',
+    '',
+    'User-agent: CCBot',
+    'Allow: /',
+  ].join('\n');
+  const overrideRes = evaluateRobotsTxt({ kind: 'ok', text: allowOverrideRobots, truncated: false }, '/');
+  assert.equal(overrideRes.blockedTrainingBots.includes('CCBot'), false);
+  assert.equal(overrideRes.crawlers.find((c) => c.id === 'ccbot')?.access, 'allowed');
+});
+
 test('evaluateSiteReadiness runs all 10 checks on reachable HTML and short-circuits content checks on WAF blocks', () => {
   const cleanHtml = `<html lang="en-US"><head>
     <title>Acme Voice - Local Mac AI Dictation App</title>

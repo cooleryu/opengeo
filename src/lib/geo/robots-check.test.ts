@@ -111,3 +111,29 @@ test('resolveCheckableWebsiteOrigin skips local IPs and shared platforms', () =>
     'https://outwrite.ai',
   );
 });
+
+test('tracks CCBot as a Tier 2 training crawler without triggering search-bot failures', () => {
+  const groupedCdnRobots = `
+User-agent: *
+Allow: /
+
+User-agent: GPTBot
+User-agent: CCBot
+Disallow: /
+`;
+  const analysis = analyzeAiBotsInRobotsTxt(groupedCdnRobots);
+  assert.deepEqual(analysis.blockedSearchBots, []);
+  assert.deepEqual(analysis.blockedTrainingBots, ['GPTBot', 'CCBot']);
+  assert.deepEqual(findBlockedAiBotsInRobotsTxt(groupedCdnRobots), []);
+
+  const allowOverrideRobots = `
+User-agent: *
+Disallow: /
+
+User-agent: CCBot
+Allow: /
+`;
+  const overrideAnalysis = analyzeAiBotsInRobotsTxt(allowOverrideRobots);
+  assert.equal(overrideAnalysis.blockedTrainingBots.includes('CCBot'), false);
+  assert.equal(overrideAnalysis.blockedTrainingBots.includes('GPTBot'), true);
+});

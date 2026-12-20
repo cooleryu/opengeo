@@ -27,6 +27,7 @@ const TRAINING_CRAWLER_BOTS = [
   { token: 'gptbot', label: 'GPTBot' },
   { token: 'claudebot', label: 'ClaudeBot' },
   { token: 'google-extended', label: 'Google-Extended' },
+  { token: 'ccbot', label: 'CCBot' },
 ] as const;
 
 const SHARED_PLATFORM_HOSTS = new Set([
@@ -179,7 +180,7 @@ export function analyzeAiBotsInRobotsTxt(robotsContent: string): {
 
 /**
  * Evaluates RFC-9309 group rules to find Tier 1 AI search/retrieval bots blocked at `/`.
- * Training-only blocks (`GPTBot`, `ClaudeBot`, `Google-Extended`) are excluded so
+ * Training-only blocks (`GPTBot`, `ClaudeBot`, `Google-Extended`, `CCBot`) are excluded so
  * sites opting out of model training do not trigger search-visibility warnings.
  */
 export function findBlockedAiBotsInRobotsTxt(robotsContent: string): string[] {

@@ -17,7 +17,7 @@ export interface DemandSignalCollectionInput {
 
 export interface RankedDemandSignal extends QuestionDemandSignal {
   score: number; sources: QuestionDemandSignalSource[];
-  tacticHint?: 'direct-content' | 'outreach-monitor' | 'competitor-intercept';
+  tacticHint?: 'direct-content' | 'competitor-intercept';
 }
 
 export interface DemandSignalCollectionResult {
@@ -225,17 +225,13 @@ async function callDataForSeo(
   }
 }
 
-function inferTacticHint(sig: {
-  keyword: string;
-  kd?: number;
-  competitorDomain?: string;
-  intent?: string;
-}): 'direct-content' | 'outreach-monitor' | 'competitor-intercept' {
-  const lower = sig.keyword.toLowerCase();
+// Keyword difficulty reflects Google backlink strength, not whether AI answers are locked;
+// keep raw `kd` on the signal for the planner rather than downgrading high-KD topics here.
+function inferTacticHint(keyword: string): 'direct-content' | 'competitor-intercept' {
+  const lower = keyword.toLowerCase();
   if (/\b(vs|versus|alternative|alternatives|pricing|competitors?|review|reviews)\b|替代|对比|价格/.test(lower)) {
     return 'competitor-intercept';
   }
-  if (typeof sig.kd === 'number' && sig.kd >= 35) return 'outreach-monitor';
   return 'direct-content';
 }
 
@@ -539,7 +535,7 @@ export async function collectDemandSignals(input: DemandSignalCollectionInput): 
         ...(entry.competitorDomain ? { competitorDomain: entry.competitorDomain } : {}),
         ...(entry.competitorRank !== undefined ? { competitorRank: entry.competitorRank } : {}),
         ...(entry.url ? { url: entry.url } : {}),
-        tacticHint: inferTacticHint(entry),
+        tacticHint: inferTacticHint(entry.keyword),
         score,
       };
     })
