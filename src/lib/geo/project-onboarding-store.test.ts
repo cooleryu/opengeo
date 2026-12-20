@@ -6,9 +6,13 @@ import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { NextRequest } from 'next/server';
 import { GET, POST } from '@/app/api/geo/projects/route';
+import { createManualProject } from './agent-project';
+import { getGeoModelConnection } from './connection-settings';
 import { loadProjectSeed, readProjectCatalog, readRuntimeProjects, writeRuntimeProjects } from './project-data';
 import { listGeoProjectIds, listGeoProjects, projectDataDirectory, resolveGeoProject, withGeoProject } from './projects';
-import { inferProjectEntryKind } from './project-onboarding-types';
+import { deriveProjectNameFromUrl, inferProjectEntryKind } from './project-onboarding-types';
+import { startProjectOnboarding } from './project-onboarding-analysis';
+import { getQuestionPlan } from './store';
 import { createProjectOnboarding, getProjectOnboarding, isPublicProjectAddress, normalizeProjectEntryUrl,
   completeProjectOnboarding, getProjectOnboardingPlanningContext, retryProjectOnboarding, reviseProjectOnboarding,
   updateProjectOnboarding, updateRuntimeProjectSeed } from './project-onboarding-store';
@@ -267,4 +271,242 @@ test('inferProjectEntryKind and createProjectOnboarding auto-detect repository v
     requestId: 'auto-kind-2',
   });
   assert.equal(siteCreated.onboarding?.kind, 'company');
+});
+
+test('deriveProjectNameFromUrl derives clean product names from GitHub repos and website hosts', () => {
+  assert.equal(deriveProjectNameFromUrl('https://github.com/cooleryu/opengeo'), 'opengeo');
+  assert.equal(deriveProjectNameFromUrl('https://www.notion.so/product'), 'Notion');
+  assert.equal(deriveProjectNameFromUrl('https://app.linear.app'), 'Linear');
+  assert.equal(deriveProjectNameFromUrl('https://acme.co.uk'), 'Acme');
+  assert.equal(deriveProjectNameFromUrl(''), '');
+});
+
+test('keyless manual project creation succeeds via route with 0 configured models, auto-derives names, and opens question-plan', async () => {
+  const savedEnv = {
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    OPENGEO_LLM_API_KEY: process.env.OPENGEO_LLM_API_KEY,
+    OPENGEO_LLM_MODEL: process.env.OPENGEO_LLM_MODEL,
+  };
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.OPENGEO_LLM_API_KEY;
+  delete process.env.OPENGEO_LLM_MODEL;
+
+  try {
+    assert.equal(getGeoModelConnection().configured, false);
+
+    // 1. Auto-derived name from website URL + English target language.
+    const siteRes = await POST(
+      request({
+        action: 'create_manual_project',
+        url: 'https://www.acmetool.example/pricing?utm_source=test',
+        positioning: 'AcmeTool audits AI search citations in a local browser for indie SaaS teams.',
+        targetLanguage: 'en',
+        uiLanguage: 'en',
+        requestId: 'manual-req-1',
+      }),
+    );
+    assert.equal(siteRes.status, 201);
+    const sitePayload = await siteRes.json();
+    assert.match(sitePayload.project.id, /^project-[a-f0-9]{24}$/);
+    assert.equal(sitePayload.project.name, 'Acmetool');
+    assert.equal(sitePayload.project.siteUrl, 'https://www.acmetool.example/pricing');
+    assert.equal(sitePayload.project.repositoryUrl, '');
+    assert.equal(sitePayload.project.targetLanguage, 'en');
+    assert.equal(sitePayload.onboarding.status, 'ready');
+    assert.equal(sitePayload.onboarding.analysis.provenance, 'manual');
+    assert.equal(
+      sitePayload.onboarding.analysis.summary,
+      'AcmeTool audits AI search citations in a local browser for indie SaaS teams.',
+    );
+    assert.equal(
+      sitePayload.openUrl,
+      `/?view=question-plan&project=${encodeURIComponent(sitePayload.project.id)}`,
+    );
+
+    // Question plan is immediately usable with zero LLM calls.
+    const plan = withGeoProject(sitePayload.project.id, () => getQuestionPlan());
+    assert.equal(plan.positioning, sitePayload.project.description);
+
+    // Idempotent replay with same requestId returns 200 without duplicating projects.
+    const replayRes = await POST(
+      request({
+        action: 'create_manual_project',
+        url: 'https://www.acmetool.example/pricing',
+        positioning: 'Different text ignored on replay.',
+        requestId: 'manual-req-1',
+      }),
+    );
+    assert.equal(replayRes.status, 200);
+    assert.equal((await replayRes.json()).project.id, sitePayload.project.id);
+    assert.equal(readRuntimeProjects().length, 1);
+
+    // Reusing the same requestId for a different URL fails with 409 url_conflict.
+    const conflictRes = await POST(
+      request({
+        action: 'create_manual_project',
+        url: 'https://github.com/synthetic/other-repo',
+        positioning: 'Valid positioning for another repo.',
+        requestId: 'manual-req-1',
+      }),
+    );
+    assert.equal(conflictRes.status, 409);
+
+    // 2. Explicit product name + GitHub repository URL + Chinese target language.
+    const repoCreated = createManualProject({
+      action: 'create_manual_project',
+      url: 'https://github.com/synthetic/open-widget.git/',
+      name: 'OpenWidget',
+      positioning: '面向前端团队的开源组件无障碍检测命令行工具。',
+      targetLanguage: 'zh',
+      uiLanguage: 'zh',
+      requestId: 'manual-req-2',
+    });
+    assert.equal(repoCreated.created, true);
+    assert.equal(repoCreated.project.name, 'OpenWidget');
+    assert.equal(repoCreated.project.repositoryUrl, 'https://github.com/synthetic/open-widget');
+    assert.equal(repoCreated.project.siteUrl, '');
+    assert.equal(repoCreated.project.targetLanguage, 'zh');
+    assert.equal(repoCreated.onboarding?.status, 'ready');
+    assert.equal(repoCreated.onboarding?.analysis?.provenance, 'manual');
+
+    // 3. Existing failed AI onboarding project can be recovered cleanly into manual ready state.
+    const failedAi = createProjectOnboarding({
+      kind: 'company',
+      url: 'https://recover.example.org',
+      requestId: 'ai-failed-1',
+    });
+    updateProjectOnboarding(failedAi.project.id, {
+      status: 'failed',
+      errorCode: 'model_not_configured',
+      messageCode: 'error.model_not_configured',
+    });
+    const recoveredRes = await POST(
+      request({
+        action: 'create_manual_project',
+        url: 'https://recover.example.org',
+        name: 'RecoverApp',
+        positioning: 'RecoverApp helps teams inspect browser logs locally without cloud uploads.',
+        targetLanguage: 'en',
+        requestId: 'manual-recover-1',
+      }),
+    );
+    assert.equal(recoveredRes.status, 200);
+    const recoveredPayload = await recoveredRes.json();
+    assert.equal(recoveredPayload.project.id, failedAi.project.id);
+    assert.equal(recoveredPayload.project.name, 'RecoverApp');
+    assert.equal(recoveredPayload.onboarding.status, 'ready');
+    assert.equal(recoveredPayload.onboarding.error, undefined);
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('keyless manual project creation enforces URL/SSRF, positioning, origin, and read-only manifest guards', async () => {
+  for (const badUrl of [
+    'file:///etc/passwd',
+    'ftp://example.com/app',
+    'http://localhost:3000',
+    'http://127.0.0.1',
+    'http://10.0.0.8',
+    'http://192.168.1.20',
+    'http://[::1]',
+    'https://example.com:8443',
+    'https://user:pass@example.com',
+    'https://example.com?api_key=leak',
+  ]) {
+    const res = await POST(
+      request({
+        action: 'create_manual_project',
+        url: badUrl,
+        positioning: 'Valid five-plus char positioning text.',
+      }),
+    );
+    assert.equal(res.status, 400, `Expected 400 for ${badUrl}`);
+  }
+
+  for (const badPositioning of ['', '   ', 'tiny', Array.from({ length: 101 }, (_, i) => `w${i}`).join(' ')]) {
+    const res = await POST(
+      request({
+        action: 'create_manual_project',
+        url: 'https://valid.example.com',
+        positioning: badPositioning,
+      }),
+    );
+    assert.equal(res.status, 400);
+  }
+
+  assert.equal(
+    (
+      await POST(
+        request(
+          {
+            action: 'create_manual_project',
+            url: 'https://valid.example.com',
+            positioning: 'Valid positioning sentence for cross-origin test.',
+          },
+          { origin: 'https://attacker.example' },
+        ),
+      )
+    ).status,
+    403,
+  );
+
+  // Read-only manifest project is reused with status 200 and zero runtime project writes.
+  const manifestRes = await POST(
+    request({
+      action: 'create_manual_project',
+      url: 'https://github.com/example/sample-project',
+      positioning: 'Should not overwrite read-only manifest seed.',
+    }),
+  );
+  assert.equal(manifestRes.status, 200);
+  const manifestPayload = await manifestRes.json();
+  assert.equal(manifestPayload.project.id, 'sample-project');
+  assert.equal(manifestPayload.onboarding, null);
+  assert.equal(readRuntimeProjects().length, 0);
+});
+
+test('AI site analysis onboarding flow remains intact when a structured model is configured', async () => {
+  const created = createProjectOnboarding({
+    kind: 'company',
+    url: 'https://ai-flow.example.com',
+    targetLanguage: 'en',
+    uiLanguage: 'en',
+    requestId: 'ai-flow-req-1',
+  });
+  assert.equal(created.onboarding?.status, 'queued');
+
+  await startProjectOnboarding(created.project.id, {
+    readSource: async (sourceUrl) => ({
+      url: sourceUrl,
+      contentType: 'text/html; charset=utf-8',
+      text: `<!doctype html><html><head><title>AiFlow Docs</title></head><body><main><h1>AiFlow</h1><p>${'AiFlow automates deterministic local browser verification for developer teams shipping web releases. '.repeat(4)}</p></main></body></html>`,
+      readAt: '2026-12-20T00:00:00.000Z',
+    }),
+    model: {
+      generateObject: async () => ({
+        summary: 'AiFlow automates deterministic local browser verification for web engineering teams.',
+        audience: 'Web engineering teams shipping browser releases.',
+        capabilities: ['Deterministic browser verification', 'Local evidence snapshots'],
+        unknowns: ['Enterprise SSO support is not stated on public pages.'],
+      }),
+    },
+    questionGeneration: false,
+    research: false,
+  });
+
+  const finished = getProjectOnboarding(created.project.id);
+  assert.equal(finished?.status, 'ready');
+  assert.equal(finished?.analysis?.provenance, undefined);
+  assert.equal(
+    finished?.analysis?.summary,
+    'AiFlow automates deterministic local browser verification for web engineering teams.',
+  );
 });

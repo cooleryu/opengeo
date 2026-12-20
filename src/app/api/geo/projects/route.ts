@@ -5,7 +5,7 @@ import {
   serverErrorResponse,
   translateServerCode,
 } from '@/lib/geo/i18n-server';
-import { upsertAgentProject } from '@/lib/geo/agent-project';
+import { createManualProject, upsertAgentProject } from '@/lib/geo/agent-project';
 import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { projectResearchContext } from '@/lib/geo/project-research-context';
 import { loadProjectSeed } from '@/lib/geo/project-data';
@@ -124,6 +124,20 @@ export async function POST(request: NextRequest) {
       // Agent mode: the coding agent supplies the positioning, so no model reads the site.
       const result = upsertAgentProject(body);
       return NextResponse.json(result, { status: result.created ? 201 : 200, headers });
+    }
+    if (body.action === 'create_manual_project') {
+      // Keyless manual mode: user enters URL + 1-2 sentence positioning directly in /new with zero LLM call.
+      const result = createManualProject(
+        body.uiLanguage === undefined ? { ...body, uiLanguage: lang } : body,
+      );
+      return NextResponse.json(
+        {
+          project: result.project,
+          onboarding: localizeOnboardingRecord(result.onboarding, lang),
+          openUrl: result.openUrl,
+        },
+        { status: result.created ? 201 : 200, headers },
+      );
     }
     if (body.action !== undefined) {
       throw new ProjectOnboardingError('invalid_request', 400);
