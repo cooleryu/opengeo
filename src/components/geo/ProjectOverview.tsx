@@ -1,17 +1,12 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
 import { resolveProjectTargetLanguage } from '@/lib/geo/i18n';
-import {
-  fetchOptimizationSnapshot,
-  readCachedOptimizationSnapshot,
-  type OptimizationApiSnapshot,
-} from '@/lib/geo/optimization-client-cache';
 import type {
   ResearchBatch,
   ResearchEngine,
@@ -32,7 +27,6 @@ import {
   isAiAnswerRow,
   resolveAuditFirstPick,
   summarizeMetric,
-  type ShippedQuestionTarget,
 } from '@/lib/geo/overview-metrics';
 import {
   CONSUMER_RESEARCH_ENGINES,
@@ -40,6 +34,7 @@ import {
   RESEARCH_ENGINES,
 } from '@/lib/geo/research-engines';
 import type { GeoProject } from '@/lib/geo/types';
+import { buildVisibilityComparison } from '@/lib/geo/visibility-comparison';
 import CompetitorCandidates from './CompetitorCandidates';
 import { useUiLanguage } from './UiLanguageContext';
 import './project-overview.css';
@@ -56,7 +51,6 @@ import { buildSituationVerdict } from './project-overview/situation-verdict';
 import { OverviewCollectStatus } from './project-overview/OverviewCollectStatus';
 import { OverviewEmptyState } from './project-overview/OverviewEmptyState';
 import { OverviewTopbar } from './project-overview/OverviewTopbar';
-import { OverviewEarlyRetest } from './project-overview/OverviewEarlyRetest';
 import { OverviewInsightsHero } from './project-overview/OverviewInsightsHero';
 import { OverviewMentionCard } from './project-overview/OverviewMentionCard';
 import { OverviewCitationCard } from './project-overview/OverviewCitationCard';
@@ -80,7 +74,7 @@ type Props = {
   previewComparison?: ReactNode;
   batch: ResearchBatch;
   filters: ResearchFilter;
-  workflow: ReactNode;
+  workflow?: ReactNode;
   onFilters: (patch: Partial<ResearchFilter>) => void;
   onQuestion: (
     question: ResearchQuestion,
@@ -102,7 +96,6 @@ type Props = {
 export default function ProjectOverview({
   projectOptimization,
   activeOptimizationRunId,
-  latestShippedAt,
   project,
   previewOnly = false,
   previewComparison,
@@ -149,29 +142,28 @@ export default function ProjectOverview({
     focus: 'all',
     expandedQuestions: false,
   });
-  const [earlyRetestHours, setEarlyRetestHours] = useState<number | null>(null);
-  const [nowMs, setNowMs] = useState<number | null>(null);
-  const [optSnapshot, setOptSnapshot] = useState<OptimizationApiSnapshot | null>(() =>
-    previewOnly ? null : readCachedOptimizationSnapshot(batch.projectId, uiLanguage),
-  );
   const questionSectionRef = useRef<HTMLElement>(null);
 
-  useEffect(() => {
-    // Set after mount so server and client render the same markup.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setNowMs(Date.now());
-  }, []);
+  const availableEngines = RESEARCH_ENGINES.filter((engine) =>
+    batch.questions.some((q) =>
+      q.observations.some((obs) => obs.engine === engine),
+    ),
+  );
 
-  useEffect(() => {
-    if (previewOnly || !batch.projectId) return;
-    let cancelled = false;
-    void fetchOptimizationSnapshot(batch.projectId, uiLanguage).then((snap) => {
-      if (!cancelled && snap) setOptSnapshot(snap);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [batch.projectId, latestShippedAt, previewOnly, uiLanguage]);
+  const selectedEngine: ResearchFilter['engine'] =
+    filters.engine !== 'all' && availableEngines.includes(filters.engine)
+      ? filters.engine
+      : 'all';
+
+  const visibilityComparison = useMemo(
+    () =>
+      buildVisibilityComparison(batch, {
+        language: activeLanguage,
+        engine: selectedEngine,
+        project,
+      }),
+    [batch, activeLanguage, selectedEngine, project],
+  );
 
   const inScope = uiState.scope === scopeKey;
   const focus: FocusFilter = inScope ? uiState.focus : 'all';
@@ -216,16 +208,6 @@ export default function ProjectOverview({
         typeof next === 'function' ? next(curr.expandedQuestions) : next,
     }));
 
-  const availableEngines = RESEARCH_ENGINES.filter((engine) =>
-    batch.questions.some((q) =>
-      q.observations.some((obs) => obs.engine === engine),
-    ),
-  );
-
-  const selectedEngine: ResearchFilter['engine'] =
-    filters.engine !== 'all' && availableEngines.includes(filters.engine)
-      ? filters.engine
-      : 'all';
   const allPlatforms = selectedEngine === 'all';
   const displayedEngines = allPlatforms
     ? availableEngines
@@ -256,16 +238,14 @@ export default function ProjectOverview({
 
   const platformStats = availableEngines.map((engine) => {
     const engineRows = allEngineRows.filter((r) => r.engine === engine);
-    const measured = engineRows.filter((r) => r.observation);
-    const ai = (measured.length ? measured : engineRows).some(isAiAnswerRow);
-    const official = getResearchMetrics(engineRows);
     const mentionMetric =
       batch.overviewMetrics?.[`${activeLanguage}:${engine}`]?.mention ??
       summarizeMetric(engineRows, 'mention');
-    const yesCount = ai ? mentionMetric.yes : official.found;
-    const totalCount = ai ? mentionMetric.completed : official.completed;
+    const ai = mentionMetric.completed > 0;
+    const yesCount = mentionMetric.yes;
+    const totalCount = mentionMetric.completed;
     const directRate =
-      totalCount > 0 && (!ai || mentionMetric.unknown === 0)
+      totalCount > 0 && mentionMetric.unknown === 0
         ? Number(((yesCount / totalCount) * 100).toFixed(1))
         : null;
 
@@ -275,7 +255,7 @@ export default function ProjectOverview({
       yesCount,
       totalCount,
       rate: directRate,
-      unknownCount: ai ? mentionMetric.unknown : 0,
+      unknownCount: mentionMetric.unknown,
     };
   });
 
@@ -294,23 +274,20 @@ export default function ProjectOverview({
   );
 
   const questionHasMiss = (q: ResearchQuestion) => {
-    const matching = rows.filter((r) => r.question.id === q.id && r.observation);
-    if (!matching.length) return false;
-    return matching.every((r) =>
-      isAiAnswerRow(r)
-        ? r.audit?.mention === 'no'
-        : r.observation?.status === 'not_observed',
+    const aiMatching = rows.filter(
+      (r) => r.question.id === q.id && Boolean(r.observation) && isAiAnswerRow(r),
     );
+    return aiMatching.length > 0 && aiMatching.every((r) => r.audit?.mention === 'no');
   };
 
-  const questionHasMention = (q: ResearchQuestion) => {
-    const matching = rows.filter((r) => r.question.id === q.id && r.observation);
-    return matching.some((r) =>
-      isAiAnswerRow(r)
-        ? r.audit?.mention === 'yes'
-        : r.observation?.status === 'found',
+  const questionHasMention = (q: ResearchQuestion) =>
+    rows.some(
+      (r) =>
+        r.question.id === q.id &&
+        Boolean(r.observation) &&
+        isAiAnswerRow(r) &&
+        r.audit?.mention === 'yes',
     );
-  };
 
   const questionHasCitation = (q: ResearchQuestion) =>
     rows.some(
@@ -327,6 +304,7 @@ export default function ProjectOverview({
         r.observation &&
         isAiAnswerRow(r) &&
         (!r.audit ||
+          !r.audit.answerComplete ||
           r.audit.mention === 'unknown' ||
           r.audit.citation === 'unknown'),
     );
@@ -447,12 +425,6 @@ export default function ProjectOverview({
 
   const dateRange = overviewObservationDates(rows, isEn);
 
-  const shippedMs = latestShippedAt ? Date.parse(latestShippedAt) : NaN;
-  const hrsSinceShip =
-    nowMs !== null && Number.isFinite(shippedMs)
-      ? Math.max(0, (nowMs - shippedMs) / 3_600_000)
-      : Infinity;
-
   const isColdZeroStage =
     !sourceOnly &&
     mention.completed > 0 &&
@@ -471,9 +443,8 @@ export default function ProjectOverview({
     limit: 5,
   });
 
-  // Deterministic 0-cost Peec Insights-style situation verdict (actual rival products, never youtube/reddit)
   const topLeaderNames = topCompetitorLeaders.map((w) => w.label).join(' & ');
-  const measuredPlatforms = platformStats.filter((p) => p.rate !== null);
+  const measuredPlatforms = platformStats.filter((p) => p.ai && p.rate !== null);
   const sortedByRate = [...measuredPlatforms].sort(
     (a, b) => (b.rate ?? 0) - (a.rate ?? 0),
   );
@@ -493,6 +464,7 @@ export default function ProjectOverview({
     topLeaderNames,
     brandSplit,
     discoverySplit,
+    discoveryFirstPick,
     brandLabel,
     strongestPlatform,
     weakestPlatform,
@@ -516,52 +488,6 @@ export default function ProjectOverview({
     couldNotVerifyLabel,
   });
 
-  const shippedTargets = useMemo<ShippedQuestionTarget[]>(() => {
-    const targets: ShippedQuestionTarget[] = [];
-    const pageAudit = optSnapshot?.pageAudit;
-    const actionBoard = optSnapshot?.actionBoard;
-    const pageDiffFallbackIds =
-      actionBoard?.cards.find((c) => c.kind === 'page_diff')?.evidence.questionIds ?? [];
-
-    for (const rec of pageAudit?.shippedRecords ?? []) {
-      const fromFindings = (pageAudit?.findings ?? [])
-        .filter((f) => rec.findingIds.includes(f.id))
-        .flatMap((f) => f.questionIds ?? []);
-      const qIds =
-        rec.questionIds && rec.questionIds.length > 0
-          ? rec.questionIds
-          : fromFindings.length > 0
-            ? [...new Set(fromFindings)]
-            : pageDiffFallbackIds;
-      if (qIds.length > 0) {
-        targets.push({
-          targetLabel: rec.targetLabel,
-          shippedAt: rec.shippedAt,
-          questionIds: qIds,
-        });
-      }
-    }
-
-    for (const card of actionBoard?.cards ?? []) {
-      if (card.completedAt && card.evidence.questionIds.length > 0) {
-        targets.push({
-          targetLabel: card.target.label,
-          shippedAt: card.completedAt,
-          questionIds: card.evidence.questionIds,
-        });
-      }
-    }
-
-    return targets;
-  }, [optSnapshot]);
-
-  const affectedQuestionIds = useMemo(() => {
-    const validIds = new Set(
-      allQuestions.filter((q) => q.decision === 'search_now').map((q) => q.id),
-    );
-    return [...new Set(shippedTargets.flatMap((t) => t.questionIds).filter((id) => validIds.has(id)))];
-  }, [allQuestions, shippedTargets]);
-
   const unmeasuredConsumerEngines = CONSUMER_RESEARCH_ENGINES.filter(
     (e) => !availableEngines.includes(e),
   );
@@ -584,7 +510,6 @@ export default function ProjectOverview({
         startingCollect={startingCollect}
         resumeCollect={resumeCollect}
       />
-      {/* Top Bar */}
       <OverviewTopbar
         allQuestions={allQuestions}
         activeLanguage={activeLanguage}
@@ -594,25 +519,12 @@ export default function ProjectOverview({
         startingCollect={startingCollect}
         collectJob={collectJob}
         selectedEngine={selectedEngine}
-        hrsSinceShip={hrsSinceShip}
-        setEarlyRetestHours={setEarlyRetestHours}
         startCollect={startCollect}
         activeOptimizationRunId={activeOptimizationRunId}
         allPlatforms={allPlatforms}
         onFilters={onFilters}
       />
 
-      {earlyRetestHours !== null && (
-        <OverviewEarlyRetest
-          earlyRetestHours={earlyRetestHours}
-          setEarlyRetestHours={setEarlyRetestHours}
-          startCollect={startCollect}
-          selectedEngine={selectedEngine}
-          activeOptimizationRunId={activeOptimizationRunId}
-        />
-      )}
-
-      {/* Layer 1: Peec Insights-Style 0-Cost Situation Verdict */}
       <OverviewInsightsHero
         batch={batch}
         project={project}
@@ -635,7 +547,6 @@ export default function ProjectOverview({
 
       {isColdZeroStage ? (
         <>
-          {/* Layer 2: Crisp Monochrome Next Move Bar */}
           {projectOptimization && (
             <div className="pov-optimization-slot">{projectOptimization}</div>
           )}
@@ -660,71 +571,64 @@ export default function ProjectOverview({
         </>
       ) : (
         <>
-          {/* Row 1: 3-Card Bento Scoreboard with Symmetric Donut Rings */}
-      <section className="pov-bento" aria-label={isEn ? 'Key performance' : '核心表现'}>
-        {/* Card 1: AI Mention */}
-        <OverviewMentionCard
-          focus={focus}
-          jumpFocus={jumpFocus}
-          sourceOnly={sourceOnly}
-          officialMetrics={officialMetrics}
-          mention={mention}
-          mentionDisplay={mentionDisplay}
-          brandSplit={brandSplit}
-          discoverySplit={discoverySplit}
-          discoveryFirstPick={discoveryFirstPick}
-          brandLabel={brandLabel}
-        />
+          <section className="pov-bento" aria-label={isEn ? 'Key performance' : '核心表现'}>
+            <OverviewMentionCard
+              focus={focus}
+              jumpFocus={jumpFocus}
+              sourceOnly={sourceOnly}
+              officialMetrics={officialMetrics}
+              mention={mention}
+              mentionDisplay={mentionDisplay}
+              brandSplit={brandSplit}
+              discoverySplit={discoverySplit}
+              discoveryFirstPick={discoveryFirstPick}
+              brandLabel={brandLabel}
+            />
 
-        {/* Card 2: Official Citation */}
-        <OverviewCitationCard
-          focus={focus}
-          sourceOnly={sourceOnly}
-          jumpSources={jumpSources}
-          citation={citation}
-          citationDisplay={citationDisplay}
-        />
+            <OverviewCitationCard
+              focus={focus}
+              sourceOnly={sourceOnly}
+              jumpSources={jumpSources}
+              citation={citation}
+              citationDisplay={citationDisplay}
+            />
 
-        {/* Card 3: Platform Breakdown with Colorful Brand Icons */}
-        <OverviewPlatformCard
-          onCompetitor={onCompetitor}
-          platformStats={platformStats}
-          selectedEngine={selectedEngine}
-          onFilters={onFilters}
-          unmeasuredConsumerEngines={unmeasuredConsumerEngines}
-          startingCollect={startingCollect}
-          collectJob={collectJob}
-          startCollect={startCollect}
-        />
-      </section>
+            <OverviewPlatformCard
+              onCompetitor={onCompetitor}
+              platformStats={platformStats}
+              selectedEngine={selectedEngine}
+              onFilters={onFilters}
+              unmeasuredConsumerEngines={unmeasuredConsumerEngines}
+              startingCollect={startingCollect}
+              collectJob={collectJob}
+              startCollect={startCollect}
+            />
+          </section>
 
-      {/* Restored Competitor Reference Card */}
-      {previewOnly && previewComparison && (
-        <div className="pov-competitor-slot">{previewComparison}</div>
-      )}
-      {!previewOnly && (
-        <div className="pov-competitor-slot">
-          <CompetitorCandidates
-            key={`${batch.projectId}:${batch.id}`}
-            projectId={batch.projectId}
-            batchId={batch.id}
-            revision={batch.updatedAt || batch.date}
-            language={activeLanguage}
-            engine={selectedEngine}
-            presentation="overview"
-            onOpen={onCompetitor}
-          />
-        </div>
-      )}
+          {previewOnly && previewComparison && (
+            <div className="pov-competitor-slot">{previewComparison}</div>
+          )}
+          {!previewOnly && (
+            <div className="pov-competitor-slot">
+              <CompetitorCandidates
+                key={`${batch.projectId}:${batch.id}`}
+                projectId={batch.projectId}
+                batchId={batch.id}
+                revision={batch.updatedAt || batch.date}
+                language={activeLanguage}
+                engine={selectedEngine}
+                presentation="overview"
+                onOpen={onCompetitor}
+              />
+            </div>
+          )}
 
-      {/* Row 2: Human-Guided Next-Step Optimization Card */}
-      {projectOptimization && (
-        <div className="pov-optimization-slot">{projectOptimization}</div>
-      )}
+          {projectOptimization && (
+            <div className="pov-optimization-slot">{projectOptimization}</div>
+          )}
         </>
       )}
 
-      {/* Layer 3: Top-3 Collapsible Priority Questions + Colorful Platform Tile Matrix (Above the Fold) */}
       <section
         className="pov-questions"
         ref={questionSectionRef}
@@ -753,7 +657,6 @@ export default function ProjectOverview({
         ) : (
           <>
             <OverviewQuestionMatrix
-              batch={batch}
               displayedQuestions={displayedQuestions}
               project={project}
               matrixEngines={matrixEngines}
@@ -763,21 +666,7 @@ export default function ProjectOverview({
               onQuestion={onQuestion}
               allPlatforms={allPlatforms}
               selectedEngine={selectedEngine}
-              shippedTargets={shippedTargets}
-              affectedQuestionIds={affectedQuestionIds}
-              canRetest={!previewOnly && !startingCollect && collectJob?.status !== 'running'}
-              onRetestAffected={() => {
-                if (!affectedQuestionIds.length) return;
-                void startCollect({
-                  engine:
-                    selectedEngine === 'chatgpt' || selectedEngine === 'google'
-                      ? selectedEngine
-                      : 'all',
-                  force: true,
-                  questionIds: affectedQuestionIds,
-                  optimizationRunId: activeOptimizationRunId ?? undefined,
-                });
-              }}
+              comparison={visibilityComparison}
             />
 
             {focus === 'all' &&
@@ -809,7 +698,6 @@ export default function ProjectOverview({
         )}
       </section>
 
-      {/* Layer 4: External Pages AI Cites Without You (Plain-Language Listing Opportunities) */}
       {overviewGapSources.length > 0 && (
         <OverviewGapSources
           onPlan={onPlan}

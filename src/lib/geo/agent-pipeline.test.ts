@@ -768,3 +768,113 @@ test('v0.5 hardening: personal-memory sentence guard, verified competitors, unkn
   assert.equal(missed.pendingReview.total, 1);
   assert.equal(missed.pendingReview.items[0].captureId, capMem);
 });
+
+test('overview comparison resolves >260-char full answer.md first-pick gains, detects siteUrl loss vs GitHub repo, and clears stale gains on pending/organic heads', async () => {
+  const created = upsertAgentProject({
+    action: 'upsert_agent_project',
+    name: 'AcmeTool',
+    positioning: 'AcmeTool checks AI search visibility locally from real browser captures.',
+    siteUrl: 'https://acme.example',
+    repositoryUrl: 'https://github.com/acme/acmetool',
+    targetLanguage: 'en',
+  });
+  const projectId = created.project.id;
+  const prompt = 'What are the best open-source tools to verify AI search visibility locally?';
+  const batch = applyAgentQuestions({
+    action: 'apply_agent_questions',
+    projectId,
+    questions: [prompt],
+  });
+  const qId = batch.questions[0].id;
+
+  const intro300 =
+    'Engineering and documentation teams evaluating AI search visibility workflows typically look at whether a tool saves verifiable raw HTML and JSON browser captures on disk across regions or relies on opaque API approximations before rolling it out across their core product repositories.';
+  assert.ok(intro300.length > 265);
+
+  // Round 1: RivalA is #1 after 260-char intro; AcmeTool is #2; cites BOTH website and GitHub repo.
+  const answerRound1 = `${intro300}\n\n1. RivalA provides hosted prompt dashboards.\n2. AcmeTool provides local browser captures.`;
+  await ingestAgentDeferredObservation(
+    capturePayload(projectId, batch.batchId, qId, prompt, {
+      captureId: 'cmp-r1',
+      recordedAt: '2026-12-10T10:00:00.000Z',
+      answerText: answerRound1,
+      sources: [
+        { title: 'Acme Website', url: 'https://acme.example/docs' },
+        { title: 'Acme GitHub', url: 'https://github.com/acme/acmetool' },
+        { title: 'RivalA', url: 'https://rival-a.example' },
+      ],
+      citations: [
+        { title: 'Acme Website', url: 'https://acme.example/docs' },
+        { title: 'Acme GitHub', url: 'https://github.com/acme/acmetool' },
+        { title: 'RivalA', url: 'https://rival-a.example' },
+      ],
+    }),
+  );
+  submitAgentReview({
+    action: 'submit_agent_review',
+    projectId,
+    captureId: 'cmp-r1',
+    mention: 'yes',
+    citation: 'yes',
+    mentionQuote: 'AcmeTool provides local browser captures.',
+    citationUrls: ['https://acme.example/docs', 'https://github.com/acme/acmetool'],
+    recommendedCompetitors: [{ name: 'RivalA', url: 'https://rival-a.example' }],
+    reason: 'Named second behind RivalA; cited website and GitHub repo.',
+  });
+
+  // Round 2: AcmeTool moves to #1 after the >260-char intro (only visible via full answer.md!),
+  // while losing https://acme.example/docs and keeping https://github.com/acme/acmetool.
+  const answerRound2 = `${intro300}\n\n1. AcmeTool provides local browser captures.\n2. RivalA provides hosted prompt dashboards.`;
+  await ingestAgentDeferredObservation(
+    capturePayload(projectId, batch.batchId, qId, prompt, {
+      captureId: 'cmp-r2',
+      recordedAt: '2026-12-14T10:00:00.000Z',
+      answerText: answerRound2,
+      sources: [
+        { title: 'Acme GitHub', url: 'https://github.com/acme/acmetool' },
+        { title: 'RivalA', url: 'https://rival-a.example' },
+      ],
+      citations: [
+        { title: 'Acme GitHub', url: 'https://github.com/acme/acmetool' },
+        { title: 'RivalA', url: 'https://rival-a.example' },
+      ],
+    }),
+  );
+  submitAgentReview({
+    action: 'submit_agent_review',
+    projectId,
+    captureId: 'cmp-r2',
+    mention: 'yes',
+    citation: 'yes',
+    mentionQuote: 'AcmeTool provides local browser captures.',
+    citationUrls: ['https://github.com/acme/acmetool'],
+    recommendedCompetitors: [{ name: 'RivalA', url: 'https://rival-a.example' }],
+    reason: 'Moved to #1 ahead of RivalA; only GitHub repo remains cited.',
+  });
+
+  const afterR2 = readAgentView({ project: projectId, view: 'overview' });
+  assert.ok('comparison' in afterR2 && afterR2.comparison);
+  assert.equal(afterR2.comparison.comparablePairs, 1);
+  assert.equal(afterR2.comparison.totals.mention.unchanged, 1);
+  assert.equal(afterR2.comparison.totals.websiteCitation.lost, 1);
+  assert.equal(afterR2.comparison.totals.firstPick.gained, 1);
+  assert.deepEqual(afterR2.comparison.removedOfficialUrls, ['https://acme.example/docs']);
+  assert.equal(afterR2.comparison.items[0].websiteCitation, 'lost');
+  assert.equal(afterR2.comparison.items[0].firstPick, 'gained');
+
+  // Round 3: Ingest deferred unreviewed capture -> head flips to pending_review, clearing stale r1->r2 gain!
+  await ingestAgentDeferredObservation(
+    capturePayload(projectId, batch.batchId, qId, prompt, {
+      captureId: 'cmp-r3-pending',
+      recordedAt: '2026-12-18T10:00:00.000Z',
+      answerText: answerRound2,
+    }),
+  );
+  const afterR3Pending = readAgentView({ project: projectId, view: 'overview' });
+  assert.ok('comparison' in afterR3Pending && afterR3Pending.comparison);
+  assert.equal(afterR3Pending.comparison.comparablePairs, 0);
+  assert.equal(afterR3Pending.comparison.headCounts.pendingReview, 1);
+  assert.equal(afterR3Pending.comparison.totals.firstPick.gained, 0);
+  assert.equal(afterR3Pending.comparison.items[0].headState, 'pending_review');
+  assert.equal(fetchCalls, 0);
+});

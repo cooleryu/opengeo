@@ -161,12 +161,14 @@ export function formatSourceOnlyMetric(
   };
 }
 
+export type TileState = 'found' | 'cited' | 'absent' | 'pending' | 'no_ai' | 'unmeasured';
+
 export function describeTileStatus(
   row: AuditedResearchRow | undefined,
   isEn = false,
   couldNotVerifyLabel?: string,
 ): {
-  state: 'found' | 'absent' | 'pending' | 'unmeasured';
+  state: TileState;
   statusText: string;
   dateText: string;
 } {
@@ -180,13 +182,28 @@ export function describeTileStatus(
   ).slice(0, 10);
 
   if (!isAiAnswerRow(row)) {
-    return row.observation.status === 'found'
-      ? { state: 'found', statusText: isEn ? 'Appeared in search results' : '搜索结果已出现', dateText: rawDate }
-      : { state: 'absent', statusText: isEn ? 'Not in search results' : '搜索结果未出现', dateText: rawDate };
+    return {
+      state: 'no_ai',
+      statusText:
+        row.observation.status === 'found'
+          ? (isEn ? 'No AI answer (appeared in web links)' : '无 AI 回答（普通网页已见）')
+          : (isEn ? 'No AI answer shown' : '未触发 AI 回答'),
+      dateText: rawDate,
+    };
   }
 
   if (!row.audit) {
     return { state: 'pending', statusText: isEn ? 'Analyzing answer' : '正在分析回答', dateText: rawDate };
+  }
+  if (!row.audit.answerComplete) {
+    const waitingReview = row.audit.analysisStatus === 'needs_review';
+    return {
+      state: 'pending',
+      statusText: waitingReview
+        ? (isEn ? 'Awaiting answer verification' : '等待回答判分核实')
+        : (couldNotVerifyLabel || (isEn ? "Couldn't verify" : '无法确认')),
+      dateText: rawDate,
+    };
   }
   const mention = row.audit.mention ?? 'unknown';
   const citation = row.audit.citation ?? 'unknown';
@@ -195,6 +212,13 @@ export function describeTileStatus(
   }
   if (mention === 'yes') {
     return { state: 'found', statusText: isEn ? 'Mentioned in answer' : '回答已提及你', dateText: rawDate };
+  }
+  if (mention === 'no' && citation === 'yes') {
+    return {
+      state: 'cited',
+      statusText: isEn ? 'Site cited (not named in text)' : '已附链接（正文未点名）',
+      dateText: rawDate,
+    };
   }
   if (mention === 'no') {
     return { state: 'absent', statusText: isEn ? 'Not mentioned in answer' : '回答未提及你', dateText: rawDate };

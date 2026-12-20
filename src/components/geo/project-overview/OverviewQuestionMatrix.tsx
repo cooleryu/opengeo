@@ -1,24 +1,26 @@
 'use client';
 
-import { Check, Minus, RefreshCw, X } from 'lucide-react';
+import { Fragment } from 'react';
+import { Check, Link2, Minus, X } from 'lucide-react';
 import { plural } from '@/lib/geo/i18n';
 import {
   isAiAnswerRow,
   resolveAuditFirstPick,
-  resolveQuestionRetestAttribution,
   type AuditedResearchRow,
-  type RetestStage,
-  type ShippedQuestionTarget,
 } from '@/lib/geo/overview-metrics';
-import type { ResearchBatch, ResearchEngine, ResearchQuestion } from '@/lib/geo/research-types';
+import type { ResearchEngine, ResearchQuestion } from '@/lib/geo/research-types';
 import { extractQuestionTopWinners, isBrandPrompt, type ResearchRow } from '@/lib/geo/research-view';
 import type { GeoProject } from '@/lib/geo/types';
+import type {
+  BatchVisibilityComparison,
+  MetricTally,
+  QuestionVisibilityComparison,
+} from '@/lib/geo/visibility-comparison';
 import ResearchEngineIcon from '../ResearchEngineIcon';
 import { useUiLanguage } from '../UiLanguageContext';
 import { categoryMessageKeys, describeTileStatus, getPlatformName } from './overview-format';
 
 type OverviewQuestionMatrixProps = {
-  batch?: ResearchBatch;
   displayedQuestions: ResearchQuestion[];
   project: (Pick<GeoProject, 'siteUrl' | 'repositoryUrl' | 'targetLanguage'> & { name?: string }) | undefined;
   matrixEngines: ResearchEngine[];
@@ -28,21 +30,92 @@ type OverviewQuestionMatrixProps = {
   onQuestion: (question: ResearchQuestion, engine?: ResearchRow['engine']) => void;
   allPlatforms: boolean;
   selectedEngine: 'all' | ResearchEngine;
-  shippedTargets?: readonly ShippedQuestionTarget[];
-  affectedQuestionIds?: readonly string[];
-  canRetest?: boolean;
-  onRetestAffected?: () => void;
+  comparison?: BatchVisibilityComparison;
 };
 
-function formatRetestStage(stage: RetestStage, isEn: boolean): string {
-  if (stage === 'first_pick') return isEn ? '#1 pick' : '首推 #1';
-  if (stage === 'cited') return isEn ? 'Website cited' : '已附链接';
-  if (stage === 'mentioned') return isEn ? 'Mentioned' : '已提及';
-  return isEn ? 'Not mentioned' : '未提及';
+type DeltaChip = {
+  key: string;
+  text: string;
+  tone: 'gain' | 'loss' | 'mixed' | 'warn' | 'neutral';
+};
+
+function chipColor(tone: DeltaChip['tone']): string | undefined {
+  if (tone === 'gain') return '#15803d';
+  if (tone === 'loss' || tone === 'warn') return '#b45309';
+  return undefined;
+}
+
+function pushMetricChip(chips: DeltaChip[], key: string, label: string, tally: MetricTally): void {
+  if (tally.gained > 0 && tally.lost === 0) {
+    chips.push({
+      key,
+      text: `↑ ${label}${tally.gained > 1 ? ` +${tally.gained}` : ''}`,
+      tone: 'gain',
+    });
+  } else if (tally.lost > 0 && tally.gained === 0) {
+    chips.push({
+      key,
+      text: `↓ ${label}${tally.lost > 1 ? ` -${tally.lost}` : ''}`,
+      tone: 'loss',
+    });
+  } else if (tally.gained > 0 && tally.lost > 0) {
+    chips.push({
+      key,
+      text: `↑${tally.gained} ↓${tally.lost} ${label}`,
+      tone: 'mixed',
+    });
+  }
+}
+
+function buildQuestionDeltaChips(
+  qComp: QuestionVisibilityComparison | undefined,
+  isBrand: boolean,
+  isEn: boolean,
+): DeltaChip[] {
+  if (!qComp) return [];
+  const chips: DeltaChip[] = [];
+
+  if (qComp.comparableCount > 0) {
+    pushMetricChip(chips, 'mention', isEn ? 'Mention' : '提及', qComp.mention);
+    pushMetricChip(chips, 'site', isEn ? 'Site link' : '官网引用', qComp.websiteCitation);
+    if (!isBrand) {
+      pushMetricChip(chips, 'first', isEn ? '#1 pick' : '首推 #1', qComp.firstPick);
+    }
+  }
+
+  if (qComp.contaminatedCount > 0) {
+    chips.push({
+      key: 'contaminated',
+      text: isEn ? 'Personalized session excluded' : '会话带个人记忆已排除',
+      tone: 'warn',
+    });
+  }
+  if (qComp.slots.some((s) => s.headState === 'pending_review' && s.observationCount >= 2)) {
+    chips.push({
+      key: 'pending-head',
+      text: isEn ? 'Latest round awaiting verification' : '最新一轮待核实',
+      tone: 'warn',
+    });
+  }
+  if (qComp.slots.some((s) => s.headState === 'no_ai_overview' && s.hadPriorSettledAi)) {
+    chips.push({
+      key: 'no-ai-head',
+      text: isEn ? 'Latest: no AI answer' : '最新一轮无 AI 回答',
+      tone: 'neutral',
+    });
+  }
+
+  return chips;
+}
+
+function formatSummaryTally(label: string, tally: MetricTally): string | null {
+  if (tally.gained === 0 && tally.lost === 0) return null;
+  if (tally.gained > 0 && tally.lost === 0) return `↑ ${label} +${tally.gained}`;
+  if (tally.lost > 0 && tally.gained === 0) return `↓ ${label} -${tally.lost}`;
+  return `${label} +${tally.gained}/-${tally.lost}`;
 }
 
 export function OverviewQuestionMatrix({
-  batch,
   displayedQuestions,
   project,
   matrixEngines,
@@ -52,16 +125,23 @@ export function OverviewQuestionMatrix({
   onQuestion,
   allPlatforms,
   selectedEngine,
-  shippedTargets,
-  affectedQuestionIds,
-  canRetest = true,
-  onRetestAffected,
+  comparison,
 }: OverviewQuestionMatrixProps) {
   const { t, uiLanguage } = useUiLanguage();
   const isEn = uiLanguage === 'en';
+
+  const summarySegments =
+    comparison && comparison.comparablePairs > 0
+      ? [
+          formatSummaryTally(isEn ? 'Mention' : '提及', comparison.totals.mention),
+          formatSummaryTally(isEn ? 'Site link' : '官网引用', comparison.totals.websiteCitation),
+          formatSummaryTally(isEn ? '#1 pick' : '首推 #1', comparison.totals.firstPick),
+        ].filter((item): item is string => Boolean(item))
+      : [];
+
   return (
     <div className="pov-matrix">
-      {affectedQuestionIds && affectedQuestionIds.length > 0 && onRetestAffected && (
+      {comparison && comparison.comparablePairs > 0 && (
         <div
           className="pov-matrix-retest-bar"
           style={{
@@ -79,21 +159,17 @@ export function OverviewQuestionMatrix({
         >
           <span>
             {isEn
-              ? `Updates shipped for ${plural('en', affectedQuestionIds.length, {
-                  one: '{n} tracked question',
-                  other: '{n} tracked questions',
-                })}`
-              : `已有 ${affectedQuestionIds.length} 道监测问题的改进内容上线`}
+              ? `Compared with previous round (${plural('en', comparison.comparablePairs, {
+                  one: '{n} paired AI answer',
+                  other: '{n} paired AI answers',
+                })})`
+              : `较上一轮对比（${comparison.comparablePairs} 条同条件配对 AI 回答）`}
           </span>
-          <button
-            type="button"
-            className="pov-secondary-btn is-quiet"
-            disabled={!canRetest}
-            onClick={onRetestAffected}
-          >
-            <RefreshCw size={13} />
-            <span>{isEn ? 'Re-test affected questions' : '重测关联问题'}</span>
-          </button>
+          <strong style={{ fontWeight: 600, color: '#27272a' }}>
+            {summarySegments.length > 0
+              ? summarySegments.join(' · ')
+              : (isEn ? 'No net change vs previous round' : '较上一轮暂无增减')}
+          </strong>
         </div>
       )}
       {displayedQuestions.map((question) => {
@@ -106,8 +182,7 @@ export function OverviewQuestionMatrix({
 
         const tileItems = matrixEngines.map((engine) => {
           const cellRow = allEngineRows.find(
-            (r) =>
-              r.question.id === question.id && r.engine === engine,
+            (r) => r.question.id === question.id && r.engine === engine,
           );
           return {
             engine,
@@ -116,16 +191,14 @@ export function OverviewQuestionMatrix({
           };
         });
 
-        const searchedCount = tileItems.filter(
-          (item) => item.state !== 'unmeasured',
-        ).length;
-        const pendingCount = tileItems.filter(
-          (item) => item.state === 'pending',
-        ).length;
-        const verifiedCount = searchedCount - pendingCount;
-        const hitCount = tileItems.filter(
-          (item) => item.state === 'found',
-        ).length;
+        const anyMeasuredCount = tileItems.filter((item) => item.state !== 'unmeasured').length;
+        const aiTileItems = tileItems.filter(
+          (item) => item.state !== 'unmeasured' && item.state !== 'no_ai',
+        );
+        const aiPendingCount = aiTileItems.filter((item) => item.state === 'pending').length;
+        const aiVerifiedCount = aiTileItems.length - aiPendingCount;
+        const hitCount = aiTileItems.filter((item) => item.state === 'found').length;
+        const citedOnlyCount = aiTileItems.filter((item) => item.state === 'cited').length;
 
         const verifiedAiRows = tileItems
           .map((item) => item.cellRow)
@@ -155,7 +228,7 @@ export function OverviewQuestionMatrix({
         ];
 
         const qWinners =
-          searchedCount > 0 && hitCount === 0 && aheadRivals.length === 0
+          aiTileItems.length > 0 && hitCount === 0 && citedOnlyCount === 0 && aheadRivals.length === 0
             ? extractQuestionTopWinners(
                 question,
                 matrixEngines,
@@ -165,20 +238,11 @@ export function OverviewQuestionMatrix({
               )
             : [];
 
-        const retestDelta =
-          batch && shippedTargets && shippedTargets.length > 0
-            ? resolveQuestionRetestAttribution({
-                question,
-                batchId: batch.id,
-                projectId: batch.projectId,
-                engines: matrixEngines,
-                language: activeLanguage,
-                audits: batch.answerAudits ?? [],
-                shippedTargets,
-                project,
-                isBrand,
-              })
-            : null;
+        const deltaChips = buildQuestionDeltaChips(
+          comparison?.byQuestion[question.id],
+          isBrand,
+          isEn,
+        );
 
         return (
           <div key={question.id} className="pov-matrix-row">
@@ -188,9 +252,7 @@ export function OverviewQuestionMatrix({
               onClick={() =>
                 onQuestion(
                   question,
-                  allPlatforms
-                    ? undefined
-                    : (selectedEngine as ResearchEngine),
+                  allPlatforms ? undefined : (selectedEngine as ResearchEngine),
                 )
               }
             >
@@ -233,80 +295,82 @@ export function OverviewQuestionMatrix({
                   </b>
                 </div>
               )}
-              {retestDelta && (
+              {deltaChips.length > 0 && (
                 <div className="pov-q-winners">
-                  <span>
-                    {isEn ? 'Before -> After' : '重测变化'} (
-                    <span data-i18n-skip="">{retestDelta.targetLabel}</span>):
-                  </span>
-                  <b style={retestDelta.improved ? { color: '#15803d' } : undefined}>
-                    {formatRetestStage(retestDelta.beforeStage, isEn)} ({retestDelta.beforeHits}/{retestDelta.beforeTotal})
-                    {' -> '}
-                    {formatRetestStage(retestDelta.afterStage, isEn)} ({retestDelta.afterHits}/{retestDelta.afterTotal})
-                  </b>
+                  <span>{isEn ? 'Vs last round:' : '较上轮：'}</span>
+                  {deltaChips.map((chip, idx) => (
+                    <Fragment key={chip.key}>
+                      {idx > 0 && <span aria-hidden="true">·</span>}
+                      <b style={chipColor(chip.tone) ? { color: chipColor(chip.tone) } : undefined}>
+                        {chip.text}
+                      </b>
+                    </Fragment>
+                  ))}
                 </div>
               )}
             </button>
 
-            {/* Proud Platform Icon-Badge Matrix + Hit Counter */}
             <div className="pov-tile-group">
               <div className="pov-tile-icons">
-                {tileItems.map((item) => (
-                  <button
-                    key={item.engine}
-                    type="button"
-                    className={`pov-platform-tile is-${item.state}`}
-                    aria-label={`${getPlatformName(item.engine, isEn)} · ${item.statusText}`}
-                    onClick={() => onQuestion(question, item.engine)}
-                  >
-                    <ResearchEngineIcon engine={item.engine} />
-                    <span
-                      className="pov-tile-badge"
-                      aria-hidden="true"
+                {tileItems.map((item) => {
+                  const tileCssState = item.state === 'cited' ? 'found' : item.state;
+                  return (
+                    <button
+                      key={item.engine}
+                      type="button"
+                      className={`pov-platform-tile is-${tileCssState}`}
+                      aria-label={`${getPlatformName(item.engine, isEn)} · ${item.statusText}`}
+                      onClick={() => onQuestion(question, item.engine)}
                     >
-                      {item.state === 'found' ? (
-                        <Check size={10} strokeWidth={2.8} />
-                      ) : item.state === 'absent' ? (
-                        <X size={10} strokeWidth={2.5} />
-                      ) : item.state === 'pending' ? (
-                        <b>?</b>
-                      ) : (
-                        <Minus size={10} strokeWidth={2.5} />
-                      )}
-                    </span>
-                    <span
-                      className="pov-tile-tooltip"
-                      role="tooltip"
-                    >
-                      <strong>{getPlatformName(item.engine, isEn)}</strong>
-                      <span>
-                        {item.statusText}
-                        {item.dateText ? ` · ${item.dateText}` : ''}
+                      <ResearchEngineIcon engine={item.engine} />
+                      <span className="pov-tile-badge" aria-hidden="true">
+                        {item.state === 'found' ? (
+                          <Check size={10} strokeWidth={2.8} />
+                        ) : item.state === 'cited' ? (
+                          <Link2 size={9.5} strokeWidth={2.6} />
+                        ) : item.state === 'absent' ? (
+                          <X size={10} strokeWidth={2.5} />
+                        ) : item.state === 'pending' ? (
+                          <b>?</b>
+                        ) : (
+                          <Minus size={10} strokeWidth={2.5} />
+                        )}
                       </span>
-                    </span>
-                  </button>
-                ))}
+                      <span className="pov-tile-tooltip" role="tooltip">
+                        <strong>{getPlatformName(item.engine, isEn)}</strong>
+                        <span>
+                          {item.statusText}
+                          {item.dateText ? ` · ${item.dateText}` : ''}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
               <button
                 type="button"
-                className={`pov-tile-total ${hitCount > 0 ? 'has-found' : pendingCount > 0 && verifiedCount === 0 ? 'is-pending' : ''}`.trim()}
+                className={`pov-tile-total ${hitCount > 0 || citedOnlyCount > 0 ? 'has-found' : aiPendingCount > 0 && aiVerifiedCount === 0 ? 'is-pending' : ''}`.trim()}
                 title={
-                  isEn
-                    ? `${verifiedCount} verified, ${hitCount} mentioned you${pendingCount > 0 ? `, ${pendingCount} pending` : ''}`
-                    : `已核对 ${verifiedCount} 个平台，${hitCount} 个提到你${pendingCount > 0 ? `，${pendingCount} 个待核` : ''}`
+                  aiTileItems.length === 0 && anyMeasuredCount > 0
+                    ? isEn
+                      ? 'No AI answer shown on tested platforms'
+                      : '已测平台本次未展示 AI 回答'
+                    : isEn
+                      ? `${aiVerifiedCount} verified AI answers, ${hitCount} mentioned you${citedOnlyCount > 0 ? `, ${citedOnlyCount} cited your site` : ''}${aiPendingCount > 0 ? `, ${aiPendingCount} pending` : ''}`
+                      : `已核对 ${aiVerifiedCount} 条 AI 回答，${hitCount} 条提到你${citedOnlyCount > 0 ? `，${citedOnlyCount} 条附链接` : ''}${aiPendingCount > 0 ? `，${aiPendingCount} 条待核` : ''}`
                 }
                 onClick={() =>
                   onQuestion(
                     question,
-                    allPlatforms
-                      ? undefined
-                      : (selectedEngine as ResearchEngine),
+                    allPlatforms ? undefined : (selectedEngine as ResearchEngine),
                   )
                 }
               >
-                {searchedCount === 0 ? (
+                {anyMeasuredCount === 0 ? (
                   <span className="pov-tile-stage">{isEn ? 'Not tested' : '尚未搜索'}</span>
+                ) : aiTileItems.length === 0 ? (
+                  <span className="pov-tile-stage">{isEn ? 'No AI answer' : '无 AI 回答'}</span>
                 ) : hitCount > 0 ? (
                   <>
                     <span className="pov-tile-stage">
@@ -318,26 +382,29 @@ export function OverviewQuestionMatrix({
                           ? isEn
                             ? '#1 pick'
                             : '首推 #1'
-                          : verifiedAiRows.some((r) => r.audit?.mention === 'yes')
-                            ? isEn
-                              ? 'Named (not #1)'
-                              : '已提及（非首推）'
-                            : isEn
-                              ? 'Mentioned'
-                              : '已提及'}
+                          : isEn
+                            ? 'Named (not #1)'
+                            : '已提及（非首推）'}
                     </span>
                     <strong>
-                      {hitCount}/{verifiedCount || searchedCount}
+                      {hitCount}/{aiVerifiedCount || aiTileItems.length}
                     </strong>
                   </>
-                ) : verifiedCount === 0 ? (
+                ) : citedOnlyCount > 0 ? (
+                  <>
+                    <span className="pov-tile-stage">
+                      {isEn ? 'Site cited' : '已附链接'}
+                    </span>
+                    <strong>
+                      {citedOnlyCount}/{aiVerifiedCount || aiTileItems.length}
+                    </strong>
+                  </>
+                ) : aiVerifiedCount === 0 ? (
                   <span className="pov-tile-stage">{isEn ? 'Analyzing' : '待核对'}</span>
                 ) : (
                   <>
                     <span className="pov-tile-stage">{isEn ? 'Not yet' : '暂未命中'}</span>
-                    <strong>
-                      0/{verifiedCount}
-                    </strong>
+                    <strong>0/{aiVerifiedCount}</strong>
                   </>
                 )}
               </button>

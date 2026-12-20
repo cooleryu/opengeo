@@ -1,4 +1,5 @@
 import { AgentApiError, agentOpenUrl, type AgentView } from './agent-api';
+import { readObservationAnswerText } from './answer-audit-guards';
 import { isAuditReviewSettled } from './agent-review';
 import { readRelationalOverview } from './db';
 import { buildObservedCompetitorSnapshot } from './observed-competitors';
@@ -14,6 +15,7 @@ import { RESEARCH_ENGINES } from './research-engines';
 import { listResearchRuns } from './research-store';
 import type { ResearchBatch } from './research-types';
 import { getResearchRows } from './research-view';
+import { buildVisibilityComparison } from './visibility-comparison';
 
 const VIEWS: readonly AgentView[] = ['overview', 'missed', 'competitors'];
 const DEFAULT_LIMIT = 20;
@@ -108,6 +110,14 @@ function overviewView(projectId: string, batch: ResearchBatch | null, language: 
   const project = loadProjectSeed(projectId).project;
   const scopes = batch?.overviewMetrics ?? {};
   const latestRun = batch ? listResearchRuns(projectId).find((run) => run.batchId === batch.id) : undefined;
+  const cmp = batch
+    ? buildVisibilityComparison(batch, {
+        language,
+        engine: 'all',
+        project,
+        resolveAnswerText: readObservationAnswerText,
+      })
+    : null;
   return {
     language,
     project: {
@@ -131,6 +141,29 @@ function overviewView(projectId: string, batch: ResearchBatch | null, language: 
         citation: metric(scopes[`${language}:${engine}`]?.citation),
       })),
       pendingReview: pendingReview(aiRows(batch, language, true), language, limit).total,
+    } : null,
+    comparison: cmp ? {
+      hasHistory: cmp.hasHistory,
+      comparablePairs: cmp.comparablePairs,
+      headCounts: cmp.headCounts,
+      totals: cmp.totals,
+      addedOfficialUrls: cmp.addedOfficialUrls.slice(0, limit),
+      removedOfficialUrls: cmp.removedOfficialUrls.slice(0, limit),
+      items: cmp.slots
+        .filter((slot) => slot.observationCount >= 2 || slot.headState === 'contaminated')
+        .slice(0, limit)
+        .map((slot) => ({
+          questionId: slot.questionId,
+          engine: slot.engine,
+          headState: slot.headState,
+          latestObservationId: slot.latestObservationId,
+          previousObservationId: slot.previousObservationId,
+          mention: slot.mention,
+          websiteCitation: slot.websiteCitation,
+          firstPick: slot.firstPick,
+          addedOfficialUrls: slot.addedOfficialUrls,
+          removedOfficialUrls: slot.removedOfficialUrls,
+        })),
     } : null,
     latestRun: latestRun ? {
       id: latestRun.id,

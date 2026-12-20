@@ -1,7 +1,6 @@
 'use client';
 
 import { Layers3, Loader2, RefreshCw } from 'lucide-react';
-import type { Dispatch, SetStateAction } from 'react';
 import type { StartCollectOptions } from '@/components/geo/project-overview/useBrowserCollect';
 import type { BrowserCollectJobSnapshot } from '@/lib/geo/browser-collect-types';
 import type { GeoLanguage } from '@/lib/geo/i18n';
@@ -21,10 +20,8 @@ type OverviewTopbarProps = {
   startingCollect: boolean;
   collectJob: BrowserCollectJobSnapshot | null;
   selectedEngine: 'all' | ResearchEngine;
-  hrsSinceShip: number;
-  setEarlyRetestHours: Dispatch<SetStateAction<number | null>>;
   startCollect: (opts?: StartCollectOptions) => Promise<void>;
-  activeOptimizationRunId: string | null | undefined;
+  activeOptimizationRunId?: string | null;
   allPlatforms: boolean;
   onFilters: (patch: Partial<ResearchFilter>) => void;
 };
@@ -58,8 +55,6 @@ export function OverviewTopbar({
   startingCollect,
   collectJob,
   selectedEngine,
-  hrsSinceShip,
-  setEarlyRetestHours,
   startCollect,
   activeOptimizationRunId,
   allPlatforms,
@@ -69,8 +64,6 @@ export function OverviewTopbar({
   const isEn = uiLanguage === 'en';
   const targetEngine =
     selectedEngine === 'chatgpt' || selectedEngine === 'google' ? selectedEngine : 'all';
-  // After a quick check or a round with skips, fill in what was never collected before
-  // offering a forced re-run of everything. A retest keeps its forced re-run.
   const remaining = activeOptimizationRunId
     ? 0
     : countUncollected(allQuestions, activeLanguage, targetEngine);
@@ -96,10 +89,6 @@ export function OverviewTopbar({
             onClick={() => {
               if (remaining > 0) {
                 void startCollect({ engine: targetEngine });
-                return;
-              }
-              if (hrsSinceShip < 72) {
-                setEarlyRetestHours(Math.max(1, Math.round(hrsSinceShip)));
                 return;
               }
               void startCollect({
