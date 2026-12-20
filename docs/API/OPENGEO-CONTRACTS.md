@@ -6,14 +6,11 @@
 
 | 页面 | 协议文档 | 主要内容 |
 | --- | --- | --- |
-| 概览 | [overview](opengeo/pages/overview.md) | 统计口径、数据来源、概览渲染 |
-| 问题监测 | [question-monitoring](opengeo/pages/question-monitoring.md) | 题单、批量/单题搜索、每日跟踪、详情与图表、事实核查 |
+| 概览 | [overview](opengeo/pages/overview.md) | 统计口径、跨轮次三指标对比、数据来源、概览渲染 |
+| 问题监测 | [question-monitoring](opengeo/pages/question-monitoring.md) | 题单、批量/单题搜索、详情与图表、事实核查 |
 | 竞品对照 | [competitor](opengeo/pages/competitor.md) | Target 设置、匹配依据、双方对照 |
-| 流量数据 | [traffic](opengeo/pages/traffic.md) | 访问来源、Umami、文章转化 |
-| 内容资产 | [content-assets](opengeo/pages/content-assets.md) | 资产目录、来源关联、材料核查、发起任务 |
-| 改进与追踪 | [improvement-tracking](opengeo/pages/improvement-tracking.md) | 诊断、审核续改、实施、复测、策略、任务对象 |
-| 历史记录（独立入口已移除） | [history](opengeo/pages/history.md) | 旧地址兼容、内部记录过滤与业务历史归属 |
-| 模型与搜索设置 | [settings](opengeo/pages/settings.md) | 应用级配置、模型与服务商、凭据边界 |
+| 新建项目与资产资料 | [content-assets](opengeo/pages/content-assets.md) | 新建项目（免 Key 手动与模型辅助双轨）、资料入库与核查 |
+| 模型与项目设置 | [settings](opengeo/pages/settings.md) | 应用级配置、模型与服务商、项目事实档案 |
 
 ## GEO 路由入口
 
@@ -21,16 +18,17 @@
 | --- | --- | --- |
 | `/api/geo` | GET、POST | [共享状态与动作](opengeo/shared.md) |
 | `/api/geo/projects` | GET、POST | [新建项目、理解与资料入库](opengeo/pages/content-assets.md#新建项目的资料调查与持久化) |
+| `/api/geo/read` | GET | 面向编程 Agent 的只读结构化投影（`overview`、`missed`、`competitors`） |
+| `/api/geo/browser-collect` | GET、POST | 本地浏览器非阻塞采集调度（启动、状态、继续、停止） |
+| `/api/geo/browser-observations` | GET、POST | [浏览器采集入库与回答审核](opengeo/browser-observations.md) |
 | `/api/geo/evidence` | GET | [证据读取](opengeo/shared.md#原回答与证据文件) |
 | `/api/geo/research` | GET、POST | [问题监测](opengeo/pages/question-monitoring.md) |
-| `/api/geo/browser-observations` | GET、POST | [浏览器采集入库与自动分析](opengeo/browser-observations.md) |
-| `/api/geo/browser-pages` | POST | [浏览器采集：AI 页面阅读](opengeo/browser-observations.md#页面阅读接口) |
-| `/api/geo/research/tracking` | GET、POST | [每日计划](opengeo/pages/question-monitoring.md#每日问题跟踪) |
+| `/api/geo/robots-check` | GET | `robots.txt` 四大 AI 搜索爬虫放行与 WAF 状态检测 |
 | `/api/geo/overview-version` | GET | [概览刷新](opengeo/pages/overview.md) |
 | `/api/geo/overview-order` | GET、POST | [概览布局](opengeo/pages/overview.md) |
 | `/api/geo/competitor` | GET、POST | [竞品设置](opengeo/pages/competitor.md) |
 | `/api/geo/competitor-candidates` | GET、POST | [竞品推荐](opengeo/pages/competitor.md) |
-| `/api/geo/traffic`、`/api/geo/conversions` | GET | [流量与转化](opengeo/pages/traffic.md) |
+| `/api/geo/project-context` | GET、PUT | 项目事实档案读写 |
 | `/api/geo/settings` | GET、PUT | [连接配置](opengeo/pages/settings.md) |
 | `/api/geo/settings/test` | POST | [连接测试](opengeo/pages/settings.md) |
 
@@ -43,13 +41,12 @@
 
 有读取接口不等于已有持续生产链。下表是当前代码检查，未重新调用模型或搜索，也未做本轮浏览器验收；“已有”不代表模型质量或真实效果已验证。
 
-| 环节 | 已有 | 仍缺什么 / 证据 |
+| 环节 | 已有 | 边界与证据 |
 | --- | --- | --- |
-| 理解产品 | 新建项目读取公开入口、主动补找资料、整理关联并追加 SQLite，随后接现有理解和选题 | [资料入库与读取](opengeo/pages/content-assets.md#新建项目的资料调查与持久化)；既有项目的周期材料刷新未实现 |
-| 确认问题 | 模型拟题、独立审核、人工维护、版本保存与批次确认 | [输入包含已存调查资料；候选合并与材料更新尚有限制](opengeo/pages/question-monitoring.md#数据生产与更新审计) |
-| 搜索并诊断 | ChatGPT 与 Google 浏览器采集、原始返回、SQLite 追加、逐条回答审核、服务端提及/引用汇总与概览版本刷新；提供浏览器逐题入库接口与采集命令 | [浏览器链路验证与边界](opengeo/browser-observations.md)；持续浏览器调度与诊断更新仍未接通；[回答审核](opengeo/pages/overview.md#数据生产与更新审计)缺证据时保留 unknown |
-| 方案与独立审核 | 模型诊断、改稿、独立复审、按条件停止、保存各轮 | [新依据对诊断和续改意见的版本约束不完整](opengeo/pages/improvement-tracking.md#数据生产与更新审计) |
-| 跟测与学习 | 实施登记、同条件复测、经验候选、验证、启用与回退 | [评分偏差分析、可执行观察窗口未接通](opengeo/pages/improvement-tracking.md#数据生产与更新审计) |
+| 理解产品 | 新建项目支持免配置 API Key 手动建项、编程 Agent 免 Key 初始化（`upsert_agent_project`），以及可选模型自动调查公开页面入库 | [资料入库与读取](opengeo/pages/content-assets.md#新建项目的资料调查与持久化) |
+| 确认问题 | 编程 Agent 免 Key 批量锁题（`apply_agent_questions`）、模型拟题与独立审核、行内修订版本保存与批次确认 | [问题监测协议](opengeo/pages/question-monitoring.md) |
+| 搜索并诊断 | ChatGPT 临时对话与 Google AI Overview 统一采用确定性 DOM 提取与跳转链接解析，追加 SQLite 并支持 Agent 确定性复核（`submit_agent_review`）或已配置模型逐条审核 | [浏览器采集与入库](opengeo/browser-observations.md)；[回答审核](opengeo/pages/overview.md)缺证据时保留 `unknown` |
+| 跨轮次对比 | 基于历史观测同条件配对，在概览与 `/api/geo/read` 中独立对比品牌提及、官网直接引用与首选推荐（`#1 Pick`）三项增减 | 无需手动标记上线时间；最新记录为待核实或无 AI 概览时如实展示当前状态 |
 
 新建项目调查已接入应用；资料与关联的自动保存链路通过隔离验证，真实模型调查质量尚未实测。项目整体优化的状态见对应页面协议。每日计划已有代码，但本次未按真实时间触发验证。后续仍需处理问题诊断、候选合并及其余页面的刷新依赖，既有项目的材料更新、消费端持续采集和评分偏差学习仍需另行完善。回答提及/引用审核及概览刷新已有实现，边界见对应文档；旧证据、人工授权步骤和正常图表计算不是缺陷。
 
@@ -93,34 +90,12 @@
 
 [查看竞品对照](opengeo/pages/competitor.md)
 
-<a id="51-两个接口共用的查询参数"></a>
-<a id="52-访问量与来源get-apigeotraffic"></a>
-<a id="53-文章转化get-apigeoconversions"></a>
-<a id="54-配置存储和边界"></a>
-### 5. 流量数据
-
-[查看流量数据](opengeo/pages/traffic.md)
-
 <a id="读取与前端派生"></a>
 <a id="保存材料核查"></a>
 <a id="从资产开始改进--核查"></a>
 ### 6. 内容资产
 
 [查看内容资产](opengeo/pages/content-assets.md)
-
-<a id="新建与诊断"></a>
-<a id="审核手动改稿与自动续改"></a>
-<a id="实施登记"></a>
-<a id="单次复测与每日任务跟测"></a>
-<a id="真实效果与策略学习"></a>
-<a id="返回对象与状态字典"></a>
-### 7. 改进与追踪
-
-[查看改进与追踪](opengeo/pages/improvement-tracking.md)
-
-### 8. 历史记录（独立入口已移除）
-
-[查看历史记录](opengeo/pages/history.md)
 
 <a id="opengeo-业务模型与密钥的真实边界"></a>
 ### 9. 模型与搜索设置

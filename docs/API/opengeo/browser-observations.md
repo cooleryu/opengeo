@@ -2,7 +2,7 @@
 
 ## 当前接线与验证
 
-2026-11-20 起采集改为“浏览器只做通用动作，AI 读页面”：采集器只打开网站、在页面上最大的输入框输入原问题、等待页面稳定，再复制主内容区的可见文字和链接（每个链接后加 `[L编号]` 标记），不再按 ChatGPT 或 Google 的页面结构写提取规则。页面状态（已回答、仍在生成、机器人验证、需登录、Google 无 AI 概览）、回答起止原文和回答引用的链接编号由 [AI 页面阅读](../../../skills/page-reading/SKILL.md) 判断；回答正文由代码按起止原文从页面逐字截取，AI 不复述正文。Google 的 `google.com/goto` 等跳转链接在审核前跟随到真实网址，自有内容引用因此能在 Google 上核对。实测（品牌题，ChatGPT 与 Google 各一次）：两条都一次读取成功并完成审核，Google 6 条跳转链接全部还原。以下为历史记录。
+2026-12 起采集器在编程 Agent 模式与独立模型模式下统一使用确定性 DOM 提取器（`answer-capture.mjs` 的 `extractAgentObservation`）与跳转链接解析器（`resolveCapturedLinks`），不再调用大模型读取网页 DOM：直接识别页面状态（已回答、仍在生成、机器人验证、需登录、Google 无 AI 概览）、严格切分 Google AI Overview 与下方自然搜索结果边界，并自动还原 Google `/goto` 跳转链接。编程 Agent 模式下以 `analysisMode: 'agent_deferred'` 零模型调用落库，由外部 Agent 提交经确定性护栏校验的判分；独立模型模式下在启动采集前校验一次模型配置，逐题提取后仅调用 1 次模型完成回答语义判分。以下保留此前历史演进记录。
 
 2026-11-08 恢复后实测：继续读取此前已生成的同一条 ChatGPT 临时聊天回答，未重新提问。正文与 3 组原生引用（去重后 3 个网页）已保存；Astra Max 识别为同名其他项目，语义审核得到 `mention: no`、`citation: no`，并通过证据检查。已打开的概览通过现有轮询自动读到新判断，无需手动刷新。不同采集条件的新观测不能当作优化前后的效果对比。
 
@@ -28,11 +28,9 @@ node scripts/browser-collect.mjs --project PROJECT_ID --question QUESTION_ID --e
 
 已采到的本地正文保存在 Git 忽略的 `data/browser-captures/`。网络中断时，用 `--saved CAPTURE_ID` 直接提交同一条；模型分析确需重试时，再加 `--retry-analysis true`。普通重复提交复用已有判断，不重复调用模型。
 
-## 页面阅读接口
+## 页面提取（确定性 DOM 提取，零模型调用）
 
-`POST /api/geo/browser-pages` 由采集器每次读页时调用，只判断页面，不入库。请求含 `projectId`、`batchId`、`questionId`、`captureId`、`attempt`、`query`、`language`、`engine`、`pageUrl`、`title`、`headerText`、`pageText`、`links`（`{n, text, url}`）与 `signInVisible`；问题必须逐字匹配已确认原文。只接受本机同源 JSON 请求，上限 2 MiB。
-
-返回 `state`：`answer` 或 `no_ai_answer` 时附 `observation`（即下方入库接口所需的回答字段，`citationSource` 为 `unknown`）、`reader` 与 `resolvedLinks`；`not_finished`、`robot_check`、`login_required`、`error` 时附 `message`，不产生观测，采集器据此稍等再读、交给用户处理或停止。机器人验证与登录不会记为零值。每次读取的页面与判断保存在 `data/geo-evidence/browser-{captureId}/page-{attempt}-{时间}.json`。使用与回答审核相同的已配置模型。
+采集器在本地直接通过 `extractAgentObservation` 完成回答节点边界识别、原生引用面板展开与链接提取（旧 `POST /api/geo/browser-pages` 已移除）：识别出 `answer` 或 `no_ai_answer` 时直接组装下方入库请求；遇到 `not_finished`、`robot_check`、`login_required` 时等待稳定或暂停交还用户处理，机器人验证与登录墙绝不记为零值。
 
 ## 入库接口
 
