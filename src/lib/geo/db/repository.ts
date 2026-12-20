@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import { analyzeResearchObservation } from '../answer-audit';
+import { hydrateBatchAnswerText } from '../answer-audit-guards';
 import { readCompetitorCitationAuditData } from '../competitor-citation-store';
 import type { GeoStructuredModel } from '../connection-settings';
 import {
@@ -359,8 +360,9 @@ export function readRelationalOverview(
   return withProjectDb(
     projectId,
     (db, id) => {
-      const batch = readRelationalResearchBatch(id, db);
-      if (!batch) return null;
+      const rawBatch = readRelationalResearchBatch(id, db);
+      if (!rawBatch) return null;
+      const batch = hydrateBatchAnswerText(id, rawBatch);
 
       const { records: answerAudits, updatedAt: auditUpdatedAt } = readRelationalCurrentAudits(
         id,

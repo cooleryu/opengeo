@@ -505,3 +505,47 @@ test('buildSituationVerdict shows awaiting verification on pending audits, lower
   assert.match(String(majorityZh.headline), /已在多数实测回答中出现/);
   assert.equal(String(majorityZh.headline).includes('已进入核心推荐位'), false);
 });
+
+test('browser-side comparison and resolveAuditFirstPick match server /api/geo/read via hydrated obs.answerText beyond 260 chars', () => {
+  const intro290 = 'I'.repeat(290);
+  const query = 'Best open-source AI search visibility tools?';
+  const r1 = makeObs({
+    id: 'browser:hyd1',
+    query,
+    recordedAt: '2026-12-10T10:00:00Z',
+    summary: intro290.slice(0, 260),
+    answerText: `${intro290}\n1. Otterly.AI\n2. AcmeGeo`,
+  });
+  const r2 = makeObs({
+    id: 'browser:hyd2',
+    query,
+    recordedAt: '2026-12-12T10:00:00Z',
+    summary: intro290.slice(0, 260),
+    answerText: `${intro290}\n1. AcmeGeo\n2. Otterly.AI`,
+  });
+  const batch = makeBatch(
+    [makeQuestion('q-hyd', query, [r1, r2], 'problem')],
+    [
+      makeAudit(r1, 'q-hyd', {
+        mention: 'yes',
+        citation: 'no',
+        mentionEvidence: 'Named.\nQuote: AcmeGeo',
+        recommendedCompetitors: [{ name: 'Otterly.AI', url: 'https://otterly.ai' }],
+      }),
+      makeAudit(r2, 'q-hyd', {
+        mention: 'yes',
+        citation: 'no',
+        mentionEvidence: 'Named.\nQuote: AcmeGeo',
+        recommendedCompetitors: [{ name: 'Otterly.AI', url: 'https://otterly.ai' }],
+      }),
+    ],
+  );
+
+  // Calling buildVisibilityComparison WITHOUT resolveAnswerText (exact browser call path)
+  const clientCmp = buildVisibilityComparison(batch, {
+    language: 'en',
+    project: PROJECT,
+  });
+  assert.equal(clientCmp.byQuestion['q-hyd'].slots[0].firstPick, 'gained');
+  assert.equal(clientCmp.totals.firstPick.gained, 1);
+});

@@ -289,6 +289,9 @@ export function buildVisibilityComparison(
       const full = resolveAnswerText(obs);
       if (typeof full === 'string' && full.trim()) return full;
     }
+    if (typeof obs.answerText === 'string' && obs.answerText.trim()) {
+      return obs.answerText;
+    }
     return obs.summary ?? '';
   };
 

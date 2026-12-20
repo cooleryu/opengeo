@@ -214,7 +214,7 @@ export function OverviewQuestionMatrix({
         const firstPicks = verifiedAiRows.map((r) =>
           resolveAuditFirstPick({
             audit: r.audit,
-            answerText: r.observation?.summary,
+            answerText: r.observation?.answerText ?? r.observation?.summary,
             project,
           }),
         );

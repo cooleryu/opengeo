@@ -319,7 +319,7 @@ export default function ProjectOverview({
       (r) =>
         resolveAuditFirstPick({
           audit: r.audit,
-          answerText: r.observation?.summary,
+          answerText: r.observation?.answerText ?? r.observation?.summary,
           project,
         }).isOwnFirstPick,
     ).length,

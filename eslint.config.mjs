@@ -23,22 +23,16 @@ const confusingBrowserGlobals = [
 const MAX_LINES = 600;
 const maxLinesCeilings = {
   'src/components/geo/ProjectOverview.tsx': 671,
-  'src/components/geo/OptimizationStudio.tsx': 809,
   'src/components/geo/OpenGeoApp.tsx': 1131,
-  'src/lib/geo/optimization/page-audit.ts': 1768,
   'src/components/geo/ResearchPanel.tsx': 1503,
   'src/components/geo/QuestionManagementPanel.tsx': 1432,
-  'src/lib/geo/optimization/engine.ts': 1326,
   'src/components/geo/CompetitorCandidates.tsx': 1207,
-  'src/components/geo/OptimizationHeroCard.tsx': 1040,
   'src/lib/geo/store.ts': 1100,
-  'src/components/geo/DeliverableArticleView.tsx': 1085,
   'src/components/geo/ProjectOnboardingPage.tsx': 924,
   'src/components/geo/QuestionPlanPanel.tsx': 828,
   'src/lib/geo/i18n.ts': 789,
   'src/lib/geo/research-view.ts': 770,
   'src/lib/geo/db/repository.ts': 718,
-  'src/components/geo/VisibilityPanel.tsx': 670,
 };
 const maxLinesRule = (max) => ['error', { max, skipBlankLines: true, skipComments: true }];
 

@@ -12,7 +12,7 @@ import {
 export { hasCanonicalWebsiteUrl, hasWebsiteHostCitation };
 import type { CollectedAnswer } from "./providers/types";
 import { evidenceLocation, projectDataDirectory, withGeoProject } from "./projects";
-import type { ResearchObservation } from "./research-types";
+import type { ResearchBatch, ResearchObservation } from "./research-types";
 import { matchesProjectURL } from "./search-protocol";
 import type { GeoSeed } from "./types";
 
@@ -525,4 +525,28 @@ export function readObservationAnswerText(
     }
   }
   return observation.summary ?? "";
+}
+
+/**
+ * Hydrates `observation.answerText` from saved `answer.md` / evidence files whenever full text
+ * differs from the 260-char `summary`, so browser views (`ProjectOverview`, `OverviewQuestionMatrix`)
+ * evaluate `#1 pick` and cross-round deltas identically to server `/api/geo/read`.
+ */
+export function hydrateBatchAnswerText(projectId: string, batch: ResearchBatch): ResearchBatch {
+  return withGeoProject(projectId, () => {
+    const hydrateObs = (obs: ResearchObservation): ResearchObservation => {
+      const fullText = readObservationAnswerText(obs);
+      return fullText && fullText !== obs.summary
+        ? { ...obs, answerText: fullText.slice(0, 65_536) }
+        : obs;
+    };
+    return {
+      ...batch,
+      questions: batch.questions.map((q) => ({ ...q, observations: q.observations.map(hydrateObs) })),
+      deferredQuestions: batch.deferredQuestions.map((q) => ({
+        ...q,
+        observations: q.observations.map(hydrateObs),
+      })),
+    };
+  });
 }

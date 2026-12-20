@@ -23,6 +23,8 @@ export interface ResearchObservation {
   recordedAt: string;
   status: 'found' | 'not_observed';
   summary: string;
+  /** Optional server-hydrated full answer text from `answerPath`/`evidencePath` so client `#1 pick` never truncates at 260 chars. */
+  answerText?: string;
   conditions: string;
   sources: ResearchSource[];
   evidencePath: string;
