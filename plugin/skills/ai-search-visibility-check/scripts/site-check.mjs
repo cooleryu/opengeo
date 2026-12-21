@@ -570,7 +570,7 @@ export function extractAuditRivalNames(audit, extraRivals = []) {
   for (const name of Array.isArray(extraRivals) ? extraRivals : []) add(name);
   const targetFlags = Array.isArray(audit?.targetForensics?.flags) ? audit.targetForensics.flags : [];
   for (const flag of targetFlags) {
-    if (flag?.code !== 'table_names_rival' || typeof flag.evidence !== 'string') continue;
+    if (flag?.code !== 'table_names_rival' || flag?.status !== 'detected' || typeof flag.evidence !== 'string') continue;
     const idx = flag.evidence.indexOf(' (');
     add(idx > 0 ? flag.evidence.slice(0, idx) : flag.evidence);
   }
@@ -686,7 +686,9 @@ export function evaluateAuditAssertions(audit, pagesByUrl) {
           });
           continue;
         }
-        const hit = flags.find((flag) => flag.code === assertion.value);
+        const hit =
+          flags.find((flag) => flag.code === assertion.value && flag.status === 'detected') ??
+          flags.find((flag) => flag.code === assertion.value);
         if (!hit) {
           results.push({ ...base, status: 'pass', detail: `Flag "${assertion.value}" is absent.` });
         } else if (hit.status === 'unknown') {

@@ -451,9 +451,24 @@ function priceFlag({ staticView, staticPrices, renderedPrices, truncated, blocke
   return [];
 }
 
-function contentFlag({ staticView, renderedView, truncated, blocked }) {
-  if (!renderedView) return [];
+function contentFlag({ staticView, renderedView, renderedBlocked, truncated, blocked }) {
   const before = staticView.words;
+  if (!renderedView) {
+    const reason = renderedBlocked
+      ? 'the rendered copy looked blocked'
+      : blocked
+        ? 'the static copy looked blocked and no rendered copy was provided'
+        : truncated
+          ? 'the static copy was cut off and no rendered copy was provided'
+          : 'no rendered copy was provided';
+    return [
+      flag(
+        'content_only_after_js',
+        'unknown',
+        `${before} words in the static HTML; ${reason}, so JavaScript-only content gaps cannot be ruled out.`,
+      ),
+    ];
+  }
   const after = renderedView.words;
   if (!(before < THIN_STATIC_WORDS && after >= RICH_RENDERED_WORDS && after >= before * 3)) return [];
   // A blocked or cut-off static copy is thin for that reason, not because content waits for JavaScript.
@@ -823,6 +838,7 @@ export function analyzePage(input) {
   const candidateRendered = renderedHtml ? readView(renderedHtml) : null;
   const renderedView =
     candidateRendered && !looksBlocked(readHead(renderedHtml, url).title, candidateRendered) ? candidateRendered : null;
+  const renderedBlocked = Boolean(candidateRendered && !renderedView);
   const renderedAvailable = Boolean(renderedView);
   const structureSource = renderedView && staticView.words < EMPTY_STATIC_WORDS ? 'rendered' : 'static';
   const structure = structureSource === 'rendered' ? renderedView : staticView;
@@ -835,7 +851,7 @@ export function analyzePage(input) {
 
   const flags = [
     ...priceFlag({ staticView, staticPrices, renderedPrices, truncated, blocked }),
-    ...contentFlag({ staticView, renderedView, truncated, blocked }),
+    ...contentFlag({ staticView, renderedView, renderedBlocked, truncated, blocked }),
     ...jsonLdFlag({
       jsonLdTypes,
       invalidBlocks: staticLd.invalid + renderedLd.invalid,
@@ -858,12 +874,24 @@ export function analyzePage(input) {
     flags.push(flag('canonical_elsewhere', 'detected', `Canonical points to ${head.canonical}`));
   }
   const matchers = rivalMatchers(input?.rivalNames);
-  if (matchers.length) {
+  if (!blocked && matchers.length) {
     const found = new Map();
     collectRivalMentions(staticView, matchers, found);
     if (renderedView) collectRivalMentions(renderedView, matchers, found);
     for (const [name, evidence] of [...found].slice(0, MAX_RIVAL_FLAGS)) {
       flags.push(flag('table_names_rival', 'detected', `${name} (${evidence})`));
+    }
+    if (found.size === 0 && staticView.words < EMPTY_STATIC_WORDS && !renderedAvailable) {
+      const reason = renderedBlocked
+        ? 'the rendered copy looked blocked'
+        : 'no rendered copy was provided';
+      flags.push(
+        flag(
+          'table_names_rival',
+          'unknown',
+          `Static HTML has only ${staticView.words} words and ${reason}, so comparison tables could not be checked.`,
+        ),
+      );
     }
   }
   const entityMentions = collectEntityMentions(

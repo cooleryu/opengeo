@@ -324,6 +324,53 @@ test('evaluateAuditAssertions preserves query strings, guards redirects, enforce
   assert.equal(guardReport.results.find((r) => r.value === 'table_names_rival')?.status, 'unknown');
   assert.equal(guardReport.results.find((r) => r.findingId === 'f-guards' && r.value === 'noindex')?.status, 'fail');
   assert.equal(guardReport.results.find((r) => r.findingId === 'f-blocked')?.status, 'unknown');
+
+  // P1-13: extractAuditRivalNames ignores unknown table_names_rival flags, and thin SPA shell + blocked render
+  // returns unknown (never false pass) for flag_absent(table_names_rival) even when rivalNames are supplied.
+  const thinShellBlockedRender = analyzePage({
+    url: 'https://acme.example/spa-compare',
+    staticHtml: '<html><body><div id="root"></div></body></html>',
+    renderedHtml: '<html><head><title>Just a moment...</title></head><body><p>Checking your browser.</p></body></html>',
+    rivalNames: ['RivalVoice'],
+  });
+  assert.deepEqual(
+    extractAuditRivalNames({
+      targetForensics: {
+        flags: [
+          ...thinShellBlockedRender.flags,
+          { code: 'table_names_rival', status: 'detected', evidence: 'QuietType (table: QuietType)' },
+        ],
+      },
+    }),
+    ['QuietType'],
+  );
+  const spaRivalReport = evaluateAuditAssertions(
+    {
+      schemaVersion: 1,
+      findings: [
+        {
+          id: 'f-spa-rival',
+          title: 'Rival comparison removed',
+          targetUrl: 'https://acme.example/spa-compare',
+          assert: [{ check: 'flag_absent', value: 'table_names_rival' }],
+        },
+      ],
+      criticReviews: [],
+    },
+    new Map([
+      [
+        verifyUrlKey('https://acme.example/spa-compare'),
+        {
+          requestedUrl: 'https://acme.example/spa-compare',
+          url: thinShellBlockedRender.url,
+          page: thinShellBlockedRender,
+          rivalNames: ['RivalVoice'],
+        },
+      ],
+    ]),
+  );
+  assert.equal(spaRivalReport.ok, false);
+  assert.equal(spaRivalReport.results[0].status, 'unknown');
 });
 
 test('diffCaptures excludes page-scope fallbacks, language mismatches, null brand hints, and changed domains', async () => {

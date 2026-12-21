@@ -208,9 +208,27 @@ test('blocked pages report unknown instead of missing structured data', () => {
   assert.equal(wall.flags.find((item) => item.code === 'no_jsonld')?.status, 'unknown');
   assert.ok(!wall.flags.some((item) => item.status === 'detected'));
 
-  const told = analyzePage({ url: 'https://example.com/', staticHtml: COMPARE_HTML, blocked: true });
+  const told = analyzePage({
+    url: 'https://example.com/',
+    staticHtml: COMPARE_HTML,
+    blocked: true,
+    rivalNames: ['RivalVoice', 'QuietType'],
+  });
   assert.equal(told.coverage.blocked, true);
   assert.ok(!told.flags.some((item) => item.code === 'noindex' || item.code === 'canonical_elsewhere'));
+  assert.ok(!told.flags.some((item) => item.code === 'table_names_rival'));
+  assert.ok(!told.flags.some((item) => item.status === 'detected'));
+
+  // Even a WAF/challenge page whose markup happens to mention a rival in a table must never emit table_names_rival.
+  const wafWithTable = analyzePage({
+    url: 'https://example.com/compare',
+    staticHtml:
+      '<html><head><title>Access Denied</title></head><body><table><tr><td>RivalVoice</td></tr></table><p>Please verify you are human.</p></body></html>',
+    rivalNames: ['RivalVoice'],
+  });
+  assert.equal(wafWithTable.coverage.blocked, true);
+  assert.ok(!wafWithTable.flags.some((item) => item.code === 'table_names_rival'));
+  assert.equal(wafWithTable.flags.find((item) => item.code === 'content_only_after_js')?.status, 'unknown');
 });
 
 test('content_only_after_js compares a thin static shell with the rendered page', () => {
@@ -223,8 +241,68 @@ test('content_only_after_js compares a thin static shell with the rendered page'
   assert.equal(result.wordCount.static, 0);
   assert.ok(result.wordCount.rendered > 300);
 
+  // Static-only fetches without rendered HTML must report explicit unknown instead of silently omitting the flag.
   const staticOnly = analyzePage({ url: 'https://example.com/', staticHtml: shell });
-  assert.ok(!staticOnly.flags.some((item) => item.code === 'content_only_after_js'));
+  const staticOnlyFlag = staticOnly.flags.find((item) => item.code === 'content_only_after_js');
+  assert.equal(staticOnlyFlag?.status, 'unknown');
+  assert.match(staticOnlyFlag?.evidence ?? '', /no rendered copy was provided/i);
+  assert.equal(staticOnly.coverage.renderedAvailable, false);
+
+  // Even a word-rich static page without rendered HTML reports unknown rather than pretending JS gaps were checked.
+  const richStaticOnly = analyzePage({ url: 'https://example.com/', staticHtml: rendered });
+  assert.equal(richStaticOnly.flags.find((item) => item.code === 'content_only_after_js')?.status, 'unknown');
+
+  // Once rendered HTML is provided and matches the static page, content_only_after_js is confirmed absent.
+  const verifiedStaticAndRendered = analyzePage({
+    url: 'https://example.com/',
+    staticHtml: rendered,
+    renderedHtml: rendered,
+  });
+  assert.equal(verifiedStaticAndRendered.coverage.renderedAvailable, true);
+  assert.ok(!verifiedStaticAndRendered.flags.some((item) => item.code === 'content_only_after_js'));
+
+  // When rendered HTML itself is a bot challenge, content_only_after_js stays unknown.
+  const blockedRender = analyzePage({
+    url: 'https://example.com/',
+    staticHtml: rendered,
+    renderedHtml: '<html><head><title>Just a moment...</title></head><body><p>Checking your browser.</p></body></html>',
+  });
+  assert.equal(blockedRender.coverage.renderedAvailable, false);
+  const blockedRenderFlag = blockedRender.flags.find((item) => item.code === 'content_only_after_js');
+  assert.equal(blockedRenderFlag?.status, 'unknown');
+  assert.match(blockedRenderFlag?.evidence ?? '', /rendered copy looked blocked/i);
+
+  // Truncated static-only fetch also reports explicit unknown explaining the static copy was cut off.
+  const truncatedStaticOnly = analyzePage({
+    url: 'https://example.com/',
+    staticHtml: shell,
+    truncated: true,
+  });
+  const truncatedFlag = truncatedStaticOnly.flags.find((item) => item.code === 'content_only_after_js');
+  assert.equal(truncatedFlag?.status, 'unknown');
+  assert.match(truncatedFlag?.evidence ?? '', /cut off and no rendered copy was provided/i);
+
+  // Thin SPA shell + missing/blocked render with rivalNames emits explicit unknown for table_names_rival (P1-13).
+  const thinShellWithRivals = analyzePage({
+    url: 'https://example.com/compare',
+    staticHtml: shell,
+    renderedHtml: '<html><head><title>Just a moment...</title></head><body><p>Checking your browser.</p></body></html>',
+    rivalNames: ['RivalVoice'],
+  });
+  assert.equal(thinShellWithRivals.coverage.blocked, false);
+  assert.equal(thinShellWithRivals.coverage.renderedAvailable, false);
+  const thinRivalFlag = thinShellWithRivals.flags.find((item) => item.code === 'table_names_rival');
+  assert.equal(thinRivalFlag?.status, 'unknown');
+  assert.match(thinRivalFlag?.evidence ?? '', /rendered copy looked blocked/i);
+
+  // Once rendered HTML is available and clean, table_names_rival is confirmed absent.
+  const renderedCleanCompare = analyzePage({
+    url: 'https://example.com/compare',
+    staticHtml: shell,
+    renderedHtml: rendered,
+    rivalNames: ['RivalVoice'],
+  });
+  assert.ok(!renderedCleanCompare.flags.some((item) => item.code === 'table_names_rival'));
 });
 
 function sampleAudit() {
