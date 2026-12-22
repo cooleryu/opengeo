@@ -42,10 +42,10 @@ npx skills add cooleryu/opengeo
 > [!TIP]
 > 纯本地运行，会自动开一个干净的独立浏览器窗口。绝不碰你日常使用的 Chrome，未经你同意也不会改动任何代码。
 
-https://github.com/user-attachments/assets/77d2faba-4611-4c35-892c-4c61131ac7de
+https://github.com/user-attachments/assets/2fc02838-538f-4fca-bb07-88ed96b9bfdd
 
 <p align="center">
-  <em>45 秒技能插件演示</em>
+  <em>42 秒 OpenGEO 全流程演示（在线实测、站内外盲区、免费 MCP 仓库修复与实时复测）</em>
 </p>
 
 ---
