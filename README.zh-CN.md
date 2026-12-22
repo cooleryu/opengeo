@@ -21,7 +21,7 @@
 
 </div>
 
-OpenGEO 是一款免费、MIT 开源的 **AI SEO 与搜索可见度（GEO）技能插件**，支持 **Claude Code**、**Codex**、**Antigravity** 和 **Cursor**。它无需额外模型 API Key，直接用干净的本地浏览器抓取 ChatGPT 和 Google AI 实时回答，拆解被引用竞品页面的差距，并生成可审核的页面改稿方案；配套可选本地看板用于留存历史记录。
+OpenGEO 是一款免费、MIT 开源的 **AI SEO 与搜索可见度（GEO）技能插件**，支持 **Claude Code**、**Codex**、**Antigravity** 和 **Cursor**。它无需额外模型 API Key，直接用干净的本地浏览器抓取 ChatGPT 和 Google AI 实时回答，拆解被引用竞品页面的差距，并生成可审核的页面修改建议；配套可选本地看板用于留存历史记录。
 
 ---
 
@@ -89,8 +89,8 @@ Cursor、VS Code、Claude.ai 与 ChatGPT 的一键配置见 **[getopengeo.com/mc
       把 AI 实际引用的竞品页和你的页面逐项对比，自动筛掉连赢家都没做的无用建议。
     </td>
     <td width="50%" valign="top">
-      <strong>4. 可审核的改稿与上线复测</strong><br><br>
-      给出具体页面改稿和缺失的对比榜单，上线后帮你检查是否改到位，过阵子原题复测看真实变化。
+      <strong>4. 可审核的页面修改与上线复测</strong><br><br>
+      给出具体页面修改建议和缺失的对比榜单，上线后帮你检查是否改到位，过阵子原题复测看真实变化。
     </td>
   </tr>
 </table>
@@ -101,7 +101,7 @@ Cursor、VS Code、Claude.ai 与 ChatGPT 的一键配置见 **[getopengeo.com/mc
 | --- | --- |
 | **每月 29 到 499+ 美元的黑盒付费看板** | MIT 免费开源，全部运行在你自己的电脑上 |
 | **和网页版不一致的模型 API 或手动复制粘贴** | 在独立浏览器里自动抓真实 ChatGPT 与 Google AI 回答 |
-| **空泛的通用 SEO 检查清单** | 完整保存的回答原文、引用竞品链接和基于证据的改稿 |
+| **空泛的通用 SEO 检查清单** | 完整保存的回答原文、引用竞品链接和基于证据的页面修改建议 |
 
 ---
 
@@ -163,7 +163,7 @@ npm run dev
 | **技能插件** | **Node.js 22+**、零 npm 依赖（支持 Cursor、Claude Code、Codex、Antigravity）。 |
 | **浏览器采集** | 需要带图形界面的桌面环境（macOS / Linux / Windows）及 Chrome、Edge、Chromium 或 Brave；第 1 步站检支持含 SSH/CI 在内的任意环境。 |
 | **本地看板** | **Node.js 24** 与 npm（无需 Docker，无需云端账号）。 |
-| **AI 引擎** | 自动采集覆盖 **ChatGPT**（Temporary Chat）与 **Google AI Overviews**（Google AI Mode 对话页暂不自动采集）；Gemini、Perplexity、Copilot 可在本地应用中手动粘贴分析。 |
+| **AI 引擎** | 自动浏览器采集覆盖 **ChatGPT**（Temporary Chat）与 **Google AI Overviews**（Google AI Mode 对话页暂不自动采集）。 |
 | **不太适合** | 需要云端定时自动扫几百个词、完全不在本地跑工具的场景（付费云端 SaaS 会更省事）。 |
 
 </details>

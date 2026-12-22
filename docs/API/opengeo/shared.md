@@ -10,13 +10,13 @@
 
 跨页更新的断点另见本页[数据生产与更新审计](#数据生产与更新审计)。
 
-- `project/projectId` 当前为 `example-project` 或 `example-project-two`。前端始终传当前项目；多数 GEO 路由兼容省略后默认 `example-project`，流量/转化及竞品 POST 的要求另列。没有新建/删除项目 API。
+- `project/projectId` 由项目配置决定，前端始终传当前项目；多数 GEO 路由兼容省略后回退默认项目，竞品 POST 的要求另列。新建项目接口见[新建项目与资产资料](pages/content-assets.md#新建项目的资料调查与持久化)。
 - 中文/英文为 `zh/en`；语言是问法/观测语言，不是地区、登录状态或结果语言。平台枚举按各接口定义，不能把消费者网页与 API 回答混成一个入口。
-- 页面 URL 的 `view/task/language/engine/batch/question/record/returnTo` 等用于导航，不是 `/api/geo` 都会接受的筛选参数。各页面额外筛选也不自动成为服务端过滤条件。
-- 跨项目切换清空旧页面数据和任务选择、重新读取；异步返回必须核对项目并丢弃过期结果。项目由请求级 `AsyncLocalStorage` 绑定；配置服务和调度器仍是应用级。
-- 导航保留中英/平台选择；同项目返回列表或竞品时恢复地址中的筛选/定位。`returnTo` 仅接受同源 `/`、同项目及 `assets/competitor/question-plan` 目标。
+- 页面 URL 的 `view/language/engine/batch/question/record/returnTo` 等用于导航，不是 `/api/geo` 都会接受的筛选参数。各页面额外筛选也不自动成为服务端过滤条件。
+- 跨项目切换清空旧页面数据并重新读取；异步返回必须核对项目并丢弃过期结果。项目由请求级 `AsyncLocalStorage` 绑定；配置服务仍是应用级。
+- 导航保留中英/平台选择；同项目返回列表或竞品时恢复地址中的筛选/定位。`returnTo` 仅接受同源 `/`、同项目及 `competitor/question-plan` 目标。
 
-正式路由和导航真源：[OpenGeoApp](../../../src/components/geo/OpenGeoApp.tsx)、[projects](../../../src/lib/geo/projects.ts)。旧 `questions/monitor` 是有效子视图，不是重定向到新 URL。
+正式路由和导航真源：[OpenGeoApp](../../../src/components/geo/OpenGeoApp.tsx)、[projects](../../../src/lib/geo/projects.ts)。已下线的 `history/tasks/monitor/assets/traffic` 视图参数会在前端重定向到 `overview`。
 
 ## 共享状态：GET /api/geo
 
@@ -30,9 +30,7 @@
 |`questions,observations`|旧固定题/历史可见性兼容数据，不等同于最新研究批次题单。|
 |`findings,gaps,proposal,monitoringPlan,boundaries`|seed 自带字段；`gaps:any[]`、后两项 `any`，并非完整严格运行时 schema。|
 |`latestResearch`|类型可选 `ResearchBatch\|null`，当前组装函数始终赋值；含持久化 `answerAudits` 与服务端 `overviewMetrics`，字段见[概览](pages/overview.md#返回字段与统计口径)。|
-|`visibility`|`buildVisibility(seed,questions,tasks)` 派生旧可见性模型。|
 |`questionPlan`|当前可编辑题单 `GeoQuestionPlan`，与最新研究批次分开。|
-|`tasks`|本项目完整任务数组，包含 events、runs、workflow/history、实施及跟踪配置；补算 `canContinueRevision`。|
 |`governanceRecords,claimReviews,strategies`|类型可选数组；当前组装函数返回对应列表。|
 |`settings`|见下列字段表，不包含采集 API key 原值。|
 
@@ -54,11 +52,11 @@
 
 目前没有共享的 `GeoAction` 判别联合类型：前后端接受 `string/Record<string,unknown>`，后台逐动作验证。[各页面协议](../OPENGEO-CONTRACTS.md)中的操作表才是各动作的实际输入契约；不能只凭返回类型推断允许提交哪些字段。
 
-任务执行类动作 `start_workflow/investigate/continue_revision/review_plan/run_monitor` 可先返回当前状态、后台继续；`generate_questions` 等待拟题与审核处理结束，`POST /api/geo/research` 等待该次搜索结束再返回 `{run,batch}`。不能一律使用“200=全部完成”的判断。
+`generate_questions` 会以流式或常规响应等待拟题与审核处理结束；本地浏览器采集改由 `POST /api/geo/browser-collect` 非阻塞调度（启动、状态、继续、停止）。不能一律使用“200=全部完成”的判断。
 
 ## 错误与状态
 
-GEO 路由错误通常为 `{error:string}`，没有统一业务 code：400 输入/业务校验；403 不同 Origin；404 项目/记录不存在；409 版本冲突/正在执行；500 其他异常。各分支例外见[对应页面协议](../OPENGEO-CONTRACTS.md)。流量/转化的上游失败可为 **HTTP 200 + status:error**，模型设置接口用 `message`，不得统一按 HTTP 是否成功渲染绿色结果。
+GEO 路由错误通常为 `{error:string}`，没有统一业务 code：400 输入/业务校验；403 不同 Origin；404 项目/记录不存在；409 版本冲突/正在执行；500 其他异常。各分支例外见[对应页面协议](../OPENGEO-CONTRACTS.md)。模型设置接口使用 `message`，不得统一按 HTTP 是否成功渲染绿色结果。
 
 GEO POST 若带 Origin，须与请求协议和 Host 一致；不带 Origin 不因此拒绝。此检查不是账户鉴权。不得把本地项目隔离描述成远程多用户权限系统。
 
@@ -89,7 +87,7 @@ GEO POST 若带 Origin，须与请求协议和 Host 一致；不带 Origin 不�
 | 问题详情图表及概览提及/引用汇总由后端提供；来源、目录、竞品配对仍有前端派生 | 不能宣称所有展示统计已统一为服务端指标接口 |
 | 研究采集逐条持久化观测，并尝试生成提及/引用审核；证据不足保存unknown | 不代表自动生成了新的需求依据、资产正文、人工事实核查或问题AI诊断 |
 | 缺失/失败/未知与已测未见不同 | 空数组/null/未测不能一律补0；200不等于业务成功 |
-| 浏览器采集与诊断模型费用边界不同 | 浏览器本地采集不消耗搜索 API 预算；模型分析与改稿仅在配置了分析模型密钥或订阅授权时计费 |
+| 浏览器采集与诊断模型费用边界不同 | 浏览器本地采集不消耗搜索 API 预算；模型分析仅在配置了分析模型密钥时计费 |
 | 项目业务数据隔离；模型配置应用级 | 切项目不能宣称也换了一套Key；内部记录的展示层过滤不构成新的权限域 |
 
 修改接口时，同步对应页面协议、涉及的共享协议、请求分支、返回类型和消费组件；新增枚举要定义空值/未知状态、收费触发及兼容行为。文档给出当前契约，未列出的改造不自动获得实施授权。
@@ -100,6 +98,4 @@ GEO POST 若带 Origin，须与请求协议和 Host 一致；不带 Origin 不�
 
 - [OpenGeoApp](../../../src/components/geo/OpenGeoApp.tsx) 使用小版本检查发现后台研究、每日计划、另一窗口新增观测/审核及 Target 变更；全包只在首次、版本变化或恢复可见/聚焦时读取。
 - 新 `batch` 对象会让概览竞品摘要重读，同批 ID 不变也能更新。详情图表继续按 `batch.updatedAt` 读取；指定历史批次和独立竞品页面仍有各自的读取依赖，不能宣称所有页面已自动刷新。
-- [回答审核与汇总](pages/overview.md)的读取过程不运行模型；共享 GET 自身的既有调度行为见上文。页面刷新不新建搜索或收费计划，也不重写历史观测链接。
-
-流量/转化后端本来就是按请求从 Umami 读取，非一次性报告，且不要求把所有外部统计复制到 SQLite。分类域名表、布局、固定枚举也不是应由 AI 反复生成的数据。本轮未请求 Umami，未验证当前账号配置或外部事件完整性。
+- [回答审核与汇总](pages/overview.md)的读取过程不运行模型；页面刷新不新建搜索，也不重写历史观测链接。

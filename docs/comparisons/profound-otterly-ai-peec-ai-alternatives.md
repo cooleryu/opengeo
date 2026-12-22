@@ -79,7 +79,7 @@ Recheck prices before buying.
 | Limelit Open (`github.com/limelit-co/open`) | Self-hosted | Apache-2.0 | Multi-engine | Go binary with SQLite and an MCP (Model Context Protocol) server | You want a hosted UI |
 | Gego (`github.com/AI2HU/gego`) | Scheduler | GPL-3.0 | Multiple LLM APIs | Scheduled API prompt runs into SQLite or MongoDB | You need browser answers |
 | OpenAEO (`github.com/wespreadjam/openaeo`) | Scripts + knowledge base | Open source | Claude via CLI; manual paste for the rest | AEO playbooks and case studies | You want automated capture |
-| OpenGEO (`github.com/cooleryu/opengeo`) | Coding-agent skill | MIT | ChatGPT and Google AI Overviews automated; Gemini, Perplexity, Copilot by paste | Capture, rival-backed page diffs, `verify` re-tests | Your team does not use coding agents |
+| OpenGEO (`github.com/cooleryu/opengeo`) | Coding-agent skill | MIT | ChatGPT (Temporary Chat) and Google AI Overviews automated | Capture, rival-backed page diffs, `verify` re-tests | Your team does not use coding agents |
 
 Prompt quotas differ:
 
@@ -106,7 +106,7 @@ npx skills add cooleryu/opengeo
 - **The whole workflow is open source.** Crawler and static HTML checks, capture, mention and link scoring, rival page comparison, and page diffs all ship in the MIT skill.
 - **It runs in your coding agent.** Claude Code, Codex, Antigravity, Cursor, or any agent with Node.js 22+. No extra LLM API key. Optional Node.js 24 dashboard at `http://localhost:4327`.
 - **Capture connects to fixes.** An isolated browser profile captures ChatGPT Temporary Chat and Google AI Overviews (not AI Mode). Unsupported edits get dropped, diffs land in your repo, and `verify` and `diff` re-test after deploy.
-- **You can start without installing.** Free 5-second check at https://getopengeo.com; full Notion audit at https://getopengeo.com/report.
+- **You can start without installing.** Free 15-second check at https://getopengeo.com; full Notion audit at https://getopengeo.com/report.
 
 | Approach | Tools | Main output |
 | --- | --- | --- |

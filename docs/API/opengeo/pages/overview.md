@@ -6,7 +6,7 @@
 
 ## 重点改进显示顺序
 
-`GET /api/geo/overview-order?project=…` 返回 `{projectId,questionIds:string[]}`；没有偏好时返回空数组，沿用页面默认顺序。`POST /api/geo/overview-order` 接受同形 JSON 并返回保存后的值；要求同源 `Origin`，拒绝跨源/跨站写入。项目必须存在，编号数组最多 1000 项且不能重复，每项为不含首尾空白及控制字符的 1—256 字符字符串。空数组重置为默认顺序；响应均为 `no-store`。
+`GET /api/geo/overview-order?project=…` 返回 `{projectId,questionIds:string[]}`；没有偏好时返回空数组，沿用页面默认顺序。`POST /api/geo/overview-order` 接受同形 JSON 并返回保存后的值；要求同源 `Origin`，拒绝跨源/跨站写入。项目必须存在，编号数组最多 1000 项且不能重复，每项为不含首尾空白及控制字符的 1 到 256 字符字符串。空数组重置为默认顺序；响应均为 `no-store`。
 
 偏好只存在当前项目 SQLite 的 `geo_overview_order` 表，不改变研究批次、题目、评分或观测，也不启动搜索、模型或调度。客户端提交完整显示顺序；筛选视图只移动可见问题的槽位，隐藏或历史编号可保留，服务端不根据当前题单删除它们。
 
@@ -60,7 +60,7 @@
 
 AI 指标按 `entryType:web_answer/api_answer` 识别，`web_search/api_search` 排除。缺 `entryType` 的兼容记录按 `chatgpt` 识别为回答。`engine:all` 汇总同语言下的 AI 回答入口，Google 普通网页搜索仅显示来源命中（Google AI Overview 标记 `web_answer` 时计入 AI 指标）；不同模型、地区或登录条件不会因聚合自动变成可比较条件。
 
-前端顶部提及率、引用率及平台提及汇总直接消费 `overviewMetrics`；逐题筛选、来源计数、可视化、竞品配对和详情跳转仍有前端派生。顶部不展示日期或问题分类，默认查看当前题单的全部问题；采集时间取观测 `recordedAt`，显示在具体结果里，没有独立 `dateFrom/dateTo` 查询。旧无批次分支仍使用 `visibility`。
+前端顶部提及率、引用率及平台提及汇总直接消费 `overviewMetrics`；逐题筛选、来源计数、可视化、竞品配对和详情跳转仍有前端派生。顶部不展示日期或问题分类，默认查看当前题单的全部问题；采集时间取观测 `recordedAt`，显示在具体结果里，没有独立 `dateFrom/dateTo` 查询。
 
 ## 概览刷新
 

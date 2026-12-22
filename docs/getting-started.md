@@ -84,7 +84,7 @@ From **Overview**, run a 1-minute single-question check on Google AI Overviews o
 
 - **Deterministic DOM capture (0 model calls to read pages)**: The local collector extracts the rendered AI answer text and source links directly from the browser DOM in an isolated profile (`data/browser-profile/`).
 - **1 model verdict call per AI answer (standalone mode only)**: When running without a coding agent, your configured model makes 1 structured call per captured AI answer to verify brand mentions, identity disambiguation, and named competitors. Ordinary Google web search results without an AI Overview make 0 model calls.
-- **Manual paste option**: You can also ask prompts in a private window (including on Gemini, Perplexity, or Copilot) and paste the full answer text and links into the matching question record.
+- **Supported engines**: Automated browser capture covers **ChatGPT** (Temporary Chat) and **Google AI Overviews** (the Google AI Mode tab is not collected automatically).
 
 ![OpenGEO overview screen showing brand mentions, website citations, platform breakdown, and monitored buyer questions](images/overview-en.png)
 
@@ -138,7 +138,7 @@ Consumer AI search products and raw model APIs use different retrieval pipelines
 | Dimension | Manual checks + spreadsheet | Cloud monitoring SaaS (Otterly.AI, Peec AI, Profound) | Server-focused open source (Elmo, Gego, Limelit Open) | OpenGEO (Skill + Local Dashboard) |
 | --- | --- | --- | --- | --- |
 | **Price** | Free, high manual effort | Monthly subscription ($29 to $499+/mo) | Free software, self-hosted server | Free MIT open source on your own computer |
-| **Collection engine** | Copy and paste by hand | Vendor cloud crawlers on a schedule | Server scripts or API polling | Local desktop browser (ChatGPT Temporary Chat + Google AI Overviews) plus manual paste |
+| **Collection engine** | Copy and paste by hand | Vendor cloud crawlers on a schedule | Server scripts or API polling | Local desktop browser (ChatGPT Temporary Chat + Google AI Overviews) |
 | **Extra API key needed** | None | None (included in subscription) | Provider or search API keys required | None with a coding agent; optional model key for standalone web verdicts |
 | **Fixing the gaps** | Manual guesswork | Analytics and trend charts | Mention and citation charts | Cited competitor HTML diff + repo fixes via your coding agent + 3-metric round comparison |
 | **Best fit** | Quick one-time spot check | Marketing teams needing hands-off daily sweeps across hundreds of prompts | Engineering teams running scheduled server dashboards | Developers, founders, and content teams fixing specific pages and verifying real browser gains |

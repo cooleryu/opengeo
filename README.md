@@ -163,7 +163,7 @@ Open `http://localhost:4327`. When it is running, the skill syncs results direct
 | **Agent Skill** | **Node.js 22+** with zero npm dependencies (Cursor, Claude Code, Codex, Antigravity). |
 | **Browser Capture** | Needs a desktop graphical session (macOS, Linux, Windows) with Chrome, Edge, Chromium, or Brave. Step 1 works anywhere including SSH/CI. |
 | **Local Dashboard** | **Node.js 24** and npm (no Docker, no cloud account). |
-| **AI Engines** | Automated capture covers **ChatGPT** (Temporary Chat) and **Google AI Overviews** (AI Mode tab is not collected automatically). Gemini, Perplexity, and Copilot support manual paste in the local app. |
+| **AI Engines** | Automated browser capture covers **ChatGPT** (Temporary Chat) and **Google AI Overviews** (the Google AI Mode tab is not collected automatically). |
 | **Not a fit if** | You want a hosted cloud service sweeping hundreds of prompts on a schedule with zero local setup. |
 
 </details>
