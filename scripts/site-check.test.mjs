@@ -689,3 +689,79 @@ test('diffCaptures aggregates repeat runs per prompt into X/N rates instead of o
   assert.match(md, /0\/3 \(0%\) -> 2\/3 \(67%\)/);
   assert.match(md, /1\/2 \(50%\) -> 2\/2 \(100%\)/);
 });
+
+test('diffCaptures compares cited_unnamed with rates/denominators and marks legacy baselines non-comparable', () => {
+  const base = {
+    engine: 'chatgpt',
+    language: 'en',
+    query: 'free ai visibility tools',
+    answerScope: 'assistant',
+    answerComplete: true,
+    brandChecked: 'OpenGEO',
+    queryContainsBrand: false,
+    citationsPresent: true,
+    officialDomainChecked: 'getopengeo.com',
+    externalDomains: [],
+  };
+  // Unequal sample sizes: 1/1 (100%) before -> 2/10 (20%) after must show denominators and rate reduction.
+  const before = {
+    results: [
+      {
+        ...base,
+        capturedAt: '2026-12-21T00:00:00Z',
+        brandHintInPageText: false,
+        officialLinkMatches: [{ n: 1, text: 'Free Tools', url: 'https://getopengeo.com/free-ai-visibility-tools' }],
+        citationSignals: { status: 'cited_unnamed', brandMentioned: false, officialCited: true },
+      },
+    ],
+  };
+  const after = {
+    results: [
+      ...Array.from({ length: 2 }, () => ({
+        ...base,
+        capturedAt: '2026-12-26T00:00:00Z',
+        brandHintInPageText: false,
+        officialLinkMatches: [{ n: 1, text: 'Free Tools', url: 'https://getopengeo.com/free-ai-visibility-tools' }],
+        citationSignals: { status: 'cited_unnamed', brandMentioned: false, officialCited: true },
+      })),
+      ...Array.from({ length: 8 }, () => ({
+        ...base,
+        capturedAt: '2026-12-26T00:00:00Z',
+        brandHintInPageText: true,
+        officialLinkMatches: [{ n: 1, text: 'OpenGEO', url: 'https://getopengeo.com/free-ai-visibility-tools' }],
+        citationSignals: { status: 'named', brandMentioned: true, officialCited: true },
+      })),
+    ],
+  };
+
+  const diff = diffCaptures(before, after);
+  assert.equal(diff.overall.comparableSignals, 1);
+  assert.equal(diff.overall.citedUnnamedHitsBefore, 1);
+  assert.equal(diff.overall.citedUnnamedHitsAfter, 2);
+  assert.equal(diff.overall.signalRunsBefore, 1);
+  assert.equal(diff.overall.signalRunsAfter, 10);
+  assert.equal(diff.promptChanges[0]?.signals?.comparable, true);
+  assert.equal(diff.promptChanges[0]?.signals?.citedUnnamedBeforeRate, 1);
+  assert.equal(diff.promptChanges[0]?.signals?.citedUnnamedAfterRate, 0.2);
+  assert.deepEqual(diff.promptChanges[0]?.signals?.statusCountsAfter, { cited_unnamed: 2, named: 8 });
+  const md = renderDiffMarkdown(diff);
+  assert.match(md, /Cited without brand mention \(overall\).*1\/1 \(100%\) -> 2\/10 \(20%\)/);
+  assert.match(md, /cited-unnamed: 1\/1 \(100%\) -> 2\/10 \(20%\)/);
+
+  // Legacy baseline without citationSignals must never be treated as 0 hits.
+  const legacyBefore = {
+    results: [
+      {
+        ...base,
+        capturedAt: '2026-12-10T00:00:00Z',
+        brandHintInPageText: false,
+        officialLinkMatches: [{ n: 1, text: 'Free Tools', url: 'https://getopengeo.com/free-ai-visibility-tools' }],
+      },
+    ],
+  };
+  const legacyDiff = diffCaptures(legacyBefore, after);
+  assert.equal(legacyDiff.overall.comparableSignals, 0);
+  assert.equal(legacyDiff.promptChanges[0]?.signals?.comparable, false);
+  assert.equal(legacyDiff.promptChanges[0]?.signals?.citedUnnamedBeforeHits, null);
+  assert.doesNotMatch(renderDiffMarkdown(legacyDiff), /cited-unnamed:/);
+});

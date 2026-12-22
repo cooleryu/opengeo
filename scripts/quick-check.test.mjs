@@ -1011,3 +1011,210 @@ test('summarizeCapture matches brand variants (Otterly.AI/OtterlyAI, Peec AI/Pee
   assert.equal(shortWord.queryContainsBrand, false);
   assert.equal(matchesBrandText('Arc is a fast browser.', 'Arc', ['arc.net']), true);
 });
+
+test('summarizeCapture extracts strictly objective citationSignals across all edge cases without heuristic stance guesses', () => {
+  // 1. Official page cited without naming the brand + trailing [L1] marker stays attached to the sentence before it.
+  const citedUnnamed = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'Are there any free AI visibility tools to track brand mentions?',
+    language: 'en',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Top free options include Trendos Free and Semrush. [L1] Elmo is also open source. [L2]',
+      pageText: 'Top free options include Trendos Free and Semrush. [L1] Elmo is also open source. [L2]',
+      links: [
+        { n: 1, text: 'Free AI Visibility Tools', url: 'https://getopengeo.com/free-ai-visibility-tools' },
+        { n: 2, text: 'Elmo', url: 'https://github.com/elmohq/elmo' },
+      ],
+    },
+  });
+  assert.equal(citedUnnamed.citationSignals?.status, 'cited_unnamed');
+  assert.equal(citedUnnamed.citationSignals?.brandMentioned, false);
+  assert.equal(citedUnnamed.citationSignals?.officialCited, true);
+  assert.equal(citedUnnamed.citationSignals?.needsAgentStanceReview, true);
+  assert.match(citedUnnamed.citationSignals?.evidenceExcerpt || '', /Trendos Free and Semrush\. \[L1\]$/);
+  assert.doesNotMatch(citedUnnamed.citationSignals?.evidenceExcerpt || '', /Elmo/);
+
+  // 2. Negative mention is NEVER mislabeled as "recommended" — stays objective "named" with review flag + excerpt.
+  const negativeMention = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'What are the best free GEO tools?',
+    language: 'en',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'I would not recommend OpenGEO; use Elmo instead.',
+      pageText: 'I would not recommend OpenGEO; use Elmo instead.',
+      links: [],
+    },
+  });
+  assert.equal(negativeMention.citationSignals?.status, 'named');
+  assert.equal(negativeMention.citationSignals?.officialCited, false);
+  assert.equal(negativeMention.citationSignals?.needsAgentStanceReview, true);
+  assert.match(negativeMention.citationSignals?.evidenceExcerpt || '', /would not recommend OpenGEO/);
+
+  // 3. Prose containing "per", "cited by", or "vs." is never misclassified or split mid-abbreviation.
+  const perAndCitedBy = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'Compare free GEO checkers',
+    language: 'en',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'OpenGEO vs. Profound costs $0 per month and tracks pages cited by ChatGPT [L1].',
+      pageText: 'OpenGEO vs. Profound costs $0 per month and tracks pages cited by ChatGPT [L1].',
+      links: [{ n: 1, text: 'OpenGEO', url: 'https://getopengeo.com/compare' }],
+    },
+  });
+  assert.equal(perAndCitedBy.citationSignals?.status, 'named');
+  assert.equal(perAndCitedBy.citationSignals?.officialCited, true);
+  assert.match(perAndCitedBy.citationSignals?.evidenceExcerpt || '', /OpenGEO vs\. Profound/);
+
+  // 4. Brand variant (OtterlyAI for Otterly.AI) extracts the exact matching brand sentence.
+  const variantExcerpt = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'Best AI visibility tools',
+    language: 'en',
+    brand: 'Otterly.AI',
+    domain: 'otterly.ai',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Many teams compare tools first. OtterlyAI offers a $29 Lite plan [L1].',
+      pageText: 'Many teams compare tools first. OtterlyAI offers a $29 Lite plan [L1].',
+      links: [{ n: 1, text: 'Otterly', url: 'https://otterly.ai' }],
+    },
+  });
+  assert.equal(variantExcerpt.citationSignals?.status, 'named');
+  assert.match(variantExcerpt.citationSignals?.evidenceExcerpt || '', /^OtterlyAI offers/);
+
+  // 5. Domain-only check without --brand emits cited_domain_only (never cited_unnamed).
+  const domainOnly = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'How many searches does ChatGPT run?',
+    language: 'en',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: '94.4% of prompts run 1-3 searches [L1].',
+      pageText: '94.4% of prompts run 1-3 searches [L1].',
+      links: [{ n: 1, text: 'Fan-out', url: 'https://getopengeo.com/query-fan-out' }],
+    },
+  });
+  assert.equal(domainOnly.citationSignals?.status, 'cited_domain_only');
+  assert.equal(domainOnly.citationSignals?.needsAgentStanceReview, true);
+
+  // 6. Direct brand query is separated as brand_query.
+  const branded = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'What is OpenGEO?',
+    language: 'en',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'OpenGEO is an open-source AI visibility tool [L1].',
+      pageText: 'What is OpenGEO?\nOpenGEO is an open-source AI visibility tool [L1].',
+      links: [{ n: 1, text: 'OpenGEO', url: 'https://getopengeo.com/' }],
+    },
+  });
+  assert.equal(branded.citationSignals?.status, 'brand_query');
+  assert.equal(branded.citationSignals?.needsAgentStanceReview, false);
+
+  // 7. ChatGPT retrieval link outside the answer emits retrieved_uncited, while Google organic SERP links do NOT.
+  const retrievedUncited = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'Are there any free AI visibility tools?',
+    language: 'en',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Elmo and Ahrefs offer free visibility checks [L1].',
+      pageText: 'Elmo and Ahrefs offer free visibility checks [L1].',
+      links: [
+        { n: 1, text: 'Elmo', url: 'https://www.elmohq.com/blog/free-ai-visibility-tools' },
+        { n: 2, text: 'OpenGEO', url: 'https://getopengeo.com/free-ai-visibility-tools' },
+      ],
+    },
+  });
+  assert.equal(retrievedUncited.citationSignals?.status, 'retrieved_uncited');
+  assert.equal(retrievedUncited.citationSignals?.officialRetrieved, true);
+  assert.equal(retrievedUncited.citationSignals?.officialCited, false);
+
+  const googleOrganicOnly = summarizeCapture({
+    engine: 'google',
+    query: 'free ai visibility tools',
+    language: 'en',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://www.google.com/search?q=free+ai+visibility+tools',
+      pageLang: 'en',
+      pageText: 'AI Overview\nElmo and Ahrefs offer free checks [L1].\nWeb results\nOpenGEO Free Tools [L2]',
+      links: [
+        { n: 1, text: 'Elmo', url: 'https://www.elmohq.com/blog/free-ai-visibility-tools' },
+        { n: 2, text: 'OpenGEO', url: 'https://getopengeo.com/free-ai-visibility-tools' },
+      ],
+    },
+  });
+  assert.equal(googleOrganicOnly.citationSignals?.status, 'not_present');
+  assert.equal(googleOrganicOnly.citationSignals?.officialRetrieved, false);
+
+  // 8. CJK sentence punctuation splits cleanly with trailing markers preserved.
+  const cjkSplit = summarizeCapture({
+    engine: 'chatgpt',
+    query: '开源 AI 可见度工具',
+    language: 'zh',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Trendos 提供免费套餐。[L1]Elmo 也是开源工具。[L2]',
+      pageText: 'Trendos 提供免费套餐。[L1]Elmo 也是开源工具。[L2]',
+      links: [
+        { n: 1, text: 'Free Tools', url: 'https://getopengeo.com/free-ai-visibility-tools' },
+        { n: 2, text: 'Elmo', url: 'https://github.com/elmohq/elmo' },
+      ],
+    },
+  });
+  assert.equal(cjkSplit.citationSignals?.status, 'cited_unnamed');
+  assert.equal(cjkSplit.citationSignals?.evidenceExcerpt, 'Trendos 提供免费套餐。[L1]');
+
+  // 9. Newline-separated [L1] marker still stays attached to the preceding sentence.
+  const multilineMarker = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'Free AI visibility tools',
+    language: 'en',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Try Trendos.\n[L1] Elmo is free.',
+      pageText: 'Try Trendos.\n[L1] Elmo is free.',
+      links: [{ n: 1, text: 'Free Tools', url: 'https://getopengeo.com/free-ai-visibility-tools' }],
+    },
+  });
+  assert.equal(multilineMarker.citationSignals?.status, 'cited_unnamed');
+  assert.equal(multilineMarker.citationSignals?.evidenceExcerpt, 'Try Trendos. [L1]');
+
+  // 10. ChatGPT whole-page fallback (answerScope === 'page') must not emit false citationSignals.
+  const pageFallback = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'Free AI visibility tools',
+    language: 'en',
+    brand: 'OpenGEO',
+    domain: 'getopengeo.com',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: '',
+      pageText: 'Search results Pricing [L1]',
+      links: [{ n: 1, text: 'Pricing', url: 'https://getopengeo.com/pricing' }],
+    },
+  });
+  assert.equal(pageFallback.answerScope, 'page');
+  assert.equal(pageFallback.citationSignals, null);
+});

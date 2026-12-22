@@ -876,6 +876,13 @@ function emptyScoreBucket() {
     citationRunsAfter: 0,
     citationHitsBefore: 0,
     citationHitsAfter: 0,
+    comparableSignals: 0,
+    signalRunsBefore: 0,
+    signalRunsAfter: 0,
+    citedUnnamedBefore: 0,
+    citedUnnamedAfter: 0,
+    citedUnnamedHitsBefore: 0,
+    citedUnnamedHitsAfter: 0,
     hasRepeatRuns: false,
   };
 }
@@ -989,6 +996,29 @@ export function diffCaptures(beforeCapture, afterCapture) {
 
     const prevDomains = new Set(usablePrev.flatMap(competitorDomainsOf));
     const nextDomains = new Set(usableNext.flatMap(competitorDomainsOf));
+    const signalStatusOf = (row) => String(row?.citationSignals?.status || '').trim() || null;
+    const prevStatuses = usablePrev.map(signalStatusOf);
+    const nextStatuses = usableNext.map(signalStatusOf);
+    const signalsComparable =
+      mentionComparable &&
+      citationsComparable &&
+      prevStatuses.every(Boolean) &&
+      nextStatuses.every(Boolean);
+    const countStatuses = (statuses) => {
+      const counts = {};
+      for (const s of statuses) {
+        if (s) counts[s] = (counts[s] || 0) + 1;
+      }
+      return counts;
+    };
+    const citedUnnamedBeforeHits = signalsComparable
+      ? prevStatuses.filter((s) => s === 'cited_unnamed').length
+      : null;
+    const citedUnnamedAfterHits = signalsComparable
+      ? nextStatuses.filter((s) => s === 'cited_unnamed').length
+      : null;
+    const citedUnnamedBeforeRate = signalsComparable ? citedUnnamedBeforeHits / beforeRuns : null;
+    const citedUnnamedAfterRate = signalsComparable ? citedUnnamedAfterHits / afterRuns : null;
     const addedOfficialUrls = citationsComparable ? nextOfficial.filter((url) => !prevOfficial.includes(url)) : [];
     const removedOfficialUrls = citationsComparable ? prevOfficial.filter((url) => !nextOfficial.includes(url)) : [];
     const addedCompetitorDomains = [...nextDomains].filter((d) => !prevDomains.has(d));
@@ -1023,6 +1053,18 @@ export function diffCaptures(beforeCapture, afterCapture) {
         beforeRate: citationsComparable ? roundRate(citationBeforeRate) : null,
         afterRate: citationsComparable ? roundRate(citationAfterRate) : null,
         change: rateChange(citationsComparable, citationBeforeRate, citationAfterRate),
+      },
+      signals: {
+        comparable: signalsComparable,
+        statusCountsBefore: signalsComparable ? countStatuses(prevStatuses) : null,
+        statusCountsAfter: signalsComparable ? countStatuses(nextStatuses) : null,
+        citedUnnamedBeforeHits,
+        beforeRuns,
+        citedUnnamedAfterHits,
+        afterRuns,
+        citedUnnamedBeforeRate: signalsComparable ? roundRate(citedUnnamedBeforeRate) : null,
+        citedUnnamedAfterRate: signalsComparable ? roundRate(citedUnnamedAfterRate) : null,
+        citedUnnamedChange: rateChange(signalsComparable, citedUnnamedBeforeRate, citedUnnamedAfterRate),
       },
       addedOfficialUrls,
       removedOfficialUrls,
@@ -1060,6 +1102,15 @@ export function diffCaptures(beforeCapture, afterCapture) {
         bucket.citationRunsAfter += afterRuns;
         bucket.citationHitsBefore += citationBeforeHits;
         bucket.citationHitsAfter += citationAfterHits;
+      }
+      if (signalsComparable) {
+        bucket.comparableSignals += 1;
+        bucket.signalRunsBefore += beforeRuns;
+        bucket.signalRunsAfter += afterRuns;
+        if (citedUnnamedBeforeHits > 0) bucket.citedUnnamedBefore += 1;
+        if (citedUnnamedAfterHits > 0) bucket.citedUnnamedAfter += 1;
+        bucket.citedUnnamedHitsBefore += citedUnnamedBeforeHits;
+        bucket.citedUnnamedHitsAfter += citedUnnamedAfterHits;
       }
     }
   }
@@ -1110,6 +1161,14 @@ export function renderDiffMarkdown(diff) {
         `- **Official citations (overall)**: ${o.citationsBefore}/${o.comparableCitations} -> ${o.citationsAfter}/${o.comparableCitations} (${signed(o.citationsDelta)})${runNote}`,
       );
     }
+    if (o.comparableSignals > 0 && (o.citedUnnamedHitsBefore > 0 || o.citedUnnamedHitsAfter > 0)) {
+      const runNote = o.hasRepeatRuns
+        ? ` · runs: ${formatRunPair(o.citedUnnamedHitsBefore, o.signalRunsBefore, o.citedUnnamedHitsAfter, o.signalRunsAfter)}`
+        : '';
+      lines.push(
+        `- **Cited without brand mention (overall)**: ${o.citedUnnamedBefore}/${o.comparableSignals} -> ${o.citedUnnamedAfter}/${o.comparableSignals} (${signed(o.citedUnnamedAfter - o.citedUnnamedBefore)})${runNote}`,
+      );
+    }
     for (const [engine, bucket] of Object.entries(diff.byEngine)) {
       const mRun = bucket.hasRepeatRuns
         ? ` [${formatRunPair(bucket.mentionHitsBefore, bucket.mentionRunsBefore, bucket.mentionHitsAfter, bucket.mentionRunsAfter)}]`
@@ -1141,6 +1200,19 @@ export function renderDiffMarkdown(diff) {
       const extras = [];
       if (item.addedOfficialUrls.length) extras.push(`+cited: ${item.addedOfficialUrls.join(', ')}`);
       if (item.removedOfficialUrls.length) extras.push(`-cited: ${item.removedOfficialUrls.join(', ')}`);
+      if (
+        item.signals?.comparable &&
+        ((item.signals.citedUnnamedBeforeHits || 0) > 0 || (item.signals.citedUnnamedAfterHits || 0) > 0)
+      ) {
+        extras.push(
+          `cited-unnamed: ${formatRunPair(
+            item.signals.citedUnnamedBeforeHits,
+            item.signals.beforeRuns,
+            item.signals.citedUnnamedAfterHits,
+            item.signals.afterRuns,
+          )}`,
+        );
+      }
       if (item.removedCompetitorDomains.length) extras.push(`rivals dropped: ${item.removedCompetitorDomains.slice(0, 4).join(', ')}`);
       lines.push(`- **${item.engine}** (${item.language}) "${item.query}" | mention: ${mLabel} | citation: ${cLabel}${extras.length ? ` | ${extras.join('; ')}` : ''}`);
     }

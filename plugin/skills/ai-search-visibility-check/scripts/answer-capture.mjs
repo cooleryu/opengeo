@@ -500,3 +500,206 @@ export function extractAgentObservation({
     message: 'Google page did not show a recognized EN/ZH search results view or AI Overview.',
   };
 }
+
+export const CITATION_SIGNALS = Object.freeze([
+  'named',
+  'cited_unnamed',
+  'cited_domain_only',
+  'retrieved_uncited',
+  'not_present',
+  'brand_query',
+]);
+
+const ABBREV_BEFORE_DOT_RE =
+  /(?:^|[\s(["'])(?:vs|e\.g|i\.e|etc|mr|mrs|ms|dr|prof|inc|ltd|no|fig|st|jr|sr|u\.s|u\.k)$/i;
+
+function escapeRegexLiteral(text) {
+  return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function splitLineIntoSentences(line) {
+  const str = String(line || '').trim();
+  if (!str) return [];
+  const out = [];
+  const boundaryRe = /(?:[.!?]|[\u3002\uff01\uff1f])["')\u201d\u2019\u300d\uff09]*(?:\s*\[L\d+\])*/g;
+  let start = 0;
+  for (const match of str.matchAll(boundaryRe)) {
+    const idx = match.index ?? 0;
+    const token = match[0];
+    const endIdx = idx + token.length;
+    const ch = token[0];
+    const hasTrailingMarker = /\[L\d+\]$/.test(token);
+    const nextChar = endIdx < str.length ? str[endIdx] : '';
+
+    if (ch === '.') {
+      if (!hasTrailingMarker && nextChar && !/\s/.test(nextChar)) continue;
+      if (!hasTrailingMarker && ABBREV_BEFORE_DOT_RE.test(str.slice(0, idx))) continue;
+    } else if ((ch === '!' || ch === '?') && !hasTrailingMarker && nextChar && !/\s/.test(nextChar)) {
+      continue;
+    }
+
+    const piece = str.slice(start, endIdx).replace(/\s+/g, ' ').trim();
+    if (piece) out.push(piece);
+    start = endIdx;
+    while (start < str.length && /\s/.test(str[start])) start += 1;
+  }
+  const tail = str.slice(start).replace(/\s+/g, ' ').trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function splitAnswerUnits(text) {
+  // Keep newline-separated [Ln] citation markers attached to the preceding sentence before splitting lines.
+  const normalized = String(text || '').replace(
+    /([.!?]|[\u3002\uff01\uff1f])(["')\u201d\u2019\u300d\uff09]*)[ \t]*\n+[ \t]*((?:\[L\d+\][ \t]*)+)/g,
+    '$1$2 $3',
+  );
+  return normalized
+    .split(/\n+/)
+    .flatMap(splitLineIntoSentences);
+}
+
+function uniqueUrls(links) {
+  const out = [];
+  const seen = new Set();
+  for (const item of Array.isArray(links) ? links : []) {
+    const url = typeof item === 'string' ? item.trim() : String(item?.url || '').trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push(url);
+  }
+  return out;
+}
+
+/**
+ * Extracts strictly objective brand-naming and official-citation signals from a captured answer.
+ * Avoids heuristic sentiment or recommendation guesses: emits factual presence flags plus the
+ * exact sentence excerpt so the coding agent can inspect recommendation vs. rival-only usage.
+ */
+export function extractCitationSignals({
+  answerText = '',
+  brand = '',
+  brandMentioned = null,
+  brandRegexes = null,
+  officialLinks = [],
+  retrievedLinks = [],
+  queryContainsBrand = false,
+  engine = '',
+} = {}) {
+  const cleanText = String(answerText || '').trim();
+  const cleanBrand = String(brand || '').trim();
+  const citedList = Array.isArray(officialLinks) ? officialLinks : [];
+  // On Google SERPs, page-wide links include organic results outside AI Overviews, so ignore them here.
+  const retrievedList =
+    String(engine || '').toLowerCase() === 'google'
+      ? []
+      : (Array.isArray(retrievedLinks) ? retrievedLinks : []);
+  const citedUrls = uniqueUrls(citedList);
+  const retrievedUrls = uniqueUrls([...citedList, ...retrievedList]);
+  const officialCited = citedUrls.length > 0;
+  const officialRetrieved = retrievedUrls.length > 0;
+
+  const activeBrandRegexes =
+    Array.isArray(brandRegexes) && brandRegexes.length > 0
+      ? brandRegexes.filter((re) => re instanceof RegExp)
+      : cleanBrand
+        ? [new RegExp(`(?<![A-Za-z0-9])${escapeRegexLiteral(cleanBrand)}(?![A-Za-z0-9])`, 'i')]
+        : [];
+  const matchesAnyBrand = (text) => activeBrandRegexes.some((re) => re.test(text));
+
+  const proseWithoutMarkers = stripLinkMarkers(cleanText);
+  const detectedInText = Boolean(activeBrandRegexes.length && proseWithoutMarkers && matchesAnyBrand(proseWithoutMarkers));
+  const hasBrandMention = typeof brandMentioned === 'boolean' ? brandMentioned : detectedInText;
+
+  const units = splitAnswerUnits(cleanText);
+  const markerNums = citedList
+    .map((l) => Number(l?.n))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  const markerRe = markerNums.length
+    ? new RegExp(`\\[L(?:${markerNums.join('|')})\\]`)
+    : null;
+
+  const citedUnits = markerRe ? units.filter((u) => markerRe.test(u)) : [];
+  const brandUnits = activeBrandRegexes.length
+    ? units.filter((u) => matchesAnyBrand(stripLinkMarkers(u)))
+    : [];
+
+  if (Boolean(queryContainsBrand)) {
+    return {
+      status: 'brand_query',
+      brandMentioned: hasBrandMention,
+      officialCited,
+      officialRetrieved,
+      citedUrls,
+      evidenceExcerpt: (brandUnits[0] || citedUnits[0] || units[0] || '').slice(0, 360),
+      needsAgentStanceReview: false,
+      note: 'Query directly named the brand; keep separate from non-branded discovery prompts.',
+    };
+  }
+
+  if (!hasBrandMention && !officialCited && !officialRetrieved) {
+    return {
+      status: 'not_present',
+      brandMentioned: false,
+      officialCited: false,
+      officialRetrieved: false,
+      citedUrls: [],
+      evidenceExcerpt: '',
+      needsAgentStanceReview: false,
+      note: 'Brand and official site did not appear in the answer, citations, or visible retrieval links.',
+    };
+  }
+
+  if (!hasBrandMention && !officialCited && officialRetrieved) {
+    return {
+      status: 'retrieved_uncited',
+      brandMentioned: false,
+      officialCited: false,
+      officialRetrieved: true,
+      citedUrls: [],
+      evidenceExcerpt: '',
+      needsAgentStanceReview: false,
+      note: 'Official site appeared in visible retrieval links but was neither cited nor named in the answer.',
+    };
+  }
+
+  if (officialCited && !hasBrandMention) {
+    const excerpt = (citedUnits[0] || units[0] || '').slice(0, 360);
+    if (!cleanBrand) {
+      return {
+        status: 'cited_domain_only',
+        brandMentioned: false,
+        officialCited: true,
+        officialRetrieved: true,
+        citedUrls,
+        evidenceExcerpt: excerpt,
+        needsAgentStanceReview: true,
+        note: 'Official URL was cited (no --brand supplied to check brand naming); inspect evidenceExcerpt to see how your page was used.',
+      };
+    }
+    return {
+      status: 'cited_unnamed',
+      brandMentioned: false,
+      officialCited: true,
+      officialRetrieved: true,
+      citedUrls,
+      evidenceExcerpt: excerpt,
+      needsAgentStanceReview: true,
+      note: 'Official URL was cited without naming the brand in the answer; inspect evidenceExcerpt to check if your page was cited to recommend rivals or as a raw source.',
+    };
+  }
+
+  const excerpt = (brandUnits[0] || citedUnits[0] || units[0] || '').slice(0, 360);
+  return {
+    status: 'named',
+    brandMentioned: true,
+    officialCited,
+    officialRetrieved,
+    citedUrls,
+    evidenceExcerpt: excerpt,
+    needsAgentStanceReview: true,
+    note: officialCited
+      ? 'Brand was named alongside an official site citation; inspect evidenceExcerpt to verify recommendation vs. criticism or source-only attribution.'
+      : 'Brand was named without an official site citation; inspect evidenceExcerpt to verify recommendation vs. criticism or source-only attribution.',
+  };
+}

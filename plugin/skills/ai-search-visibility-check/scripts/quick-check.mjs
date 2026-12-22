@@ -35,12 +35,14 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
   AI_OVERVIEW_HEADING_LANGS,
+  CITATION_SIGNALS,
   INTERNAL_IGNORE_HOSTS,
   SECRET_HASH_PATTERN,
   SECRET_QUERY_KEY,
   cleanCapturedText,
   detectRobotCheck,
   extractCapturedAnswer,
+  extractCitationSignals,
   extractRegistrableDomain,
   isCitationCandidate,
   isGenuineGoogleSearchHost,
@@ -55,9 +57,11 @@ import {
 import { buildBrandVariantRegexes, matchesBrandText } from './page-forensics.mjs';
 
 export {
+  CITATION_SIGNALS,
   buildBrandVariantRegexes,
   cleanCapturedText,
   detectRobotCheck,
+  extractCitationSignals,
   extractRegistrableDomain,
   isGenuineGoogleSearchHost,
   isOpaqueGoogleGoto,
@@ -594,6 +598,27 @@ export function summarizeCapture({
   if (hasAnswer) citationsPresent = answerLinks.length > 0;
   else if (answerScope === 'none') citationsPresent = false;
 
+  const queryContainsBrand = Boolean(brandClean) && matchesBrandText(queryText, brandClean, officialTargets);
+  const retrievedOfficialLinks =
+    engine === 'google' || !officialTargets.length
+      ? []
+      : allLinks.filter((l) => isOfficialForAny(l.url, officialTargets));
+  const brandRegexes = brandClean ? buildBrandVariantRegexes(brandClean, officialTargets) : [];
+  const isUsableAnswerScope = answerScope === 'assistant' || answerScope === 'ai_overview';
+  const citationSignals =
+    hasAnswer && isUsableAnswerScope && (brandClean || officialTargets.length)
+      ? extractCitationSignals({
+          answerText: evalText,
+          brand: brandClean,
+          brandMentioned: brandHint,
+          brandRegexes,
+          officialLinks,
+          retrievedLinks: retrievedOfficialLinks,
+          queryContainsBrand,
+          engine,
+        })
+      : null;
+
   return {
     engine,
     query,
@@ -612,7 +637,8 @@ export function summarizeCapture({
     officialLinkMatches: officialLinks.map((l) => ({ n: l.n, text: l.text, url: l.url })),
     brandChecked: brandClean || null,
     brandHintInPageText: brandHint,
-    queryContainsBrand: Boolean(brandClean) && matchesBrandText(queryText, brandClean, officialTargets),
+    citationSignals,
+    queryContainsBrand,
     citationsPresent,
     externalDomains,
     pageText,
@@ -637,6 +663,7 @@ export function compactCaptureResult(r) {
     answerComplete: r.answerComplete ?? null,
     brandChecked: r.brandChecked ?? null,
     brandHintInPageText: r.brandHintInPageText ?? null,
+    ...(r.citationSignals ? { citationSignals: r.citationSignals } : {}),
     queryContainsBrand: Boolean(r.queryContainsBrand),
     citationsPresent: r.citationsPresent ?? null,
     officialDomainChecked: r.officialDomainChecked ?? null,
