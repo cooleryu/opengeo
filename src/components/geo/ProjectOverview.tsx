@@ -38,7 +38,7 @@ import { buildVisibilityComparison } from '@/lib/geo/visibility-comparison';
 import CompetitorCandidates from './CompetitorCandidates';
 import { useUiLanguage } from './UiLanguageContext';
 import './project-overview.css';
-import { useBrowserCollect } from './project-overview/useBrowserCollect';
+import { useBrowserCollect, type StartCollectOptions } from './project-overview/useBrowserCollect';
 import {
   DEFAULT_VISIBLE_QUESTIONS,
   type FocusFilter,
@@ -49,7 +49,7 @@ import {
 } from './project-overview/overview-format';
 import { buildSituationVerdict } from './project-overview/situation-verdict';
 import { OverviewCollectStatus } from './project-overview/OverviewCollectStatus';
-import { OverviewEmptyState } from './project-overview/OverviewEmptyState';
+import { KeylessCollectPanel, OverviewEmptyState } from './project-overview/OverviewEmptyState';
 import { OverviewTopbar } from './project-overview/OverviewTopbar';
 import { OverviewInsightsHero } from './project-overview/OverviewInsightsHero';
 import { OverviewMentionCard } from './project-overview/OverviewMentionCard';
@@ -82,6 +82,8 @@ type Props = {
   onCompetitor: () => void;
   onQuestions: () => void;
   onRefresh?: () => void;
+  modelConfigured?: boolean;
+  onOpenSettings?: () => void;
 };
 
 export default function ProjectOverview({
@@ -95,10 +97,13 @@ export default function ProjectOverview({
   onCompetitor,
   onQuestions,
   onRefresh,
+  modelConfigured = true,
+  onOpenSettings,
 }: Props) {
   const { uiLanguage, t } = useUiLanguage();
   const isEn = uiLanguage === 'en';
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [showKeylessCollect, setShowKeylessCollect] = useState(false);
   const {
     collectJob,
     startingCollect,
@@ -375,21 +380,32 @@ export default function ProjectOverview({
     );
   };
 
-  const collectCommand = `npm run collect -- --project ${batch.projectId}`;
+  const agentCollectCommand = `node plugin/skills/ai-search-visibility-check/scripts/opengeo-audit.mjs collect start --project ${batch.projectId}`;
+  const collectCommand = modelConfigured
+    ? `npm run collect -- --project ${batch.projectId}`
+    : agentCollectCommand;
+  const copyCollectCommand = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(collectCommand).then(() => {
+        setCopiedCmd(true);
+        setTimeout(() => setCopiedCmd(false), 2400);
+      });
+    }
+  };
+  const handleStartCollect = async (opts?: StartCollectOptions) => {
+    if (!modelConfigured && opts?.mode !== 'agent') {
+      setShowKeylessCollect(true);
+      return;
+    }
+    setShowKeylessCollect(false);
+    await startCollect(opts);
+  };
   if (!availableEngines.length) {
     const langLabel = t(
       activeLanguage === 'en'
         ? 'overview.targetLangEnLabel'
         : 'overview.targetLangZhLabel',
     );
-    const copyCollectCommand = () => {
-      if (typeof navigator !== 'undefined' && navigator.clipboard) {
-        void navigator.clipboard.writeText(collectCommand).then(() => {
-          setCopiedCmd(true);
-          setTimeout(() => setCopiedCmd(false), 2400);
-        });
-      }
-    };
     return (
       <OverviewEmptyState
         batch={batch}
@@ -400,12 +416,14 @@ export default function ProjectOverview({
         stopCollect={stopCollect}
         startingCollect={startingCollect}
         resumeCollect={resumeCollect}
-        startCollect={startCollect}
+        startCollect={handleStartCollect}
         collectCommand={collectCommand}
         copyCollectCommand={copyCollectCommand}
         copiedCmd={copiedCmd}
         project={project}
         activeLanguage={activeLanguage}
+        modelConfigured={modelConfigured}
+        onOpenSettings={onOpenSettings}
       />
     );
   }
@@ -506,10 +524,23 @@ export default function ProjectOverview({
         startingCollect={startingCollect}
         collectJob={collectJob}
         selectedEngine={selectedEngine}
-        startCollect={startCollect}
+        startCollect={handleStartCollect}
         allPlatforms={allPlatforms}
         onFilters={onFilters}
       />
+
+      {!previewOnly &&
+        !modelConfigured &&
+        showKeylessCollect &&
+        collectJob?.status !== 'running' && (
+          <KeylessCollectPanel
+            collectCommand={agentCollectCommand}
+            copyCollectCommand={copyCollectCommand}
+            copiedCmd={copiedCmd}
+            onOpenSettings={onOpenSettings}
+            onDismiss={() => setShowKeylessCollect(false)}
+          />
+        )}
 
       <OverviewInsightsHero
         batch={batch}
@@ -583,7 +614,7 @@ export default function ProjectOverview({
               unmeasuredConsumerEngines={unmeasuredConsumerEngines}
               startingCollect={startingCollect}
               collectJob={collectJob}
-              startCollect={startCollect}
+              startCollect={handleStartCollect}
             />
           </section>
 

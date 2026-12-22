@@ -1174,6 +1174,60 @@
   color: #3f3f46;
 }
 
+.pov-keyless-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px solid #e4e4e7;
+  background: #fafafa;
+}
+
+.pov-keyless-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pov-shell .pov-keyless-panel-head strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.pov-shell .pov-keyless-panel-head p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #52525b;
+}
+
+.pov-keyless-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: #71717a;
+  flex-shrink: 0;
+}
+
+.pov-keyless-dismiss:hover {
+  background: #e4e4e7;
+  color: #18181b;
+}
+
+.pov-keyless-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 /* Peec Insights-Style 0-Cost Situation Verdict Hero */
 .pov-insights-hero {
   container: pov-hero / inline-size;

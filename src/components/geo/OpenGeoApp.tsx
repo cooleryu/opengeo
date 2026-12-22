@@ -741,6 +741,8 @@ function OpenGeoAppInner() {
                     onQuestions={() => navigate('question-plan')}
                     onOverview={() => navigate('overview')}
                     onReview={() => navigate('question-plan')}
+                    modelConfigured={data.settings.modelConfigured}
+                    onOpenSettings={openModelSettings}
                     claimReviews={data.claimReviews ?? []}
                     onClaimReview={async (review) => {
                       const result = await act(

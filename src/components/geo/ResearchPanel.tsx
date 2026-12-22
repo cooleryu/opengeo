@@ -11,7 +11,6 @@ import {
   FileText,
   Search,
   X,
-  Library,
 } from 'lucide-react';
 import type {
   ResearchBatch,
@@ -29,7 +28,6 @@ import {
 import {
   RESEARCH_ENGINE_NAMES as names,
   isResearchEngine,
-  isConsumerResearchEngine,
 } from '@/lib/geo/research-engines';
 import './research-workspace.css';
 import './question-detail.css';
@@ -63,6 +61,8 @@ type Props = {
   onRefresh?: () => void;
   onOverview: () => void;
   onReview: () => void;
+  modelConfigured?: boolean;
+  onOpenSettings?: () => void;
   claimReviews?: ClaimReviewRecord[];
   onClaimReview?: (input: ClaimReviewInput) => Promise<void>;
 };
@@ -173,10 +173,8 @@ function Status({ rows }: { rows: ResearchRow[] }) {
 }
 function SourceItem({
   source,
-  assetHref,
 }: {
   source: ResearchSource;
-  assetHref?: string;
 }) {
   const { uiLanguage } = useUiLanguage();
   const isEn = uiLanguage === 'en';
@@ -206,16 +204,6 @@ function SourceItem({
             : ''}
         </small>
       </div>
-      {assetHref && (
-        <a
-          className="rw-asset-link"
-          href={assetHref}
-          aria-label={isEn ? 'View content asset' : '查看内容资产'}
-          title={isEn ? 'View content asset' : '查看内容资产'}
-        >
-          <Library size={16} />
-        </a>
-      )}
     </li>
   );
 }
@@ -323,6 +311,8 @@ export default function ResearchPanel({
   onEvidence,
   onQuestions,
   onRefresh,
+  modelConfigured,
+  onOpenSettings,
 }: Props) {
   const { uiLanguage } = useUiLanguage();
   const isEn = uiLanguage === 'en';
@@ -676,36 +666,6 @@ export default function ResearchPanel({
       url,
     );
   }
-  function assetHref(
-    url: string,
-    engine?: ResearchRow['engine'],
-    row?: ResearchRow,
-  ) {
-    const selectedEngine =
-      engine ?? (filters.engine === 'all' ? undefined : filters.engine);
-    if (!selectedEngine || !isConsumerResearchEngine(selectedEngine))
-      return undefined;
-    return (
-      '/?' +
-      new URLSearchParams({
-        view: 'assets',
-        project: batch.projectId,
-        assetUrl: url,
-        batch: batch.id,
-        ...(row?.observation
-          ? {
-              assetQuestion: row.question.id,
-              observationIndex: String(
-                row.question.observations.indexOf(row.observation),
-              ),
-            }
-          : {}),
-        assetDetail: 'references',
-        language: activeLanguage,
-        engine: selectedEngine,
-      })
-    );
-  }
   function searchQuestions(value: string) {
     setQuery(value);
     const url = new URL(window.location.href);
@@ -844,6 +804,8 @@ export default function ResearchPanel({
             project={project}
             batch={batch}
             filters={filters}
+            modelConfigured={modelConfigured}
+            onOpenSettings={onOpenSettings}
             onFilters={changeFilters}
             onQuestion={openQuestion}
             onQuestions={onQuestions}
@@ -1035,16 +997,6 @@ export default function ResearchPanel({
                     {isEn ? 'Open source page' : '打开来源页面'}{' '}
                     <ArrowUpRight size={14} />
                   </a>
-                  {drawer.rows[0] &&
-                    isConsumerResearchEngine(drawer.rows[0].engine) && (
-                      <a
-                        className="rw-button"
-                        href={assetHref(drawer.source, drawer.rows[0].engine)}
-                      >
-                        <Library size={14} />{' '}
-                        {isEn ? 'View content asset' : '查看内容资产'}
-                      </a>
-                    )}
                 </div>
               )}
               {readPath ? (
@@ -1395,11 +1347,6 @@ export default function ResearchPanel({
                                       <SourceItem
                                         key={source.url + index}
                                         source={source}
-                                        assetHref={assetHref(
-                                          source.url,
-                                          row.engine,
-                                          row,
-                                        )}
                                       />
                                     ))}
                                   </ul>
@@ -1419,11 +1366,6 @@ export default function ResearchPanel({
                                               <SourceItem
                                                 key={source.url + index}
                                                 source={source}
-                                                assetHref={assetHref(
-                                                  source.url,
-                                                  row.engine,
-                                                  row,
-                                                )}
                                               />
                                             ))}
                                         </ul>

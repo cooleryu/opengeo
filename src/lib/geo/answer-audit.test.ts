@@ -159,9 +159,34 @@ test('a negative review that leaves out identity counts as absent only when the 
 
 test('an answer naming many competitors keeps the first eight instead of failing the review', async () => {
   const many = Array.from({ length: 11 }, (_, index) => ({ name: `Tool ${index + 1}` }));
-  const record = await review({ ...negative(), recommendedCompetitors: many }, answer({ text: 'Other tools are listed here.', citations: [] }));
+  const prose = `Recommended tools: ${many.map((item) => item.name).join(', ')}.`;
+  const record = await review({ ...negative(), recommendedCompetitors: many }, answer({ text: prose, citations: [] }));
   assert.equal(record.analysisStatus, 'complete');
   assert.equal(record.recommendedCompetitors?.length, 8);
+});
+
+test('model review strips hallucinated competitors and invented URLs absent from captured evidence', async () => {
+  const collected = answer({
+    text: 'Popular alternatives include RivalAlpha and RivalBeta for teams comparing tools.',
+    citations: [{ url: 'https://rivalalpha.example/docs', title: 'RivalAlpha Docs' }],
+    sources: [],
+  });
+  const record = await review(
+    {
+      ...negative(),
+      recommendedCompetitors: [
+        { name: 'RivalAlpha', url: 'https://rivalalpha.example/docs' },
+        { name: 'RivalBeta', url: 'https://invented-beta.example/' },
+        { name: 'HallucinatedTool', url: 'https://hallucinated.example/' },
+      ],
+    },
+    collected,
+  );
+  assert.equal(record.analysisStatus, 'complete');
+  assert.deepEqual(record.recommendedCompetitors, [
+    { name: 'RivalAlpha', url: 'https://rivalalpha.example/docs' },
+    { name: 'RivalBeta' },
+  ]);
 });
 
 test('a malformed review reply is asked once more, and a second malformed reply stays unknown', async () => {
@@ -716,6 +741,7 @@ test('single-pass answer audit persists sanitized AI-extracted recommendedCompet
   const collected = answer({
     text: 'Top alternatives include Otterly AI and Profound for AI visibility tracking.',
     citations: [],
+    sources: [{ url: 'https://tryprofound.com/', title: 'Profound' }],
   });
   const saved = await review(
     {

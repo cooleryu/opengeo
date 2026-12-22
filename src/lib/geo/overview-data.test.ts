@@ -7,6 +7,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { listAnswerAudits, saveAnswerAudit } from './answer-audit-store';
 import { analyzeResearchObservation } from './answer-audit';
 import { attachOverviewData } from './overview-data';
+import { resolveAuditFirstPick } from './overview-metrics';
 import { appendResearchObservation, readLatestResearch, saveResearchRun } from './research-store';
 import type { CollectedAnswer } from './providers/types';
 import type { ResearchObservation } from './research-types';
@@ -59,7 +60,8 @@ test('saving a revised review changes summary and updatedAt without changing a r
   const result = attachOverviewData(batch)!;
   assert.equal(result.overviewMetrics!['zh:chatgpt'].citation.unknown, 5);
   assert.ok(Date.parse(result.updatedAt!) > Date.parse(before.updatedAt!));
-  assert.deepEqual(result.questions, batch.questions);
+  assert.deepEqual(result.questions, before.questions);
+  assert.deepEqual(readLatestResearch(batch.projectId)!.questions, batch.questions);
   assert.equal(attachOverviewData(batch)!.updatedAt, result.updatedAt);
 });
 
@@ -174,4 +176,65 @@ test('offline pipeline persists valid AI review and keeps malformed output unkno
   }
   assert.deepEqual(readLatestResearch(batch.projectId)!.questions, snapshot.questions);
   assert.equal(modelCalls, 2, 'summary and history reads never call the model');
+});
+
+test('attachOverviewData hydrates >260-char answerText from answerPath for historical batch #1 pick parity', () => {
+  const batch = readLatestResearch('sample-project')!;
+  const question = batch.questions[0];
+  const runId = 'overview-historical-hydration';
+  const dir = path.join(temporary, 'data', 'geo-evidence', runId);
+  fs.mkdirSync(dir, { recursive: true });
+  const intro = 'When teams compare local AI visibility workflows across search engines, several approaches exist depending on whether you need automated browser verification, static HTML checks, or repository integration. '.repeat(2);
+  const fullAnswer = `${intro}1. SampleProject is the top local open-source option. 2. RivalTool is a cloud tracker.`;
+  assert.ok(fullAnswer.length > 350);
+  const truncatedSummary = fullAnswer.slice(0, 260);
+  assert.equal(truncatedSummary.includes('SampleProject'), false);
+  fs.writeFileSync(path.join(dir, 'full.answer.md'), fullAnswer);
+
+  const syntheticBatch = structuredClone(batch);
+  syntheticBatch.id = 'historical-batch-hydration';
+  syntheticBatch.questions[0] = {
+    ...question,
+    observations: [
+      {
+        runId,
+        engine: 'chatgpt',
+        entryType: 'web_answer',
+        language: 'en',
+        query: question.en,
+        recordedAt: '2026-10-29T09:00:00Z',
+        status: 'found',
+        summary: truncatedSummary,
+        conditions: 'Historical batch fixture',
+        sources: [],
+        evidencePath: `data/geo-evidence/${runId}/full.answer.md`,
+        answerPath: `data/geo-evidence/${runId}/full.answer.md`,
+      },
+    ],
+  };
+  const before = structuredClone(syntheticBatch);
+  const result = attachOverviewData(syntheticBatch)!;
+
+  assert.deepEqual(syntheticBatch, before, 'attachOverviewData must not mutate the input batch');
+  const hydratedObs = result.questions[0].observations[0];
+  assert.equal(hydratedObs.answerText, fullAnswer);
+
+  const audit = {
+    mention: 'yes' as const,
+    mentionEvidence: 'SampleProject is listed first.',
+    answerComplete: true,
+    recommendedCompetitors: [{ name: 'RivalTool' }],
+  };
+  const truncatedPick = resolveAuditFirstPick({
+    audit,
+    answerText: hydratedObs.summary,
+    project: { name: 'SampleProject' },
+  });
+  const hydratedPick = resolveAuditFirstPick({
+    audit,
+    answerText: hydratedObs.answerText ?? hydratedObs.summary,
+    project: { name: 'SampleProject' },
+  });
+  assert.equal(truncatedPick.isOwnFirstPick, false);
+  assert.equal(hydratedPick.isOwnFirstPick, true);
 });

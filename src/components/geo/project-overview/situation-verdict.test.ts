@@ -47,6 +47,6 @@ test('brand-only verdict labels non-branded denominator as answers rather than p
 
   assert.equal(
     verdict.headline,
-    'Visible on brand searches only — 0/8 non-branded answers',
+    'Visible on brand searches only: 0/8 non-branded answers',
   );
 });

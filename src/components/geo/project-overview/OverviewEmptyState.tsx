@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, ArrowRight, Check, Copy, Loader2, Play, RefreshCw, Terminal } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, Copy, Loader2, Play, RefreshCw, Settings, Terminal, X } from 'lucide-react';
 import type { StartCollectOptions } from '@/components/geo/project-overview/useBrowserCollect';
 import type { BrowserCollectJobSnapshot } from '@/lib/geo/browser-collect-types';
 import { CONSUMER_RESEARCH_ENGINES } from '@/lib/geo/research-engines';
@@ -10,6 +10,72 @@ import type { GeoProject } from '@/lib/geo/types';
 import { useUiLanguage } from '../UiLanguageContext';
 import { categoryMessageKeys } from './overview-format';
 import { OverviewCollectStatus } from './OverviewCollectStatus';
+
+export function KeylessCollectPanel({
+  collectCommand,
+  copyCollectCommand,
+  copiedCmd,
+  onOpenSettings,
+  onDismiss,
+}: {
+  collectCommand: string;
+  copyCollectCommand: () => void;
+  copiedCmd: boolean;
+  onOpenSettings?: () => void;
+  onDismiss?: () => void;
+}) {
+  const { t } = useUiLanguage();
+  return (
+    <div
+      className="pov-keyless-panel"
+      role={onDismiss ? 'region' : undefined}
+      aria-label={onDismiss ? t('overview.keylessCollectTitle') : undefined}
+    >
+      <div className="pov-keyless-panel-head">
+        <div>
+          <strong>{t('overview.keylessCollectTitle')}</strong>
+          <p>{t('overview.keylessCollectDesc')}</p>
+        </div>
+        {onDismiss && (
+          <button
+            type="button"
+            className="pov-keyless-dismiss"
+            aria-label={t('overview.dismissHint')}
+            onClick={onDismiss}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <div className="pov-command-box">
+        <div className="pov-command-code">
+          <Terminal size={15} aria-hidden="true" />
+          <code>{collectCommand}</code>
+        </div>
+        <button
+          type="button"
+          className="pov-secondary-btn"
+          onClick={copyCollectCommand}
+        >
+          {copiedCmd ? <Check size={14} /> : <Copy size={14} />}
+          {copiedCmd ? t('overview.copiedCommand') : t('overview.copyCommand')}
+        </button>
+      </div>
+      {onOpenSettings && (
+        <div className="pov-keyless-actions">
+          <button
+            type="button"
+            className="pov-inline-link"
+            onClick={onOpenSettings}
+          >
+            <Settings size={14} aria-hidden="true" />
+            {t('overview.connectModelSettings')}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 type OverviewEmptyStateProps = {
   batch: ResearchBatch;
@@ -26,6 +92,8 @@ type OverviewEmptyStateProps = {
   copiedCmd: boolean;
   project: (Pick<GeoProject, 'siteUrl' | 'repositoryUrl' | 'targetLanguage'> & { name?: string }) | undefined;
   activeLanguage: 'en' | 'zh';
+  modelConfigured?: boolean;
+  onOpenSettings?: () => void;
 };
 
 export function OverviewEmptyState({
@@ -43,6 +111,8 @@ export function OverviewEmptyState({
   copiedCmd,
   project,
   activeLanguage,
+  modelConfigured = true,
+  onOpenSettings,
 }: OverviewEmptyStateProps) {
   const { t } = useUiLanguage();
   const askable = batch.questions.filter((q) => q.decision === 'search_now' && q[activeLanguage]);
@@ -90,8 +160,8 @@ export function OverviewEmptyState({
         />
         {collectJob?.status !== 'running' && (collectJob?.status === 'needs_handoff' || Boolean(quickQuestion)) && (
           <>
-            <div className="pov-empty-actions">
-              {collectJob?.status === 'needs_handoff' ? (
+            {collectJob?.status === 'needs_handoff' ? (
+              <div className="pov-empty-actions">
                 <button
                   type="button"
                   className="pov-primary-btn"
@@ -101,8 +171,17 @@ export function OverviewEmptyState({
                   <RefreshCw size={15} />
                   {t('overview.resumeCollectBtn')}
                 </button>
-              ) : (
-                <>
+              </div>
+            ) : !modelConfigured ? (
+              <KeylessCollectPanel
+                collectCommand={collectCommand}
+                copyCollectCommand={copyCollectCommand}
+                copiedCmd={copiedCmd}
+                onOpenSettings={onOpenSettings}
+              />
+            ) : (
+              <>
+                <div className="pov-empty-actions">
                   <div className="pov-empty-action">
                     <button
                       type="button"
@@ -139,31 +218,33 @@ export function OverviewEmptyState({
                       {t('overview.fullRoundHint', { minutes: fullRoundMinutes })}
                     </span>
                   </div>
-                </>
-              )}
-            </div>
-            <p className="pov-empty-note">{t('overview.collectCallsNote')}</p>
+                </div>
+                <p className="pov-empty-note">{t('overview.collectCallsNote')}</p>
+              </>
+            )}
           </>
         )}
-        <details className="pov-cli-fallback">
-          <summary>{t('overview.cliFallbackSummary')}</summary>
-          <div className="pov-command-box">
-            <div className="pov-command-code">
-              <Terminal size={15} aria-hidden="true" />
-              <code>{collectCommand}</code>
+        {modelConfigured && (
+          <details className="pov-cli-fallback">
+            <summary>{t('overview.cliFallbackSummary')}</summary>
+            <div className="pov-command-box">
+              <div className="pov-command-code">
+                <Terminal size={15} aria-hidden="true" />
+                <code>{collectCommand}</code>
+              </div>
+              <button
+                type="button"
+                className="pov-secondary-btn"
+                onClick={copyCollectCommand}
+              >
+                {copiedCmd ? <Check size={14} /> : <Copy size={14} />}
+                {copiedCmd
+                  ? t('overview.copiedCommand')
+                  : t('overview.copyCommand')}
+              </button>
             </div>
-            <button
-              type="button"
-              className="pov-secondary-btn"
-              onClick={copyCollectCommand}
-            >
-              {copiedCmd ? <Check size={14} /> : <Copy size={14} />}
-              {copiedCmd
-                ? t('overview.copiedCommand')
-                : t('overview.copyCommand')}
-            </button>
-          </div>
-        </details>
+          </details>
+        )}
         {batch.questions.length > 0 && (
           <ol className="pov-empty-questions">
             {batch.questions.slice(0, 8).map((q) => (

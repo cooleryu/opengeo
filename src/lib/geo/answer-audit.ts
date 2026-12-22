@@ -259,6 +259,7 @@ export async function analyzeResearchObservation(
               result.recommendedCompetitors,
               seed,
               identity,
+              answer,
             );
             audit = {
               ...base, reviewedAt: new Date().toISOString(), method: 'model',
