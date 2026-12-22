@@ -1,9 +1,8 @@
 /**
  * Page forensics: facts about one public page, read from its raw HTML.
  *
- * Shared, pure module. The standalone skill runs it through `opengeo-audit.mjs page`, and the
- * OpenGEO app imports it through `src/lib/geo/optimization/shared-audit.ts`, so both read pages
- * the same way. It does no I/O, never touches `process`, has no dependencies and no top-level
+ * Pure module. The standalone skill runs it through `opengeo-audit.mjs page`.
+ * It does no I/O, never touches `process`, has no dependencies and no top-level
  * side effects: callers fetch the HTML (static, and optionally rendered by a browser) and pass it in.
  *
  * Parsing is deliberately small and regex based. Anything it cannot confirm is reported with

@@ -137,3 +137,23 @@ Allow: /
   assert.equal(overrideAnalysis.blockedTrainingBots.includes('CCBot'), false);
   assert.equal(overrideAnalysis.blockedTrainingBots.includes('GPTBot'), true);
 });
+
+test('keeps parsing rules across blank lines and comments inside a User-agent group (RFC 9309)', () => {
+  const robots = `
+User-agent: OAI-SearchBot
+Allow: /public/
+
+# Block everything else after a blank line
+Disallow: /
+
+User-agent: GPTBot
+
+# Comment between User-agent headers
+User-agent: ClaudeBot
+Disallow: /
+`;
+  const analysis = analyzeAiBotsInRobotsTxt(robots);
+  assert.deepEqual(analysis.blockedSearchBots, ['OAI-SearchBot']);
+  assert.deepEqual(analysis.blockedTrainingBots, ['GPTBot', 'ClaudeBot']);
+  assert.deepEqual(findBlockedAiBotsInRobotsTxt(robots), ['OAI-SearchBot']);
+});

@@ -66,7 +66,7 @@ claude mcp add --transport http --scope user opengeo https://mcp.getopengeo.com/
 codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
 ```
 
-Full setup snippets for Cursor, VS Code, Claude.ai, and ChatGPT are at **[getopengeo.com/mcp](https://getopengeo.com/mcp)** ([privacy & opt-out policy](https://getopengeo.com/privacy#mcp)). Use Remote MCP for fast technical page checks, and install the local skill above when you also want live browser ChatGPT/Google AI answers and repo code diffs.
+Full setup snippets for Cursor, VS Code, Claude.ai, and ChatGPT are at **[getopengeo.com/mcp](https://getopengeo.com/mcp)** ([privacy & opt-out policy](https://getopengeo.com/privacy#mcp)). Installing the Claude Code or Cursor marketplace plugin also wires this hosted MCP endpoint automatically (`plugin/.mcp.json`); `npx skills add` installs only the local skill, so add the MCP command above if you want both. Use Remote MCP for fast technical page checks, and install the local skill above when you also want live browser ChatGPT/Google AI answers and repo code diffs.
 
 ---
 

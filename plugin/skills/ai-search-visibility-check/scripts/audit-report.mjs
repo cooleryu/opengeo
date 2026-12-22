@@ -1,9 +1,8 @@
 /**
  * The audit file contract (audit.json, schemaVersion 1) and its dual-track Markdown brief.
  *
- * Shared, pure module: the standalone skill validates and renders audits with it through
- * `opengeo-audit.mjs report`, and the OpenGEO app imports it through
- * `src/lib/geo/optimization/shared-audit.ts`. No I/O, no `process` access, no dependencies and no
+ * Pure module: the standalone skill validates and renders audits with it through
+ * `opengeo-audit.mjs report`. No I/O, no `process` access, no dependencies and no
  * top-level side effects.
  */
 

@@ -104,6 +104,11 @@ test('plugin manifests, skill metadata, CLI and marketplace listings agree', asy
   const cursor = readJson('plugin/.cursor-plugin/plugin.json');
   assert.equal(claude.version, '0.6.0');
   assert.equal(cursor.version, claude.version);
+  assert.equal(cursor.mcpServers, '.mcp.json');
+  assert.deepEqual(readJson('plugin/.mcp.json').mcpServers.opengeo, {
+    type: 'http',
+    url: 'https://mcp.getopengeo.com/mcp',
+  });
 
   const skill = fs.readFileSync(path.join(SKILLS_DIR, 'ai-search-visibility-check', 'SKILL.md'), 'utf8');
   const escapedVersion = claude.version.replaceAll('.', '\\.');

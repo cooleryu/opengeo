@@ -6,8 +6,6 @@
  *            --cdp-url is given) and print its page-check facts as JSON.
  *   report   Validate an audit.json and render the dual-track brief.
  *   critic   Print the zero-context critic checklist (references/critic.md).
- *   context  Read audit context from a local OpenGEO app (http://127.0.0.1 only).
- *   submit   Send a validated audit.json to a local OpenGEO app (http://127.0.0.1 only).
  *
  * Sibling modules and references are resolved from this file's own URL, so it runs from any
  * working directory. Fetched pages are untrusted data: nothing here follows instructions in them.
@@ -65,7 +63,6 @@ const MAX_REDIRECTS = 4;
 const FETCH_TIMEOUT_MS = 15_000;
 const GITHUB_TIMEOUT_MS = 8_000;
 const ROBOTS_TIMEOUT_MS = 5_000;
-const APP_TIMEOUT_MS = 30_000;
 const RENDER_MAX_WAIT_MS = 20_000;
 const RENDER_QUIET_MS = 1_500;
 const BLOCKED_STATUSES = new Set([401, 403, 429, 503]);
@@ -78,8 +75,6 @@ const COMMANDS = {
   diff: { values: ['before', 'after', 'format', 'out'], repeat: [], flags: [] },
   report: { values: ['file', 'format'], repeat: ['rival'], flags: [] },
   critic: { values: ['format'], repeat: [], flags: [] },
-  context: { values: ['project', 'asset', 'base', 'out'], repeat: [], flags: [] },
-  submit: { values: ['project', 'asset', 'file', 'base'], repeat: [], flags: [] },
   status: { values: ['project', 'base'], repeat: [], flags: [] },
   ui: { values: ['project', 'view', 'base'], repeat: [], flags: [] },
   init: { values: ['file', 'base'], repeat: [], flags: [] },
@@ -1197,76 +1192,6 @@ export function assertLoopbackAppBase(value = DEFAULT_APP_BASE) {
   return parsed.origin;
 }
 
-async function readAppResponse(res) {
-  const text = await res.text();
-  try {
-    return JSON.parse(text);
-  } catch {
-    return { ok: false, status: res.status, error: text.slice(0, 2000) || `HTTP ${res.status}` };
-  }
-}
-
-async function commandContext(options) {
-  const base = assertLoopbackAppBase(options.base ?? DEFAULT_APP_BASE);
-  const endpoint = new URL('/api/geo/optimization', base);
-  endpoint.searchParams.set('action', 'agent_audit_context');
-  endpoint.searchParams.set('project', requireOption(options.project, '--project'));
-  if (options.asset) endpoint.searchParams.set('asset', options.asset);
-  const res = await fetch(endpoint, {
-    redirect: 'manual',
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(APP_TIMEOUT_MS),
-  });
-  const body = await readAppResponse(res);
-  const valid = Boolean(res.ok && body && typeof body === 'object' && body.ok === true && Array.isArray(body.measuredAnswers));
-  if (!valid) {
-    printJson(
-      body && typeof body === 'object' && body.ok === false
-        ? body
-        : { ok: false, status: res.status, error: 'Local OpenGEO app did not return a valid agent_audit_context response.' },
-    );
-    return 1;
-  }
-  if (options.out) await writeJson(options.out, body);
-  printJson(body);
-  return 0;
-}
-
-async function commandSubmit(options) {
-  const base = assertLoopbackAppBase(options.base ?? DEFAULT_APP_BASE);
-  const projectId = requireOption(options.project, '--project');
-  const audit = await readJsonFile(requireOption(options.file, '--file'));
-  const validation = validateAudit(audit);
-  if (!validation.ok) {
-    printJson({ ok: false, errors: validation.errors });
-    return 1;
-  }
-  const res = await fetch(new URL('/api/geo/optimization', base), {
-    method: 'POST',
-    redirect: 'manual',
-    headers: { Origin: base, 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({
-      action: 'import_agent_audit',
-      projectId,
-      ...(options.asset ? { targetAssetId: options.asset } : {}),
-      audit,
-    }),
-    signal: AbortSignal.timeout(APP_TIMEOUT_MS),
-  });
-  const body = await readAppResponse(res);
-  const valid = Boolean(res.ok && body && typeof body === 'object' && body.ok === true && typeof body.auditId === 'string');
-  if (!valid) {
-    printJson(
-      body && typeof body === 'object' && body.ok === false
-        ? body
-        : { ok: false, status: res.status, error: 'Local OpenGEO app did not return a valid import_agent_audit response.' },
-    );
-    return 1;
-  }
-  printJson(body);
-  return 0;
-}
-
 export async function runAuditCli(argv, deps = {}) {
   const { command, subcommand, options } = parseAuditArgs(argv);
   const base = () => assertLoopbackAppBase(options.base ?? DEFAULT_APP_BASE);
@@ -1283,10 +1208,6 @@ export async function runAuditCli(argv, deps = {}) {
       return commandReport(options);
     case 'critic':
       return commandCritic(options);
-    case 'context':
-      return commandContext(options);
-    case 'submit':
-      return commandSubmit(options);
     case 'status':
       return runStatusCommand({ base: base(), projectId: options.project, printJson });
     case 'ui':

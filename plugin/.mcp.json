@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "opengeo": {
+      "type": "http",
+      "url": "https://mcp.getopengeo.com/mcp"
+    }
+  }
+}

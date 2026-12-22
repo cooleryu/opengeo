@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -489,92 +488,25 @@ test('opengeo-audit.mjs report and critic work from a directory outside the repo
   }
 });
 
-test('opengeo-audit.mjs context and submit only talk to 127.0.0.1 and send the local-request headers', async () => {
-  const received = [];
-  let nextStatus = 201;
-  const server = http.createServer((req, res) => {
-    let body = '';
-    req.on('data', (chunk) => {
-      body += chunk;
-    });
-    req.on('end', () => {
-      received.push({ method: req.method, url: req.url, headers: req.headers, body });
-      res.writeHead(nextStatus, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: nextStatus < 300, auditId: 'audit-1', measuredAnswers: [] }));
-    });
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const { dir, file } = await writeTempAudit(sampleAudit());
-  try {
-    const submitted = await runCli(['submit', '--project', 'demo', '--file', file, '--base', base]);
-    assert.equal(submitted.code, 0, submitted.stderr);
-    assert.equal(JSON.parse(submitted.stdout).auditId, 'audit-1');
-    const post = received.at(-1);
-    assert.equal(post.method, 'POST');
-    assert.equal(post.url, '/api/geo/optimization');
-    assert.equal(post.headers.origin, base);
-    assert.match(post.headers['content-type'], /^application\/json/);
-    const payload = JSON.parse(post.body);
-    assert.equal(payload.action, 'import_agent_audit');
-    assert.equal(payload.projectId, 'demo');
-    assert.equal(payload.audit.schemaVersion, 1);
-    assert.equal('targetAssetId' in payload, false);
-
-    const named = await runCli(['submit', '--project', 'demo', '--asset', 'home', '--file', file, '--base', base]);
-    assert.equal(named.code, 0, named.stderr);
-    assert.equal(JSON.parse(received.at(-1).body).targetAssetId, 'home');
-
-    nextStatus = 409;
-    const rejected = await runCli(['submit', '--project', 'demo', '--file', file, '--base', base]);
-    assert.equal(rejected.code, 1);
-    assert.equal(JSON.parse(rejected.stdout).ok, false);
-
-    nextStatus = 200;
-    const out = path.join(dir, 'context.json');
-    const context = await runCli(['context', '--project', 'demo', '--asset', 'home', '--base', base, '--out', out]);
-    assert.equal(context.code, 0, context.stderr);
-    assert.equal(received.at(-1).method, 'GET');
-    assert.equal(received.at(-1).url, '/api/geo/optimization?action=agent_audit_context&project=demo&asset=home');
-    assert.equal(JSON.parse(await fs.readFile(out, 'utf8')).auditId, 'audit-1');
-
-    const before = received.length;
-    await fs.writeFile(file, JSON.stringify({ ...sampleAudit(), findings: 'none' }), 'utf8');
-    const invalid = await runCli(['submit', '--project', 'demo', '--file', file, '--base', base]);
-    assert.equal(invalid.code, 1);
-    assert.equal(received.length, before, 'an invalid audit is never sent');
-
-    for (const bad of ['http://localhost:4327', 'https://127.0.0.1:4327', 'http://127.0.0.1.example.com:4327', `${base}/api`]) {
-      const refused = await runCli(['context', '--project', 'demo', '--base', bad]);
-      assert.equal(refused.code, 2, `${bad} must be refused`);
-    }
-    assert.equal(received.length, before);
-
-    const privatePage = await runCli(['page', '--url', 'http://192.168.1.1/']);
-    assert.equal(privatePage.code, 1);
-    assert.match(JSON.parse(privatePage.stdout).error, /private or local address/);
-
-    // Incompatible HTTP 200 HTML/JSON must fail with exit 1 and never write --out.
-    const badServer = http.createServer((_req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end('<html>not json</html>');
-    });
-    await new Promise((resolve) => badServer.listen(0, '127.0.0.1', resolve));
-    const badBase = `http://127.0.0.1:${badServer.address().port}`;
-    const badOut = path.join(dir, 'should-not-exist.json');
-    try {
-      const badCtx = await runCli(['context', '--project', 'demo', '--base', badBase, '--out', badOut]);
-      assert.equal(badCtx.code, 1);
-      await assert.rejects(fs.access(badOut));
-      const badSub = await runCli(['submit', '--project', 'demo', '--file', file, '--base', badBase]);
-      assert.equal(badSub.code, 1);
-    } finally {
-      badServer.close();
-    }
-  } finally {
-    server.close();
-    await fs.rm(dir, { recursive: true, force: true });
+test('opengeo-audit.mjs rejects removed commands, non-loopback app bases and private pages', async () => {
+  for (const removed of ['context', 'submit']) {
+    const result = await runCli([removed, '--project', 'demo']);
+    assert.equal(result.code, 2, `${removed} must be an unknown command`);
   }
+
+  for (const bad of [
+    'http://localhost:4327',
+    'https://127.0.0.1:4327',
+    'http://127.0.0.1.example.com:4327',
+    'http://127.0.0.1:4327/api',
+  ]) {
+    const refused = await runCli(['status', '--base', bad]);
+    assert.equal(refused.code, 2, `${bad} must be refused`);
+  }
+
+  const privatePage = await runCli(['page', '--url', 'http://192.168.1.1/']);
+  assert.equal(privatePage.code, 1);
+  assert.match(JSON.parse(privatePage.stdout).error, /private or local address/);
 });
 
 test('security and edge-case regressions: CDP egress, forensics accuracy, strict audit validation and verbatim fences', async () => {

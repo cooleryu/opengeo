@@ -20,5 +20,6 @@
     "chatgpt",
     "google-ai-overviews",
     "seo"
-  ]
+  ],
+  "mcpServers": ".mcp.json"
 }

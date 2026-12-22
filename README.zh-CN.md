@@ -66,7 +66,7 @@ claude mcp add --transport http --scope user opengeo https://mcp.getopengeo.com/
 codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
 ```
 
-Cursor、VS Code、Claude.ai 与 ChatGPT 的一键配置见 **[getopengeo.com/mcp](https://getopengeo.com/mcp?lang=zh)**（[隐私与站长屏蔽说明](https://getopengeo.com/privacy?lang=zh#mcp)）。需要快速做网页技术体检用远程 MCP，需要跑真实浏览器 ChatGPT / Google AI 回答并改代码库时再装上方本地技能插件。
+Cursor、VS Code、Claude.ai 与 ChatGPT 的一键配置见 **[getopengeo.com/mcp](https://getopengeo.com/mcp?lang=zh)**（[隐私与站长屏蔽说明](https://getopengeo.com/privacy?lang=zh#mcp)）。通过 Claude Code 或 Cursor 插件市场安装 OpenGEO 插件时会自动挂载此托管 MCP 端点（`plugin/.mcp.json`）；`npx skills add` 仅安装本地技能文件，如需同时使用远程 MCP 请运行上方命令。需要快速做网页技术体检用远程 MCP，需要跑真实浏览器 ChatGPT / Google AI 回答并改代码库时再装上方本地技能插件。
 
 ---
 

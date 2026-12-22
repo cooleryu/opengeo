@@ -107,14 +107,7 @@ function parseRobotsGroups(robotsContent: string): RobotsGroup[] {
 
   for (const rawLine of lines) {
     const line = rawLine.replace(/#.*$/, '').trim();
-    if (!line) {
-      if (current && seenRuleDirective) {
-        groups.push(current);
-        current = null;
-        seenRuleDirective = false;
-      }
-      continue;
-    }
+    if (!line) continue;
     const colon = line.indexOf(':');
     if (colon <= 0) continue;
     const field = line.slice(0, colon).trim().toLowerCase();
