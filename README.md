@@ -42,10 +42,10 @@ npx skills add cooleryu/opengeo
 > [!TIP]
 > Runs locally in a separate clean browser window. Never touches your personal Chrome profile or edits your code without asking.
 
-https://github.com/user-attachments/assets/73bf95dc-e93f-4f1c-8d07-588ce31d07ad
+https://github.com/user-attachments/assets/bf22f895-c291-4561-8560-23029a004225
 
 <p align="center">
-  <em>42-second walkthrough of OpenGEO (live check, blind spots, free MCP repo fix, and live re-check)</em>
+  <em>39-second walkthrough of OpenGEO (live check, blind spots, free MCP repo fix, and live re-check)</em>
 </p>
 
 ---
