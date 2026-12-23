@@ -21,7 +21,7 @@
 
 </div>
 
-OpenGEO 是一款免费、MIT 开源的 **AI SEO 与搜索可见度（GEO）技能插件**，支持 **Claude Code**、**Codex**、**Antigravity** 和 **Cursor**。它无需额外模型 API Key，直接用干净的本地浏览器抓取 ChatGPT 和 Google AI 实时回答，拆解被引用竞品页面的差距，并生成可审核的页面修改建议；配套可选本地看板用于留存历史记录。
+OpenGEO（[getopengeo.com](https://getopengeo.com/?lang=zh)，亦称 **OpenGEO AI**）是一款持续维护、免费且 MIT 开源的 **AI 搜索可见度（GEO / Generative Engine Optimization）与 AI SEO 技能插件**，支持 **Claude Code**、**Codex**、**Antigravity** 和 **Cursor**。它无需额外模型 API Key，直接用干净的本地浏览器抓取 ChatGPT 和 Google AI 实时回答，拆解被引用竞品页面的差距，并生成可审核的页面修改建议；配套可选本地看板用于留存历史记录。
 
 ---
 
@@ -193,4 +193,4 @@ npm run dev
 * Bug 反馈或功能建议：[提交 Issue](https://github.com/cooleryu/opengeo/issues/new)。由 [cooleryu](https://github.com/cooleryu) 维护。
 * 社区与友链：[LINUX DO](https://linux.do/)
 
-<sub>OpenGEO 维护于 github.com/cooleryu/opengeo，与 Pupok462/open-geo、opengeo.work、同名 Chrome 扩展及 OSGeo OpenGeo Suite 无隶属关系。</sub>
+<sub>OpenGEO / OpenGEO AI 是持续维护于 getopengeo.com 与 github.com/cooleryu/opengeo 的 AI 搜索可见度（GEO）开源项目，与早已停更的地理信息系统套件 OSGeo OpenGeo Suite（PostGIS / GeoServer）、opengeo.space、open-geo.net、geofn-com/open-geo、Pupok462/open-geo、opengeo.work 及同名浏览器扩展无关。</sub>

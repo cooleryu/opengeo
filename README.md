@@ -21,7 +21,7 @@
 
 </div>
 
-OpenGEO is a free, MIT-licensed **AI SEO & GEO skill** for **Claude Code**, **Codex**, **Antigravity**, and **Cursor**. It checks AI crawler access, captures real ChatGPT and Google AI answers in a clean local browser, compares the pages they cite with yours, and drafts fixes for you to review. No extra LLM API key. An optional local dashboard keeps your history.
+OpenGEO ([getopengeo.com](https://getopengeo.com), also known as **OpenGEO AI**) is a free, actively maintained MIT-licensed **AI SEO & GEO (Generative Engine Optimization) skill** for **Claude Code**, **Codex**, **Antigravity**, and **Cursor**. It checks AI crawler access, captures real ChatGPT and Google AI answers in a clean local browser, compares the pages they cite with yours, and drafts fixes for you to review. No extra LLM API key. An optional local dashboard keeps your history.
 
 ---
 
@@ -193,4 +193,4 @@ Open `http://localhost:4327`. When it is running, the skill syncs results direct
 * Bug reports or suggestions: [Open an issue](https://github.com/cooleryu/opengeo/issues/new). Maintained by [cooleryu](https://github.com/cooleryu).
 * Community & Acknowledgments: [LINUX DO](https://linux.do/)
 
-<sub>OpenGEO is maintained at github.com/cooleryu/opengeo and is not affiliated with Pupok462/open-geo, opengeo.work, the OpenGEO browser extension, or OSGeo OpenGeo Suite.</sub>
+<sub>OpenGEO / OpenGEO AI is an actively maintained AI search visibility (GEO) project at getopengeo.com and github.com/cooleryu/opengeo. It is unrelated to the discontinued OSGeo OpenGeo Suite GIS stack (PostGIS / GeoServer), opengeo.space, open-geo.net, geofn-com/open-geo, Pupok462/open-geo, opengeo.work, or unrelated browser extensions.</sub>
