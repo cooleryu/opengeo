@@ -601,6 +601,20 @@ test('untrusted HTML edge cases: out-of-range entities, single-pass decoding, tr
   });
   assert.equal(evaluated.checks.find((c) => c.id === 'gh_about_description')?.status, 'fail');
   assert.equal(evaluated.checks.find((c) => c.id === 'gh_license_present')?.status, 'fail');
+  // Rich About descriptions up to GitHub's 350-char cap must pass without an artificial 240-char penalty.
+  const richAbout = evaluateGitHubRepo({
+    parsed: { owner: 'acme', repo: 'tool', slug: 'acme/tool', canonicalUrl: 'https://github.com/acme/tool' },
+    metadata: {
+      ...parsed.metadata,
+      description:
+        'OpenGEO (getopengeo.com): Free, open-source (MIT) AI SEO & GEO skill for Claude Code, Codex, Antigravity & Cursor. Tracks AI search visibility from real ChatGPT & Google AI Overviews answers in a local browser (no extra API key), splits brand mentions from site citations, drafts edits from cited rival pages, and verifies fixes.',
+    },
+    readmeText: parsed.readmeText,
+    hasRelease: true,
+    latestReleaseTag: 'v0.6.0',
+    source: 'github_api',
+  });
+  assert.equal(richAbout.checks.find((c) => c.id === 'gh_about_description')?.status, 'pass');
   // Untrusted homepage URL must be single-quoted for POSIX shells so $(id) and $USER never expand.
   assert.equal(
     evaluated.nextStepSiteCheck,

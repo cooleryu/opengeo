@@ -826,9 +826,9 @@ export function evaluateGitHubRepo({
 
   const checks = [];
 
-  // 1. GitHub About description
+  // 1. GitHub About description (GitHub enforces its own 350-char limit; only reject empty, repo-name-only, or thin copy)
   const descSameAsName = description.toLowerCase() === parsed.repo.toLowerCase();
-  const descPass = description.length >= 35 && description.length <= 240 && !descSameAsName;
+  const descPass = description.length >= 35 && !descSameAsName;
   checks.push({
     id: 'gh_about_description',
     label: 'About description',
@@ -839,12 +839,10 @@ export function evaluateGitHubRepo({
         ? `Description only repeats the repository name ("${description}").`
         : description.length < 35
           ? `Description is too short (${description.length} chars): "${capText(description, 100)}".`
-          : description.length > 240
-            ? `Description is long (${description.length} chars; keep under 240 chars for crisp search snippets).`
-            : `${description.length} chars: "${capText(description, 120)}"`,
+          : `${description.length} chars: "${capText(description, 120)}"`,
     recommendation: descPass
       ? null
-      : 'Write a 1-sentence plain-English GitHub About description (35-240 chars) naming the category, target user, and key differentiator.',
+      : "Write a clear plain-English GitHub About description (at least 35 chars, up to GitHub's 350-char limit) naming the category, target user, and key differentiator.",
   });
 
   // 2. GitHub Topics completeness
