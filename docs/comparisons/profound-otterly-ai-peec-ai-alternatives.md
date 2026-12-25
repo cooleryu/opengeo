@@ -104,7 +104,7 @@ npx skills add cooleryu/opengeo
 ```
 
 - **The whole workflow is open source.** Crawler and static HTML checks, capture, mention and link scoring, rival page comparison, and page diffs all ship in the MIT skill.
-- **It runs in your coding agent.** Claude Code, Codex, Antigravity, Cursor, or any agent with Node.js 22+. No extra LLM API key. Optional Node.js 24 dashboard at `http://localhost:4327`.
+- **It runs in your coding agent.** Claude Code, Codex, Antigravity, Cursor, or any agent with Node.js 22+. No extra LLM API key. Optional Node.js 24 dashboard at `http://127.0.0.1:4327`.
 - **Capture connects to fixes.** An isolated browser profile captures ChatGPT Temporary Chat and Google AI Overviews (not AI Mode). Unsupported edits get dropped, diffs land in your repo, and `verify` and `diff` re-test after deploy.
 - **You can start without installing.** Free 15-second check at https://getopengeo.com; full Notion audit at https://getopengeo.com/report.
 

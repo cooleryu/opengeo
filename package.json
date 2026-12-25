@@ -1,6 +1,19 @@
 {
   "name": "opengeo",
-  "version": "0.2.0",
+  "version": "0.6.0",
+  "private": true,
+  "description": "Open-source AI search visibility (GEO / AI SEO) agent skill, Remote MCP, and local dashboard for ChatGPT and Google AI Overviews.",
+  "homepage": "https://getopengeo.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cooleryu/opengeo.git"
+  },
+  "bugs": {
+    "url": "https://github.com/cooleryu/opengeo/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "license": "MIT",
   "author": "cooleryu",
   "scripts": {

@@ -100,9 +100,11 @@ test('nothing under plugin/ contains CJK characters', () => {
 });
 
 test('plugin manifests, skill metadata, CLI and marketplace listings agree', async () => {
+  const pkg = readJson('package.json');
   const claude = readJson('plugin/.claude-plugin/plugin.json');
   const cursor = readJson('plugin/.cursor-plugin/plugin.json');
-  assert.equal(claude.version, '0.6.0');
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(claude.version, pkg.version);
   assert.equal(cursor.version, claude.version);
   assert.equal(cursor.mcpServers, '.mcp.json');
   assert.deepEqual(readJson('plugin/.mcp.json').mcpServers.opengeo, {

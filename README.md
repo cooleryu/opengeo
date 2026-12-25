@@ -68,10 +68,6 @@ https://github.com/user-attachments/assets/bf22f895-c291-4561-8560-23029a004225
 
 ## How OpenGEO works
 
-<p align="center">
-  <img src="docs/images/workflow-strip.png" width="100%" alt="Five-step OpenGEO loop: 01 10s Site and Repo Check, 02 Real Browser Answers, 03 3-Metric Scorecard, 04 Rival Diff and 6-Check Critic, 05 Fix, Verify and Re-test." />
-</p>
-
 - **Three separate visibility numbers:** splits **Mentioned** (named in answer text), **#1 Pick** (recommended first ahead of rivals), and **Site Cited** (AI linked directly to your domain). Being named does not mean AI linked to you.
 - **Real browser answers, not API guesses:** captures live **ChatGPT Web** (Temporary Chat) and **Google AI Overviews** in a clean desktop browser and saves the full text and native source URLs locally.
 - **Why rivals won & winnability read:** traces cited winners into 4 concrete moves (neutral directories, rival listicles, comparison pages, or owned niche angle) and flags whether each prompt looks **open** or **settled**.
