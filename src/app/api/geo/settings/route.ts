@@ -11,6 +11,7 @@ const headers = { 'Cache-Control': 'no-store' };
 export async function GET(request: NextRequest) {
   const lang = resolveRequestUiLanguage(request);
   try {
+    requireLocalRequest(request);
     return NextResponse.json(
       { ...getGeoConnectionSettings(), modelConfigured: getGeoModelSettings().modelConfigured },
       { headers },

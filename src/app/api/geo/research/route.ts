@@ -13,6 +13,7 @@ const response = (data: unknown) => NextResponse.json(data, { headers: { 'Cache-
 
 export async function GET(request: NextRequest) {
   try {
+    requireLocalRequest(request);
     let filters;
     try { filters = parseQuestionDetailFilters(request.nextUrl.searchParams); }
     catch (error) { throw new GeoError(error instanceof Error ? error.message : '查询参数无效。', 400); }

@@ -33,11 +33,12 @@ const input = { kind: 'repository', url: 'https://github.com/synthetic/new-proje
 const request = (body: unknown, extra: Record<string, string> = {}) => new NextRequest('http://localhost/api/geo/projects', {
   method: 'POST', headers: { host: '127.0.0.1:4327', origin: 'http://127.0.0.1:4327', 'content-type': 'application/json', ...extra }, body: JSON.stringify(body),
 });
+const read = (query = '') => GET(new NextRequest(`http://127.0.0.1:4327/api/geo/projects${query}`, { headers: { host: '127.0.0.1:4327' } }));
 
 test('empty installations exclude examples and first real project uses its own data directory', async () => {
   process.env.GEO_LOCAL_PROJECTS_DIR = path.join(temporary, 'empty-local-projects');
   assert.deepEqual(readProjectCatalog().ids, []);
-  const initial = await GET(new NextRequest('http://localhost/api/geo/projects'));
+  const initial = await read();
   assert.deepEqual(await initial.json(), { projects: [], hasProjects: false });
   const created = createProjectOnboarding(input);
   assert.equal(created.created, true);
@@ -99,7 +100,7 @@ test('interrupted work becomes failed; explicit retry is idempotent and analysis
   const analysis = { summary: 'Synthetic tested summary', audience: 'Test users', capabilities: ['Declared capability'], unknowns: ['Actual effect unverified'] };
   updateRuntimeProjectSeed(created.project.id, { project: { ...created.project, description: analysis.summary } });
   updateProjectOnboarding(created.project.id, { status: 'ready', message: '已完成', analysis });
-  const response = await GET(new NextRequest(`http://localhost/api/geo/projects?project=${created.project.id}`));
+  const response = await read(`?project=${created.project.id}`);
   const result = await response.json();
   assert.equal(result.project.description, analysis.summary);
   assert.deepEqual(result.onboarding.analysis, analysis);
@@ -135,7 +136,7 @@ test('POST rejects cross-origin and malformed input before any creation or analy
   assert.equal((await POST(request({ kind: 'company', url: 'http://127.0.0.1' }))).status, 400);
   assert.equal((await POST(request({ ...input, notes: 'x'.repeat(21_000) }))).status, 413);
   assert.equal((await POST(request({ action: 'retry', projectId: '../unsafe' }))).status, 404);
-  assert.equal((await GET(new NextRequest('http://localhost/api/geo/projects?project=unknown'))).status, 404);
+  assert.equal((await read('?project=unknown')).status, 404);
   assert.equal(readRuntimeProjects().length, 0);
 });
 
@@ -158,7 +159,7 @@ test('revisions save feedback before execution, retain old understanding and are
   assert.throws(() => reviseProjectOnboarding(project.id, '另一条反馈', 'revision-2'), /正在理解/);
   const stored = fs.readFileSync(path.join(temporary, 'data/created-projects/projects.json'), 'utf8');
   for (let index = 0; index < 2; index++) {
-    const get = await GET(new NextRequest(`http://localhost/api/geo/projects?project=${project.id}`));
+    const get = await read(`?project=${project.id}`);
     assert.equal((await get.json()).onboarding.status, 'queued');
     const post = await POST(request(body));
     assert.equal(post.status, 200);
@@ -284,12 +285,14 @@ test('deriveProjectNameFromUrl derives clean product names from GitHub repos and
 test('keyless manual project creation succeeds via route with 0 configured models, auto-derives names, and opens question-plan', async () => {
   const savedEnv = {
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     OPENGEO_LLM_API_KEY: process.env.OPENGEO_LLM_API_KEY,
     OPENGEO_LLM_MODEL: process.env.OPENGEO_LLM_MODEL,
   };
   delete process.env.GEMINI_API_KEY;
+  delete process.env.DEEPSEEK_API_KEY;
   delete process.env.OPENAI_API_KEY;
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.OPENGEO_LLM_API_KEY;

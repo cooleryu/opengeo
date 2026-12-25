@@ -28,6 +28,7 @@ function failure(error: unknown) {
 
 export async function GET(request: NextRequest) {
   try {
+    requireLocalRequest(request);
     return withGeoProject(request.nextUrl.searchParams.get('project'), () =>
       NextResponse.json(
         getCompetitorComparison(

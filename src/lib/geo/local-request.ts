@@ -6,7 +6,8 @@ export class LocalRequestError extends Error {
 }
 
 /**
- * Only this app's own page on 127.0.0.1 may call routes that start model work or change data.
+ * Only this app's own page (or a local CLI) on 127.0.0.1 may call the API. Reads need it too: they return
+ * project data, saved answers, and settings.
  * A literal loopback Host blocks DNS rebinding; Origin and Fetch Metadata block other sites.
  * This is not authentication.
  */

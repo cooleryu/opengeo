@@ -17,6 +17,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   const lang = resolveRequestUiLanguage(request);
   try {
+    requireLocalRequest(request);
     return withGeoProject(request.nextUrl.searchParams.get('project'), () =>
       NextResponse.json(getGeoState(), { headers: { 'Cache-Control': 'no-store' } }),
     );

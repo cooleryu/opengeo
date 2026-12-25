@@ -4,12 +4,8 @@ import path from 'node:path';
 
 const maxMemMb = Math.max(512, Number(process.env.OPENGEO_DEV_MAX_MEM_MB || 3072) || 3072);
 const extraArgs = process.argv.slice(2);
-const nextBin = path.join(
-  process.cwd(),
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'next.cmd' : 'next',
-);
+// Run the Next.js JS entry with this Node binary: Node refuses to spawn `next.cmd` without a shell (EINVAL on Windows).
+const nextCli = path.join(process.cwd(), 'node_modules', 'next', 'dist', 'bin', 'next');
 
 let stopping = false;
 let activeChild = null;
@@ -36,6 +32,7 @@ function launch() {
   if (stopping) return;
   const startedAt = Date.now();
   const args = [
+    nextCli,
     'dev',
     '--webpack',
     '--hostname',
@@ -45,11 +42,17 @@ function launch() {
     ...extraArgs,
   ];
 
-  const child = spawn(nextBin, args, {
+  const child = spawn(process.execPath, args, {
     stdio: 'inherit',
     env: buildEnv(),
   });
   activeChild = child;
+
+  child.on('error', (error) => {
+    console.error(`[opengeo-dev] Dev server process error: ${error.message}`);
+    // Without a pid the process never started, so no 'exit' event will follow.
+    if (child.pid === undefined) process.exit(1);
+  });
 
   child.on('exit', (code, signal) => {
     activeChild = null;
@@ -93,4 +96,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   });
 }
 
+if (!fs.existsSync(nextCli)) {
+  console.error('[opengeo-dev] Next.js is not installed. Run "npm install" in the OpenGEO folder, then try again.');
+  process.exit(1);
+}
 launch();

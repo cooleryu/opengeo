@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { resolveRequestUiLanguage, serverErrorResponse } from '@/lib/geo/i18n-server';
+import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { getSeed } from '@/lib/geo/seed';
 import { getGeoState } from '@/lib/geo/store';
 import { visibilityEvidencePaths } from '@/lib/geo/visibility';
@@ -11,8 +13,13 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
-  try { return await withGeoProject(request.nextUrl.searchParams.get('project'), () => readProjectEvidence(request)); }
-  catch (error) {
+  try {
+    requireLocalRequest(request);
+    return await withGeoProject(request.nextUrl.searchParams.get('project'), () => readProjectEvidence(request));
+  } catch (error) {
+    if (error instanceof LocalRequestError) {
+      return serverErrorResponse(error, resolveRequestUiLanguage(request));
+    }
     return NextResponse.json({ error: error instanceof GeoProjectError ? error.message : '材料当前无法读取。' }, { status: error instanceof GeoProjectError ? error.status : 500 });
   }
 }

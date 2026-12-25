@@ -134,6 +134,9 @@ function OpenGeoAppInner() {
           { cache: 'no-store', signal: controller.signal },
         );
         if (!res.ok) {
+          // Retrying cannot fix a wrong address, so show the server's explanation instead.
+          const failure = await res.json().catch(() => null);
+          if (failure?.code === 'forbidden_origin') throw new Error(failure.error);
           throw new Error(
             lang === 'en'
               ? 'Could not load project right now. Please try again.'

@@ -57,20 +57,30 @@ function readSavedSettings(): SavedSettings {
   }
 }
 
+/** Endpoint implied by the environment when neither Settings nor OPENGEO_LLM_BASE_URL names one. */
+function defaultEnvironmentBaseURL(): string {
+  if (stringValue(process.env.GEMINI_API_KEY)) return 'https://generativelanguage.googleapis.com/v1beta/openai';
+  // An explicit key, or a complete OpenAI setup, keeps pointing at OpenAI: never send that key or model to DeepSeek.
+  const targetsOpenAI = stringValue(process.env.OPENGEO_LLM_API_KEY)
+    || (stringValue(process.env.OPENAI_API_KEY) && stringValue(process.env.OPENGEO_LLM_MODEL));
+  return stringValue(process.env.DEEPSEEK_API_KEY) && !targetsOpenAI
+    ? MODEL_PROVIDERS.deepseek.baseURL
+    : MODEL_PROVIDERS.openai.baseURL;
+}
+
 function resolveModel(saved: SavedSettings): GeoModelConnection {
   const values = saved.model;
-  const geminiKey = stringValue(process.env.GEMINI_API_KEY);
-  const explicitBaseURL = stringValue(process.env.OPENGEO_LLM_BASE_URL);
-  const environmentBaseURL = explicitBaseURL
-    || (geminiKey ? 'https://generativelanguage.googleapis.com/v1beta/openai' : 'https://api.openai.com/v1');
+  const environmentBaseURL = stringValue(process.env.OPENGEO_LLM_BASE_URL)
+    // A provider saved without an endpoint uses its own, not one implied by another provider's key.
+    || (values?.provider && MODEL_PROVIDERS[values.provider]?.baseURL)
+    || defaultEnvironmentBaseURL();
   const baseURL = safeBaseURL(values?.baseURL ?? environmentBaseURL);
   const provider = values?.provider ?? inferModelProvider(baseURL);
   const explicitModel = stringValue(process.env.OPENGEO_LLM_MODEL);
-  const model = values?.model ?? (explicitModel || (provider === 'gemini' && geminiKey ? 'gemini-3.8-flash' : ''));
-  const explicitKey = stringValue(process.env.OPENGEO_LLM_API_KEY);
-  const providerEnvKey = MODEL_PROVIDERS[provider]?.envKey;
-  const envKeyForProvider = explicitKey || (providerEnvKey ? stringValue(process.env[providerEnvKey]) : '');
-  const apiKey = values?.apiKey ?? envKeyForProvider;
+  const providerInfo = MODEL_PROVIDERS[provider];
+  const providerKey = providerInfo?.envKey ? stringValue(process.env[providerInfo.envKey]) : '';
+  const model = values?.model ?? (explicitModel || (providerKey ? providerInfo.defaultModel ?? '' : ''));
+  const apiKey = values?.apiKey ?? (stringValue(process.env.OPENGEO_LLM_API_KEY) || providerKey);
   return { provider, baseURL, model, apiKey, configured: Boolean(model && apiKey && baseURL),
     source: values ? 'saved' : 'environment' };
 }

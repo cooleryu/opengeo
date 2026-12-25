@@ -14,6 +14,7 @@
 - 中文/英文为 `zh/en`；语言是问法/观测语言，不是地区、登录状态或结果语言。平台枚举按各接口定义，不能把消费者网页与 API 回答混成一个入口。
 - 页面 URL 的 `view/language/engine/batch/question/record/returnTo` 等用于导航，不是 `/api/geo` 都会接受的筛选参数。各页面额外筛选也不自动成为服务端过滤条件。
 - 跨项目切换清空旧页面数据并重新读取；异步返回必须核对项目并丢弃过期结果。项目由请求级 `AsyncLocalStorage` 绑定；配置服务仍是应用级。
+- 所有 `/api/geo/**` 接口（含只读 GET）只接受 Host 为 `127.0.0.1` 的同源请求，其他 Host（含 `localhost`）返回 403。
 - 导航保留中英/平台选择；同项目返回列表或竞品时恢复地址中的筛选/定位。`returnTo` 仅接受同源 `/`、同项目及 `competitor/question-plan` 目标。
 
 正式路由和导航真源：[OpenGeoApp](../../../src/components/geo/OpenGeoApp.tsx)、[projects](../../../src/lib/geo/projects.ts)。已下线的 `history/tasks/monitor/assets/traffic` 视图参数会在前端重定向到 `overview`。

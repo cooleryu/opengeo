@@ -22,6 +22,7 @@ const environmentNames = [
   'OPENGEO_LLM_BASE_URL',
   'DEEPSEEK_API_KEY',
   'GEMINI_API_KEY',
+  'OPENAI_API_KEY',
 ];
 let previousEnvironment: Array<[string, string | undefined]>;
 let temporary: string;
@@ -63,7 +64,10 @@ test('environment fallback, blank-key preservation and shared settings never exp
   const saved = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
   assert.equal(saved.model.apiKey, undefined, 'environment credentials are not unnecessarily copied');
   assert.deepEqual(withGeoProject('sample-project-two', getGeoConnectionSettings), getGeoConnectionSettings());
-  const response = await GET(new NextRequest('http://127.0.0.1:4327/api/geo/settings'));
+  const response = await GET(
+    new NextRequest('http://127.0.0.1:4327/api/geo/settings', { headers: { host: '127.0.0.1:4327' } }),
+  );
+  assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const serialized = await response.text();
   assert.equal(serialized.includes('synthetic-'), false);
@@ -163,4 +167,46 @@ test('GEMINI_API_KEY and DEEPSEEK_API_KEY env select their providers', () => {
   assert.equal(dsConn.provider, 'deepseek');
   assert.equal(dsConn.configured, true);
   assert.equal(dsConn.apiKey, 'synthetic-ds-key');
+});
+
+test('DEEPSEEK_API_KEY alone is a complete configuration', () => {
+  process.env.DEEPSEEK_API_KEY = 'synthetic-ds-key';
+  assert.deepEqual(getGeoModelConnection(), {
+    provider: 'deepseek',
+    baseURL: 'https://api.deepseek.com',
+    model: 'deepseek-flash',
+    apiKey: 'synthetic-ds-key',
+    configured: true,
+    source: 'environment',
+  });
+
+  process.env.OPENGEO_LLM_MODEL = 'deepseek-other';
+  assert.equal(getGeoModelConnection().provider, 'deepseek');
+  assert.equal(getGeoModelConnection().model, 'deepseek-other');
+});
+
+test('a DeepSeek key never redirects another configured provider', () => {
+  process.env.DEEPSEEK_API_KEY = 'synthetic-ds-key';
+
+  process.env.GEMINI_API_KEY = 'synthetic-gemini-key';
+  assert.equal(getGeoModelConnection().provider, 'gemini');
+  assert.equal(getGeoModelConnection().apiKey, 'synthetic-gemini-key');
+  delete process.env.GEMINI_API_KEY;
+
+  process.env.OPENGEO_LLM_MODEL = 'openai-model';
+  process.env.OPENAI_API_KEY = 'synthetic-openai-key';
+  assert.equal(getGeoModelConnection().provider, 'openai');
+  assert.equal(getGeoModelConnection().apiKey, 'synthetic-openai-key');
+  delete process.env.OPENAI_API_KEY;
+
+  process.env.OPENGEO_LLM_API_KEY = 'synthetic-explicit-key';
+  assert.equal(getGeoModelConnection().baseURL, 'https://api.openai.com/v1');
+  assert.equal(getGeoModelConnection().apiKey, 'synthetic-explicit-key');
+  delete process.env.OPENGEO_LLM_API_KEY;
+
+  saveGeoConnectionSettings({
+    section: 'model',
+    values: { provider: 'openai', model: 'saved-model', apiKey: 'synthetic-saved' },
+  });
+  assert.equal(getGeoModelConnection().baseURL, 'https://api.openai.com/v1', 'a saved key only goes to its own provider');
 });

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveRequestUiLanguage, serverErrorResponse } from '@/lib/geo/i18n-server';
+import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
 import { currentGeoProject, GeoProjectError, projectDataDirectory, withGeoProject } from '@/lib/geo/projects';
 
 export const runtime = 'nodejs';
@@ -10,6 +12,7 @@ export const dynamic = 'force-dynamic';
 /** A small read-only change notification. Never starts an AI request. */
 export function GET(request: NextRequest) {
   try {
+    requireLocalRequest(request);
     return withGeoProject(request.nextUrl.searchParams.get('project'), () => {
       const projectId = currentGeoProject();
       const directory = projectDataDirectory();
@@ -43,6 +46,9 @@ export function GET(request: NextRequest) {
       return NextResponse.json({ projectId, version: JSON.stringify(version) }, { headers: { 'Cache-Control': 'no-store' } });
     });
   } catch (error) {
+    if (error instanceof LocalRequestError) {
+      return serverErrorResponse(error, resolveRequestUiLanguage(request));
+    }
     return NextResponse.json({ error: error instanceof GeoProjectError ? error.message : '暂时无法读取概览更新状态。' }, { status: error instanceof GeoProjectError ? error.status : 500 });
   }
 }

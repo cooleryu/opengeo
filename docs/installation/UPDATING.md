@@ -49,4 +49,4 @@ npm run build
 npm run start -- --hostname 127.0.0.1 --port 4327
 ```
 
-Open [localhost:4327](http://127.0.0.1:4327) and check that your existing projects and saved records are present. If a process manager runs the application, restart it with its existing configuration instead of starting a second instance.
+Open [127.0.0.1:4327](http://127.0.0.1:4327) (not `localhost`, which the local API rejects) and check that your existing projects and saved records are present. If a process manager runs the application, restart it with its existing configuration instead of starting a second instance.

@@ -16,6 +16,7 @@ const HEADERS = { 'Cache-Control': 'no-store' };
 
 export async function GET(request: NextRequest) {
   try {
+    requireLocalRequest(request);
     const projectParam = request.nextUrl.searchParams.get('project');
     const projectId = resolveGeoProject(projectParam);
     const current = readProjectContext(projectId);
@@ -35,6 +36,9 @@ export async function GET(request: NextRequest) {
       { headers: HEADERS },
     );
   } catch (error) {
+    if (error instanceof LocalRequestError) {
+      return serverErrorResponse(error, resolveRequestUiLanguage(request));
+    }
     const known = error instanceof GeoProjectError;
     return NextResponse.json(
       { error: known ? error.message : '无法读取项目事实档案。' },

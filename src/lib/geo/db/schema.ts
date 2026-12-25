@@ -185,6 +185,93 @@ export const RELATIONAL_TABLES = [
   'opengeo_deliverables',
 ] as const;
 
+// One definition per rebuilt table: the fresh schema and the legacy rebuild below must never drift apart.
+const optimizationRunTableSql = (name: string): string => `CREATE TABLE IF NOT EXISTS ${name} (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('focus', 'deep')),
+    status TEXT NOT NULL CHECK (
+      status IN (
+        'planning',
+        'drafting',
+        'reviewing',
+        'awaiting_approval',
+        'implementing',
+        'awaiting_retest',
+        'remeasuring',
+        'completed',
+        'failed'
+      )
+    ),
+    status_message TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    progress_json TEXT NOT NULL DEFAULT '[]',
+    baseline_obs_ids_json TEXT NOT NULL DEFAULT '[]',
+    followup_obs_ids_json TEXT NOT NULL DEFAULT '[]',
+    error_message TEXT,
+    output_language TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, id),
+    FOREIGN KEY (project_id) REFERENCES opengeo_projects(id) ON DELETE CASCADE
+  );`;
+
+const observationTableSql = (name: string): string => `CREATE TABLE IF NOT EXISTS ${name} (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    batch_id TEXT NOT NULL DEFAULT '',
+    question_id TEXT NOT NULL,
+    optimization_run_id TEXT,
+    run_id TEXT,
+    engine TEXT NOT NULL CHECK (engine IN ('chatgpt', 'google')),
+    language TEXT NOT NULL CHECK (language IN ('zh', 'en')),
+    entry_type TEXT CHECK (
+      entry_type IS NULL OR entry_type IN ('web_answer', 'web_search', 'api_answer', 'api_search')
+    ),
+    overview_status TEXT,
+    query_text TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('found', 'not_observed')),
+    summary TEXT NOT NULL DEFAULT '',
+    answer_path TEXT,
+    evidence_path TEXT NOT NULL,
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    conditions_text TEXT NOT NULL DEFAULT '',
+    recorded_at TEXT NOT NULL,
+    collected_at TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (project_id, id),
+    FOREIGN KEY (project_id, question_id) REFERENCES opengeo_questions(project_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id, optimization_run_id) REFERENCES opengeo_optimization_runs(project_id, id) ON DELETE SET NULL
+  );`;
+
+const deliverableTableSql = (name: string): string => `CREATE TABLE IF NOT EXISTS ${name} (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 1,
+    kind TEXT NOT NULL CHECK (kind IN ('update_asset', 'new_content')),
+    format TEXT NOT NULL DEFAULT 'rich_markdown' CHECK (format IN ('rich_markdown', 'web_html')),
+    status TEXT NOT NULL CHECK (status IN ('drafting', 'ready', 'approved', 'skipped', 'applied')),
+    title TEXT NOT NULL,
+    target_asset_id TEXT,
+    destination TEXT NOT NULL DEFAULT '',
+    audience_and_goal TEXT NOT NULL DEFAULT '',
+    writing_brief TEXT NOT NULL DEFAULT '',
+    question_ids_json TEXT NOT NULL DEFAULT '[]',
+    before_content TEXT NOT NULL DEFAULT '',
+    after_content TEXT NOT NULL DEFAULT '',
+    media_manifest_json TEXT NOT NULL DEFAULT '[]',
+    companion_files_json TEXT NOT NULL DEFAULT '[]',
+    reference_winners_json TEXT NOT NULL DEFAULT '[]',
+    review_json TEXT,
+    applied_record_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (project_id, run_id) REFERENCES opengeo_optimization_runs(project_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id, target_asset_id) REFERENCES opengeo_assets(project_id, id) ON DELETE SET NULL
+  );`;
+
 export const RELATIONAL_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS opengeo_projects (
     id TEXT PRIMARY KEY,
@@ -243,64 +330,9 @@ export const RELATIONAL_SCHEMA_SQL = `
     FOREIGN KEY (project_id) REFERENCES opengeo_projects(id) ON DELETE CASCADE
   );
 
-  CREATE TABLE IF NOT EXISTS opengeo_optimization_runs (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    mode TEXT NOT NULL CHECK (mode IN ('focus', 'deep')),
-    status TEXT NOT NULL CHECK (
-      status IN (
-        'planning',
-        'drafting',
-        'reviewing',
-        'awaiting_approval',
-        'implementing',
-        'awaiting_retest',
-        'remeasuring',
-        'completed',
-        'failed'
-      )
-    ),
-    status_message TEXT NOT NULL DEFAULT '',
-    summary TEXT NOT NULL DEFAULT '',
-    progress_json TEXT NOT NULL DEFAULT '[]',
-    baseline_obs_ids_json TEXT NOT NULL DEFAULT '[]',
-    followup_obs_ids_json TEXT NOT NULL DEFAULT '[]',
-    error_message TEXT,
-    output_language TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE (project_id, id),
-    FOREIGN KEY (project_id) REFERENCES opengeo_projects(id) ON DELETE CASCADE
-  );
+  ${optimizationRunTableSql('opengeo_optimization_runs')}
 
-  CREATE TABLE IF NOT EXISTS opengeo_observations (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id TEXT NOT NULL,
-    id TEXT NOT NULL,
-    batch_id TEXT NOT NULL DEFAULT '',
-    question_id TEXT NOT NULL,
-    optimization_run_id TEXT,
-    run_id TEXT,
-    engine TEXT NOT NULL CHECK (engine IN ('chatgpt', 'google')),
-    language TEXT NOT NULL CHECK (language IN ('zh', 'en')),
-    entry_type TEXT CHECK (
-      entry_type IS NULL OR entry_type IN ('web_answer', 'web_search', 'api_answer', 'api_search')
-    ),
-    overview_status TEXT,
-    query_text TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('found', 'not_observed')),
-    summary TEXT NOT NULL DEFAULT '',
-    answer_path TEXT,
-    evidence_path TEXT NOT NULL,
-    sources_json TEXT NOT NULL DEFAULT '[]',
-    conditions_text TEXT NOT NULL DEFAULT '',
-    recorded_at TEXT NOT NULL,
-    collected_at TEXT,
-    created_at TEXT NOT NULL,
-    UNIQUE (project_id, id),
-    FOREIGN KEY (project_id, question_id) REFERENCES opengeo_questions(project_id, id) ON DELETE CASCADE,
-    FOREIGN KEY (project_id, optimization_run_id) REFERENCES opengeo_optimization_runs(project_id, id) ON DELETE SET NULL
-  );
+  ${observationTableSql('opengeo_observations')}
 
   CREATE INDEX IF NOT EXISTS idx_opengeo_observations_lookup
     ON opengeo_observations(project_id, batch_id, question_id, engine, language, seq);
@@ -314,32 +346,7 @@ export const RELATIONAL_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_opengeo_answer_audits_history
     ON opengeo_answer_audits(project_id, observation_id, id);
 
-  CREATE TABLE IF NOT EXISTS opengeo_deliverables (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    priority INTEGER NOT NULL DEFAULT 1,
-    kind TEXT NOT NULL CHECK (kind IN ('update_asset', 'new_content')),
-    format TEXT NOT NULL DEFAULT 'rich_markdown' CHECK (format IN ('rich_markdown', 'web_html')),
-    status TEXT NOT NULL CHECK (status IN ('drafting', 'ready', 'approved', 'skipped', 'applied')),
-    title TEXT NOT NULL,
-    target_asset_id TEXT,
-    destination TEXT NOT NULL DEFAULT '',
-    audience_and_goal TEXT NOT NULL DEFAULT '',
-    writing_brief TEXT NOT NULL DEFAULT '',
-    question_ids_json TEXT NOT NULL DEFAULT '[]',
-    before_content TEXT NOT NULL DEFAULT '',
-    after_content TEXT NOT NULL DEFAULT '',
-    media_manifest_json TEXT NOT NULL DEFAULT '[]',
-    companion_files_json TEXT NOT NULL DEFAULT '[]',
-    reference_winners_json TEXT NOT NULL DEFAULT '[]',
-    review_json TEXT,
-    applied_record_json TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY (project_id, run_id) REFERENCES opengeo_optimization_runs(project_id, id) ON DELETE CASCADE,
-    FOREIGN KEY (project_id, target_asset_id) REFERENCES opengeo_assets(project_id, id) ON DELETE SET NULL
-  );
+  ${deliverableTableSql('opengeo_deliverables')}
 `;
 
 export function projectDatabasePath(projectId: string): string {
@@ -350,6 +357,81 @@ export function projectDatabasePath(projectId: string): string {
 }
 
 const configuredSchemaPaths = new Set<string>();
+
+function tableSql(db: Database.Database, table: string): string {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as
+    | { sql?: string }
+    | undefined;
+  return row?.sql ?? '';
+}
+
+function hasOutdatedRunTable(db: Database.Database): boolean {
+  const sql = tableSql(db, 'opengeo_optimization_runs');
+  return Boolean(sql) && (!sql.includes("'reviewing'") || !sql.includes('progress_json'));
+}
+
+/** An early build renamed the runs table, leaving child tables pointing at a table that no longer exists. */
+function hasStaleRunReference(db: Database.Database): boolean {
+  return Boolean(
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND sql LIKE '%opengeo_optimization_runs_legacy_step1%'")
+      .get(),
+  );
+}
+
+/** Copy by column name: older tables may lack newer columns or hold them in a different order. */
+function rebuildTable(
+  db: Database.Database,
+  table: string,
+  createSql: (name: string) => string,
+  where = '',
+): void {
+  if (!tableSql(db, table)) return;
+  const next = `new_${table}`;
+  const columnsOf = (name: string) =>
+    (db.prepare(`PRAGMA table_info('${name}')`).all() as Array<{ name: string }>).map((column) => column.name);
+  db.exec(`DROP TABLE IF EXISTS ${next};`);
+  db.exec(createSql(next));
+  const existing = new Set(columnsOf(table));
+  const shared = columnsOf(next).filter((column) => existing.has(column)).join(', ');
+  db.exec(`INSERT INTO ${next} (${shared}) SELECT ${shared} FROM ${table} ${where};`);
+  db.exec(`DROP TABLE ${table};`);
+  db.exec(`ALTER TABLE ${next} RENAME TO ${table};`);
+}
+
+/** All or nothing: any failure rolls back to the original tables and restores foreign key checks. */
+function rebuildLegacyTables(db: Database.Database): void {
+  if (!hasOutdatedRunTable(db) && !hasStaleRunReference(db)) return;
+  db.pragma('foreign_keys = OFF');
+  try {
+    // SQLite ignores that switch inside a transaction, and DROP TABLE would then cascade into child rows.
+    if (db.pragma('foreign_keys', { simple: true })) {
+      throw new Error('Legacy OpenGEO tables cannot be rebuilt inside an open transaction.');
+    }
+    db.transaction(() => {
+      // Checked again under the write lock: another connection may have finished the rebuild first.
+      if (hasOutdatedRunTable(db)) {
+        rebuildTable(db, 'opengeo_optimization_runs', optimizationRunTableSql);
+      }
+      if (hasStaleRunReference(db)) {
+        rebuildTable(db, 'opengeo_observations', observationTableSql, "WHERE engine IN ('chatgpt', 'google')");
+        if (tableSql(db, 'opengeo_answer_audits')) {
+          db.exec(`
+            DELETE FROM opengeo_answer_audits
+            WHERE NOT EXISTS (
+              SELECT 1 FROM opengeo_observations o
+              WHERE o.project_id = opengeo_answer_audits.project_id
+                AND o.id = opengeo_answer_audits.observation_id
+            );
+          `);
+        }
+        rebuildTable(db, 'opengeo_deliverables', deliverableTableSql);
+      }
+    }).immediate();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+}
 
 export function configureSqliteConnection(db: Database.Database): Database.Database {
   db.pragma('busy_timeout = 5000');
@@ -367,137 +449,7 @@ export function configureSqliteConnection(db: Database.Database): Database.Datab
   if (db.pragma('journal_mode', { simple: true }) !== 'wal') {
     db.pragma('journal_mode = WAL');
   }
-  const existingRunTable = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'opengeo_optimization_runs'")
-    .get() as { sql?: string } | undefined;
-  if (
-    existingRunTable?.sql &&
-    (!existingRunTable.sql.includes("'reviewing'") || !existingRunTable.sql.includes('progress_json'))
-  ) {
-    const hasProgress = existingRunTable.sql.includes('progress_json');
-    db.pragma('foreign_keys = OFF');
-    db.exec(`
-      BEGIN;
-      CREATE TABLE new_opengeo_optimization_runs (
-        id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL,
-        mode TEXT NOT NULL CHECK (mode IN ('focus', 'deep')),
-        status TEXT NOT NULL CHECK (
-          status IN (
-            'planning',
-            'drafting',
-            'reviewing',
-            'awaiting_approval',
-            'implementing',
-            'awaiting_retest',
-            'remeasuring',
-            'completed',
-            'failed'
-          )
-        ),
-        status_message TEXT NOT NULL DEFAULT '',
-        summary TEXT NOT NULL DEFAULT '',
-        progress_json TEXT NOT NULL DEFAULT '[]',
-        baseline_obs_ids_json TEXT NOT NULL DEFAULT '[]',
-        followup_obs_ids_json TEXT NOT NULL DEFAULT '[]',
-        error_message TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        UNIQUE (project_id, id),
-        FOREIGN KEY (project_id) REFERENCES opengeo_projects(id) ON DELETE CASCADE
-      );
-      INSERT INTO new_opengeo_optimization_runs (
-        id, project_id, mode, status, status_message, summary, progress_json,
-        baseline_obs_ids_json, followup_obs_ids_json, error_message, created_at, updated_at
-      )
-      SELECT
-        id, project_id, mode, status, status_message, summary, ${hasProgress ? 'progress_json' : "'[]'"},
-        baseline_obs_ids_json, followup_obs_ids_json, error_message, created_at, updated_at
-      FROM opengeo_optimization_runs;
-      DROP TABLE opengeo_optimization_runs;
-      ALTER TABLE new_opengeo_optimization_runs RENAME TO opengeo_optimization_runs;
-      COMMIT;
-    `);
-  }
-
-  const staleRef = db
-    .prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%opengeo_optimization_runs_legacy_step1%'",
-    )
-    .all() as Array<{ name: string }>;
-  if (staleRef.length > 0) {
-    db.pragma('foreign_keys = OFF');
-    db.exec(`
-      BEGIN;
-      CREATE TABLE new_opengeo_observations (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        project_id TEXT NOT NULL,
-        id TEXT NOT NULL,
-        batch_id TEXT NOT NULL DEFAULT '',
-        question_id TEXT NOT NULL,
-        optimization_run_id TEXT,
-        run_id TEXT,
-        engine TEXT NOT NULL CHECK (engine IN ('chatgpt', 'google')),
-        language TEXT NOT NULL CHECK (language IN ('zh', 'en')),
-        entry_type TEXT CHECK (
-          entry_type IS NULL OR entry_type IN ('web_answer', 'web_search', 'api_answer', 'api_search')
-        ),
-        overview_status TEXT,
-        query_text TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('found', 'not_observed')),
-        summary TEXT NOT NULL DEFAULT '',
-        answer_path TEXT,
-        evidence_path TEXT NOT NULL,
-        sources_json TEXT NOT NULL DEFAULT '[]',
-        conditions_text TEXT NOT NULL DEFAULT '',
-        recorded_at TEXT NOT NULL,
-        collected_at TEXT,
-        created_at TEXT NOT NULL,
-        UNIQUE (project_id, id),
-        FOREIGN KEY (project_id, question_id) REFERENCES opengeo_questions(project_id, id) ON DELETE CASCADE,
-        FOREIGN KEY (project_id, optimization_run_id) REFERENCES opengeo_optimization_runs(project_id, id) ON DELETE SET NULL
-      );
-      INSERT INTO new_opengeo_observations
-      SELECT * FROM opengeo_observations WHERE engine IN ('chatgpt', 'google');
-      DROP TABLE opengeo_observations;
-      ALTER TABLE new_opengeo_observations RENAME TO opengeo_observations;
-      DELETE FROM opengeo_answer_audits
-      WHERE NOT EXISTS (
-        SELECT 1 FROM opengeo_observations o
-        WHERE o.project_id = opengeo_answer_audits.project_id
-          AND o.id = opengeo_answer_audits.observation_id
-      );
-
-      CREATE TABLE new_opengeo_deliverables (
-        id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL,
-        run_id TEXT NOT NULL,
-        priority INTEGER NOT NULL DEFAULT 1,
-        kind TEXT NOT NULL CHECK (kind IN ('update_asset', 'new_content')),
-        format TEXT NOT NULL DEFAULT 'rich_markdown' CHECK (format IN ('rich_markdown', 'web_html')),
-        status TEXT NOT NULL CHECK (status IN ('drafting', 'ready', 'approved', 'skipped', 'applied')),
-        title TEXT NOT NULL,
-        target_asset_id TEXT,
-        destination TEXT NOT NULL DEFAULT '',
-        audience_and_goal TEXT NOT NULL DEFAULT '',
-        question_ids_json TEXT NOT NULL DEFAULT '[]',
-        before_content TEXT NOT NULL DEFAULT '',
-        after_content TEXT NOT NULL DEFAULT '',
-        media_manifest_json TEXT NOT NULL DEFAULT '[]',
-        review_json TEXT,
-        applied_record_json TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        FOREIGN KEY (project_id, run_id) REFERENCES opengeo_optimization_runs(project_id, id) ON DELETE CASCADE,
-        FOREIGN KEY (project_id, target_asset_id) REFERENCES opengeo_assets(project_id, id) ON DELETE SET NULL
-      );
-      INSERT INTO new_opengeo_deliverables SELECT * FROM opengeo_deliverables;
-      DROP TABLE opengeo_deliverables;
-      ALTER TABLE new_opengeo_deliverables RENAME TO opengeo_deliverables;
-      COMMIT;
-    `);
-  }
-
+  rebuildLegacyTables(db);
   upgradeAnswerAuditTable(db);
   db.pragma('foreign_keys = ON');
   db.exec(RELATIONAL_SCHEMA_SQL);

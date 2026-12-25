@@ -76,10 +76,10 @@ test('evidence reads use the selected project root, even when run ids repeat acr
     fs.writeFileSync(target, JSON.stringify({ projectId }));
   });
   for (const projectId of ['sample-project', 'sample-project-two']) {
-    const response = await readEvidence(new NextRequest(`http://localhost/api/geo/evidence?project=${projectId}&path=data/geo-evidence/same-run-id/run.json`));
+    const response = await readEvidence(new NextRequest(`http://127.0.0.1:4327/api/geo/evidence?project=${projectId}&path=data/geo-evidence/same-run-id/run.json`, { headers: { host: '127.0.0.1:4327' } }));
     assert.equal(response.status, 200);
     assert.equal(JSON.parse((await response.json()).content).projectId, projectId);
   }
-  const foreign = await readEvidence(new NextRequest('http://localhost/api/geo/evidence?project=sample-project-two&path=fixtures/another-project/not-registered.json'));
+  const foreign = await readEvidence(new NextRequest('http://127.0.0.1:4327/api/geo/evidence?project=sample-project-two&path=fixtures/another-project/not-registered.json', { headers: { host: '127.0.0.1:4327' } }));
   assert.equal(foreign.status, 404);
 });

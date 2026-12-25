@@ -30,6 +30,7 @@ const headers = { 'Cache-Control': 'no-store' };
 export async function GET(request: NextRequest) {
   const lang = resolveRequestUiLanguage(request);
   try {
+    requireLocalRequest(request);
     const id = request.nextUrl.searchParams.get('project');
     if (id !== null) {
       const projectId = resolveGeoProject(id);

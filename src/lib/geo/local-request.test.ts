@@ -1,5 +1,9 @@
+import './test-fixtures';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { NextRequest } from 'next/server';
 import { POST as competitorPost } from '@/app/api/geo/competitor/route';
 import { POST as competitorCandidatesPost } from '@/app/api/geo/competitor-candidates/route';
@@ -60,5 +64,41 @@ test('local mutation routes reject DNS rebinding where Origin matches a non-loop
     await overviewOrderPost(rebind('/api/geo/overview-order')),
   ]) {
     assert.equal(response.status, 403);
+  }
+});
+
+test('every GET route rejects DNS rebinding, localhost, and cross-site reads before doing any work', async () => {
+  // Routes are discovered from disk so a new unguarded GET fails here.
+  const files = fs
+    .globSync('src/app/api/**/route.ts')
+    .filter((file) => /export (?:async )?function GET\b/.test(fs.readFileSync(file, 'utf8')));
+  assert.ok(files.length >= 14, `expected every GET route, found ${files.length}`);
+  const originalFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = async () => {
+    fetches += 1;
+    throw new Error('No network allowed');
+  };
+  try {
+    for (const file of files) {
+      const { GET } = (await import(pathToFileURL(path.resolve(file)).href)) as {
+        GET: (request: NextRequest) => Response | Promise<Response>;
+      };
+      const pathname = path.dirname(path.relative('src/app', file)).split(path.sep).join('/');
+      const attempts: Array<Record<string, string>> = [
+        { host: 'attacker.test:4327', 'sec-fetch-site': 'same-origin' },
+        { host: 'localhost:4327', 'sec-fetch-site': 'same-origin' },
+        { host: '127.0.0.1:4327', 'sec-fetch-site': 'cross-site' },
+      ];
+      for (const headers of attempts) {
+        const response = await GET(
+          new NextRequest(`http://localhost:4327/${pathname}?project=sample-project`, { headers }),
+        );
+        assert.equal(response.status, 403, `${file} must reject ${JSON.stringify(headers)}`);
+      }
+    }
+    assert.equal(fetches, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

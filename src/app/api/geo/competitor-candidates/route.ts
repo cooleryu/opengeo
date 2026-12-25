@@ -42,6 +42,7 @@ function failure(error: unknown) {
 
 export async function GET(request: NextRequest) {
   try {
+    requireLocalRequest(request);
     const params = request.nextUrl.searchParams;
     return withGeoProject(params.get('project'), () =>
       NextResponse.json(

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
+import Database from 'better-sqlite3';
 import { attachOverviewData } from '../overview-data';
 import { evidenceLocation } from '../projects';
 import { appendResearchObservation, getLatestResearch, saveResearchRun } from '../research';
@@ -18,6 +19,7 @@ import {
   saveRelationalAuditRevision,
   withProjectDb,
 } from './index';
+import { configureSqliteConnection, RELATIONAL_SCHEMA_SQL } from './schema';
 
 const previousDataDir = process.env.DATA_DIR;
 let tempDir: string;
@@ -320,5 +322,132 @@ test('evidenceLocation falls back to relocated workspace-notes for historical pr
   } finally {
     if (previousWorkspace === undefined) delete process.env.GEO_WORKSPACE;
     else process.env.GEO_WORKSPACE = previousWorkspace;
+  }
+});
+
+/** Child tables still point at the renamed runs table, as an early build left them. */
+function createStaleReferenceDatabase(name: string, adjustSchema = (sql: string) => sql): Database.Database {
+  const db = new Database(path.join(tempDir, name));
+  db.pragma('foreign_keys = OFF');
+  db.exec(
+    adjustSchema(RELATIONAL_SCHEMA_SQL).replaceAll(
+      'REFERENCES opengeo_optimization_runs(',
+      'REFERENCES opengeo_optimization_runs_legacy_step1(',
+    ),
+  );
+  db.exec(`
+    INSERT INTO opengeo_projects (id, name, created_at, updated_at) VALUES ('p1', 'Acme', 't0', 't0');
+    INSERT INTO opengeo_questions (project_id, id, status, created_at, updated_at)
+      VALUES ('p1', 'q1', 'active', 't0', 't0');
+    INSERT INTO opengeo_optimization_runs (id, project_id, mode, status, created_at, updated_at)
+      VALUES ('r1', 'p1', 'focus', 'completed', 't0', 't0');
+    INSERT INTO opengeo_observations (
+      seq, project_id, id, question_id, optimization_run_id, engine, language, query_text, status,
+      evidence_path, recorded_at, created_at
+    ) VALUES (7, 'p1', 'o1', 'q1', 'r1', 'chatgpt', 'en', 'Test?', 'found', 'ev/1.json', 't0', 't0');
+    INSERT INTO opengeo_answer_audits (
+      project_id, observation_id, mention, citation, mention_evidence, citation_evidence, answer_complete, audited_at
+    ) VALUES ('p1', 'o1', 'yes', 'no', 'quote', 'none', 1, 't0');
+  `);
+  return db;
+}
+
+function insertDeliverable(db: Database.Database, kind = 'new_content') {
+  db.prepare(`
+    INSERT INTO opengeo_deliverables (
+      id, project_id, run_id, kind, status, title, writing_brief, after_content,
+      companion_files_json, reference_winners_json, created_at, updated_at
+    ) VALUES ('d1', 'p1', 'r1', ?, 'applied', 'Draft', 'Brief', 'Body', '["a.md"]', '["w1"]', 't1', 't2')
+  `).run(kind);
+}
+
+const auditCount = (db: Database.Database) =>
+  (db.prepare('SELECT COUNT(*) AS n FROM opengeo_answer_audits').get() as { n: number }).n;
+
+test('legacy rebuild keeps every deliverable column and all child rows', () => {
+  const db = createStaleReferenceDatabase('stale.sqlite');
+  try {
+    insertDeliverable(db);
+    const deliverable = db.prepare('SELECT * FROM opengeo_deliverables').get();
+    const observation = db.prepare('SELECT * FROM opengeo_observations').get();
+
+    configureSqliteConnection(db);
+
+    assert.deepEqual(db.prepare('SELECT * FROM opengeo_deliverables').get(), deliverable);
+    assert.deepEqual(db.prepare('SELECT * FROM opengeo_observations').get(), observation);
+    assert.equal(auditCount(db), 1);
+    assert.equal(
+      db.prepare("SELECT name FROM sqlite_master WHERE sql LIKE '%legacy_step1%' OR name LIKE 'new_%'").get(),
+      undefined,
+    );
+    assert.deepEqual(db.pragma('foreign_key_check'), []);
+    assert.equal(db.pragma('foreign_keys', { simple: true }), 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('legacy rebuild copies by column name when newer columns are missing or were appended later', () => {
+  const db = createStaleReferenceDatabase('older.sqlite', (sql) =>
+    sql.replace(/^\s*(?:writing_brief|companion_files_json|reference_winners_json) TEXT.*\n/gm, ''),
+  );
+  try {
+    db.exec("ALTER TABLE opengeo_deliverables ADD COLUMN writing_brief TEXT NOT NULL DEFAULT '';");
+    db.exec(`
+      INSERT INTO opengeo_deliverables (
+        id, project_id, run_id, kind, status, title, writing_brief, after_content, created_at, updated_at
+      ) VALUES ('d1', 'p1', 'r1', 'new_content', 'ready', 'Draft', 'Brief', 'Body', 't1', 't2')
+    `);
+
+    configureSqliteConnection(db);
+
+    const row = db.prepare('SELECT * FROM opengeo_deliverables').get() as Record<string, unknown>;
+    assert.equal(row.writing_brief, 'Brief');
+    assert.equal(row.after_content, 'Body');
+    assert.equal(row.created_at, 't1');
+    assert.equal(row.updated_at, 't2');
+    assert.equal(row.companion_files_json, '[]');
+    assert.equal(row.reference_winners_json, '[]');
+  } finally {
+    db.close();
+  }
+});
+
+test('a failed legacy rebuild rolls back completely and leaves the connection usable', () => {
+  // Relaxing the old CHECK lets in a row the current schema rejects, so the last copy step fails.
+  const db = createStaleReferenceDatabase('broken.sqlite', (sql) =>
+    sql.replace("kind TEXT NOT NULL CHECK (kind IN ('update_asset', 'new_content'))", 'kind TEXT NOT NULL'),
+  );
+  try {
+    insertDeliverable(db, 'unexpected');
+    const snapshot = () => ({
+      schema: db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all(),
+      observations: db.prepare('SELECT * FROM opengeo_observations').all(),
+      audits: db.prepare('SELECT * FROM opengeo_answer_audits').all(),
+      deliverables: db.prepare('SELECT * FROM opengeo_deliverables').all(),
+    });
+    const before = snapshot();
+
+    assert.throws(() => configureSqliteConnection(db), /CHECK constraint failed/);
+
+    assert.equal(db.inTransaction, false);
+    assert.equal(db.pragma('foreign_keys', { simple: true }), 1);
+    assert.deepEqual(snapshot(), before);
+  } finally {
+    db.close();
+  }
+});
+
+test('legacy rebuild refuses an open transaction instead of cascading deletes into saved answers', () => {
+  const db = createStaleReferenceDatabase('open-transaction.sqlite');
+  try {
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    db.exec('BEGIN');
+    assert.throws(() => configureSqliteConnection(db), /inside an open transaction/);
+    db.exec('ROLLBACK');
+    assert.equal(auditCount(db), 1);
+  } finally {
+    db.close();
   }
 });

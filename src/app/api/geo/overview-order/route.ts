@@ -9,6 +9,7 @@ const headers = { 'Cache-Control': 'no-store' };
 
 export function GET(request: NextRequest) {
   try {
+    requireLocalRequest(request);
     return NextResponse.json(getOverviewOrder(request.nextUrl.searchParams.get('project')), { headers });
   } catch (error) { return failure(error); }
 }

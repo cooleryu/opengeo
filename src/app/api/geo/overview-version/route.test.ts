@@ -20,7 +20,7 @@ test('overview notices task-only phase changes without searches or model calls',
   const write = (phase: string) => db.prepare('INSERT OR REPLACE INTO geo_tasks VALUES (?, ?, ?)')
     .run('task-1', JSON.stringify({ status: 'investigating', projectOptimization: { phase } }), 'same-timestamp');
   const version = async (project = 'sample-project') => {
-    const response = GET(new NextRequest(`http://localhost/api/geo/overview-version?project=${project}`));
+    const response = GET(new NextRequest(`http://127.0.0.1:4327/api/geo/overview-version?project=${project}`, { headers: { host: '127.0.0.1:4327' } }));
     assert.equal(response.status, 200);
     return (await response.json()).version as string;
   };
