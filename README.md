@@ -2,34 +2,48 @@
 
 <h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO</h1>
 
-<a href="https://getopengeo.com">
+<a href="https://getopengeo.com/?utm_source=github">
   <picture>
-    <source media="(max-width: 767px) and (prefers-color-scheme: dark)" srcset="docs/images/readme-hero-mobile-dark.svg" />
-    <source media="(max-width: 767px)" srcset="docs/images/readme-hero-mobile-light.svg" />
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hero-dark.svg" />
-    <img src="docs/images/readme-hero-light.svg" width="840" alt="Do ChatGPT and Google AI recommend your site? Check it free at getopengeo.com. First results in ~3s. Live ChatGPT &amp; Google AI answers (usually ~15s). No install, no login." />
+    <source media="(max-width: 767px)" srcset="docs/images/readme-hero-mobile.png" />
+    <img src="docs/images/readme-hero.png" width="100%" alt="Get recommended by ChatGPT and Google AI ahead of your rivals. Check your site free at getopengeo.com: first results in ~15s, live ChatGPT and Google AI answers, no install, no login." />
   </picture>
 </a>
 
-**[Check my site free →](https://getopengeo.com)** · [Remote MCP (zero install)](#remote-mcp-zero-install) · [Install the skill](#start-in-30-seconds) · [Sample report (Notion.so)](https://getopengeo.com/report) · [简体中文](README.zh-CN.md)
+<p>
+  <strong><a href="https://getopengeo.com/?utm_source=github">Check my site free →</a></strong> ·
+  <a href="https://getopengeo.com/report?utm_source=github">Live Notion report</a> ·
+  <a href="#remote-mcp-zero-install">Remote MCP</a> ·
+  <a href="#quick-start">Install skill</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
 <p>
+  <a href="https://github.com/cooleryu/opengeo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/cooleryu/opengeo/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-334155?style=flat-square" alt="MIT License" /></a>
-  <a href="https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check"><img src="https://img.shields.io/badge/skills.sh-ai--search--visibility--check-334155?style=flat-square" alt="skills.sh" /></a>
-  <a href="#start-in-30-seconds"><img src="https://img.shields.io/badge/AI%20SEO%20%26%20GEO%20skill-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity%20%7C%20Cursor-334155?style=flat-square" alt="AI SEO and GEO skill for Claude Code, Codex, Antigravity and Cursor" /></a>
+  <a href="https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo"><img src="https://img.shields.io/badge/MCP%20Registry-com.getopengeo%2Fmcp-4f46e5?style=flat-square" alt="Official MCP Registry: com.getopengeo/mcp" /></a>
+  <a href="https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check"><img src="https://img.shields.io/badge/skills.sh-ai--search--visibility--check-059669?style=flat-square" alt="skills.sh: ai-search-visibility-check" /></a>
 </p>
 
 </div>
 
-OpenGEO ([getopengeo.com](https://getopengeo.com), also known as **OpenGEO AI**) is a free, actively maintained MIT-licensed **AI SEO & GEO (Generative Engine Optimization) skill** for **Claude Code**, **Codex**, **Antigravity**, and **Cursor**. It checks AI crawler access, captures real ChatGPT and Google AI answers in a clean local browser, compares the pages they cite with yours, and drafts fixes for you to review. No extra LLM API key. An optional local dashboard keeps your history.
+**OpenGEO** ([getopengeo.com](https://getopengeo.com/?utm_source=github), also known as **OpenGEO AI**) is a free, actively maintained, MIT-licensed **AI SEO & GEO (Generative Engine Optimization)** skill and Remote MCP for **Claude Code**, **Codex**, **Antigravity**, and **Cursor**. It checks AI crawler access and static HTML, captures real **ChatGPT Web** and **Google AI Overviews** answers in a clean local browser with no extra LLM API key, compares the pages AI cited against yours, and drafts reviewable fixes. An optional local dashboard keeps your SQLite history and competitor charts.
 
 ---
 
-## Start in 30 seconds
+## Choose how to start
 
-The web check gives you a first look. The skill saves the full answers and works through the fixes with you.
+| What you want | Use | Setup |
+| --- | --- | --- |
+| **Take a fast look in the browser** | [Free web check](https://getopengeo.com/?utm_source=github) | None (first results in ~15s) |
+| **Audit pages from your AI client** | [Remote MCP](#remote-mcp-zero-install) | Add 1 URL (zero local install) |
+| **Capture real AI answers & fix your repo** | [Agent skill](#quick-start) | 1 command (`npx skills add`) |
+| **Track history & competitors visually** | [Local dashboard](#optional-local-dashboard) | `npm run dev` on `127.0.0.1:4327` |
 
-**1. Install once**
+---
+
+## Quick start
+
+**1. Install the agent skill once**
 
 ```bash
 npx skills add cooleryu/opengeo
@@ -39,26 +53,39 @@ npx skills add cooleryu/opengeo
 
 > `Check if ChatGPT and Google AI recommend https://yourdomain.com`
 
+OpenGEO runs a ~10-second AI crawler and static HTML check first, then opens a separate clean browser window to ask up to 3 buyer questions on **ChatGPT** and **Google AI Overviews**. If ChatGPT or Google asks you to sign in or verify, finish that step in the browser window and the check continues.
+
 > [!TIP]
-> Runs locally in a separate clean browser window. Never touches your personal Chrome profile or edits your code without asking.
+> **Auditing an open-source repo?** Pass any public GitHub URL (`opengeo-audit.mjs repo --url https://github.com/owner/repo`) to score 8 developer-focused AI visibility signals: About text, Topics, custom domain, license, releases, README H1, opening value prop, and quickstart.
 
 https://github.com/user-attachments/assets/bf22f895-c291-4561-8560-23029a004225
 
 <p align="center">
-  <em>39-second walkthrough of OpenGEO (live check, blind spots, free MCP repo fix, and live re-check)</em>
+  <em>39-second walkthrough: live check, on-site and off-site blind spots, Remote MCP repo fix, and live re-check</em>
 </p>
+
+---
+
+## How OpenGEO works
+
+<p align="center">
+  <img src="docs/images/workflow-strip.png" width="100%" alt="Five-step OpenGEO loop: 01 10s Site and Repo Check, 02 Real Browser Answers, 03 3-Metric Scorecard, 04 Rival Diff and 6-Check Critic, 05 Fix, Verify and Re-test." />
+</p>
+
+- **Three separate visibility numbers:** splits **Mentioned** (named in answer text), **#1 Pick** (recommended first ahead of rivals), and **Site Cited** (AI linked directly to your domain). Being named does not mean AI linked to you.
+- **Real browser answers, not API guesses:** captures live **ChatGPT Web** (Temporary Chat) and **Google AI Overviews** in a clean desktop browser and saves the full text and native source URLs locally.
+- **Why rivals won & winnability read:** traces cited winners into 4 concrete moves (neutral directories, rival listicles, comparison pages, or owned niche angle) and flags whether each prompt looks **open** or **settled**.
+- **Critic-checked fixes & live re-tests:** compares your static and rendered HTML against cited rival pages, runs a 6-check review pass to drop placebo SEO tweaks, verifies live URLs after deploy (`verify`), and diffs repeat runs (`diff`).
 
 ---
 
 ## Remote MCP (zero install)
 
-Want instant AI crawler, bare-HTML, canonical, schema, and competitor page checks inside **Claude Code**, **Codex CLI**, **Cursor**, **VS Code**, **Claude.ai**, or **ChatGPT** with zero local install, no login, and no API key? Connect the hosted endpoint (published in the [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo) as `com.getopengeo/mcp`):
-
-```
-https://mcp.getopengeo.com/mcp
-```
+Published in the [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo) as `com.getopengeo/mcp`. Connect with zero local install, no login, and no API key:
 
 ```bash
+# Endpoint: https://mcp.getopengeo.com/mcp
+
 # Claude Code
 claude mcp add --transport http --scope user opengeo https://mcp.getopengeo.com/mcp
 
@@ -66,48 +93,19 @@ claude mcp add --transport http --scope user opengeo https://mcp.getopengeo.com/
 codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
 ```
 
-Full setup snippets for Cursor, VS Code, Claude.ai, and ChatGPT are at **[getopengeo.com/mcp](https://getopengeo.com/mcp)** ([privacy & opt-out policy](https://getopengeo.com/privacy#mcp)). Installing the Claude Code or Cursor marketplace plugin also wires this hosted MCP endpoint automatically (`plugin/.mcp.json`); `npx skills add` installs only the local skill, so add the MCP command above if you want both. Use Remote MCP for fast technical page checks, and install the local skill above when you also want live browser ChatGPT/Google AI answers and repo code diffs.
-
----
-
-## What you get
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>1. 10-second site check</strong><br><br>
-      Checks right away if AI search bots are blocked or if pricing and key facts are hidden behind JavaScript.
-    </td>
-    <td width="50%" valign="top">
-      <strong>2. Real ChatGPT &amp; Google AI answers</strong><br><br>
-      Asks real buyer questions in a real browser (not model APIs) and shows mentions, site links, and winning rivals.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>3. Cited competitor gaps, zero SEO fluff</strong><br><br>
-      Compares the exact pages AI cited against yours and drops busywork that even the winning pages do not use.
-    </td>
-    <td width="50%" valign="top">
-      <strong>4. Ready-to-review fixes &amp; re-tests</strong><br><br>
-      Suggests page edits and missing comparison lists, verifies your live deploy, and re-runs the same prompts later.
-    </td>
-  </tr>
-</table>
-
-## Why OpenGEO?
-
-| Instead of... | OpenGEO gives you... |
+| Client | How to connect |
 | --- | --- |
-| **$29 to $499+/mo black-box dashboards** | Free MIT open source running locally on your own machine |
-| **Model API guesses or manual copy-pasting** | Real ChatGPT & Google AI Overviews answers in a clean browser |
-| **Generic SEO checklists** | Full saved answers, cited rival URLs, and evidence-backed edits |
+| **Claude Code / Codex CLI** | Run the 1-line command above (or install the marketplace plugin, which auto-wires [`plugin/.mcp.json`](plugin/.mcp.json)) |
+| **Cursor / VS Code** | Copy the 4-line JSON snippet at [getopengeo.com/mcp](https://getopengeo.com/mcp?utm_source=github) |
+| **Claude.ai / ChatGPT** | Add `https://mcp.getopengeo.com/mcp` as a Custom Connector ([setup & privacy policy](https://getopengeo.com/privacy?utm_source=github#mcp)) |
+
+Use **Remote MCP** for instant AI crawler (`robots.txt`), bare-HTML vs rendered gaps, canonical, JSON-LD schema, and competitor page checks. Install the **local agent skill** above when you also want live browser ChatGPT/Google AI answers and direct repo code edits (`npx skills add` installs only the local skill).
 
 ---
 
 ## Optional Local Dashboard
 
-Want saved history and a visual dashboard alongside the skill? Start the local web app (Node.js 24):
+Want saved SQLite history, competitor share charts, and side-by-side answer inspection alongside the skill? Run the local web app (Node.js 24, no Docker, no cloud account):
 
 ```bash
 git clone https://github.com/cooleryu/opengeo.git && cd opengeo
@@ -115,19 +113,29 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:4327`. When it is running, the skill syncs results directly into your local dashboard with no extra API key.
+Open `http://127.0.0.1:4327`. While it is running, new checks from your coding agent are saved directly to your local dashboard with no extra LLM API key.
 
 <p align="center">
-  <img src="docs/images/overview-en.png" alt="OpenGEO overview screen showing brand mentions, site citations, ChatGPT vs Google breakdown, and monitored buyer questions" width="100%" />
-  <br>
-  <em>Overview dashboard: track brand mentions and website citations separately across ChatGPT and Google.</em>
+  <img src="docs/images/competitors-en.png" alt="OpenGEO Competitors view on a real Dec 18 Notion audit showing prompt coverage bars and top cited rivals across ChatGPT and Google" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/images/question-answer-en.png" alt="OpenGEO prompt detail showing the buyer question, real ChatGPT and Google AI answers, whether you were mentioned or linked, and named competitors" width="100%" />
-  <br>
-  <em>Click any question to inspect the full answer, whether you were mentioned or linked, and the competitors recommended instead.</em>
+  <img src="docs/images/overview-en.png" alt="OpenGEO Overview dashboard on a real Dec 18 Notion audit separating AI Mentions (64.3%), #1 pick counts, Site cited (28.6%), and ChatGPT vs Google scores" width="100%" />
 </p>
+
+<p align="center">
+  <img src="docs/images/question-answer-en.png" alt="OpenGEO Question Detail modal showing ChatGPT and Google AI results side by side with full verbatim answer text and mention/citation verdicts" width="100%" />
+</p>
+
+---
+
+## Why OpenGEO?
+
+| Instead of... | OpenGEO gives you... |
+| --- | --- |
+| **$29 to $499+/mo recurring SaaS trackers** | Free MIT open source running locally on your own machine |
+| **Model API estimates or manual copy-pasting** | Real ChatGPT Web & Google AI Overviews answers captured in a clean browser |
+| **Generic SEO checklists** | Full saved answers, cited rival URLs, winnability reads, and evidence-backed edits |
 
 ---
 
@@ -140,10 +148,10 @@ Open `http://localhost:4327`. When it is running, the skill syncs results direct
 
 | Stage | What runs |
 | --- | --- |
-| **1. Site check (10s)** | Fetches your page and `robots.txt` for AI search bots (`OAI-SearchBot`, `Googlebot`, `PerplexityBot`, `Claude-SearchBot`), WAF/403 blocks, static HTML gaps, `noindex`, and canonicals. |
-| **2. Browser capture** | Drives your desktop Chrome, Edge, Chromium, or Brave over local CDP in ChatGPT Temporary Chat and Google AI Overviews, pausing cleanly on sign-in or verification. |
-| **3. Rival diff** | Compares raw HTML and JS-rendered HTML of your pages against the exact competitor pages AI cited. |
-| **4. Independent review** | Runs a 6-check pass strictly against raw saved evidence to reject unsupported claims and placebo tweaks. |
+| **1. Site or repo check (~10s)** | Checks your public page and `robots.txt` for AI search crawlers (`OAI-SearchBot`, `Googlebot`, `PerplexityBot`, `Claude-SearchBot`), WAF/403 blocks, static HTML gaps, `noindex`, and canonicals (`repo` mode audits 8 GitHub signals). |
+| **2. Browser capture** | Drives desktop Chrome, Edge, Chromium, or Brave over local CDP in ChatGPT Temporary Chat and Google AI Overviews, pausing cleanly on sign-in or verification. |
+| **3. Rival page diff** | Compares raw HTML and JS-rendered HTML of your pages against the exact competitor pages AI cited, plus identifies external lists AI relies on without naming you. |
+| **4. Critic review** | Runs a 6-check pass (using a fresh reviewer subagent where your coding tool supports it) strictly against raw saved evidence to reject unsupported claims and placebo tweaks. |
 | **5. Verify & re-test** | Checks live URLs after deploy (`verify`) and compares two capture rounds on identical prompts (`diff`). |
 
 > [!NOTE]
@@ -160,10 +168,10 @@ Open `http://localhost:4327`. When it is running, the skill syncs results direct
 
 | Item | Details |
 | --- | --- |
-| **Agent Skill** | **Node.js 22+** with zero npm dependencies (Cursor, Claude Code, Codex, Antigravity). |
-| **Browser Capture** | Needs a desktop graphical session (macOS, Linux, Windows) with Chrome, Edge, Chromium, or Brave. Step 1 works anywhere including SSH/CI. |
+| **Agent Skill** | **Node.js 22+** with zero npm dependencies (Claude Code, Codex, Antigravity, Cursor). |
+| **Browser Capture** | Needs a desktop graphical session (macOS, Linux, Windows) with Chrome, Edge, or Chromium (Brave auto-detected on macOS, or set `OPENGEO_CHROME_BIN`). Step 1 site & repo checks work anywhere including SSH and CI. |
 | **Local Dashboard** | **Node.js 24** and npm (no Docker, no cloud account). |
-| **AI Engines** | Automated browser capture covers **ChatGPT** (Temporary Chat) and **Google AI Overviews** (the Google AI Mode tab is not collected automatically). |
+| **AI Engines** | Automated local browser capture covers **ChatGPT** (Temporary Chat) and **Google AI Overviews** (the Google AI Mode tab is not collected automatically). |
 | **Not a fit if** | You want a hosted cloud service sweeping hundreds of prompts on a schedule with zero local setup. |
 
 </details>
@@ -171,26 +179,27 @@ Open `http://localhost:4327`. When it is running, the skill syncs results direct
 <br>
 
 <details>
-<summary><strong>Privacy, browser safety &amp; API keys</strong></summary>
+<summary><strong>Privacy, browser safety &amp; API keys (by path)</strong></summary>
 
 <br>
 
-| Topic | Guarantee |
+| Path / Topic | Guarantee |
 | --- | --- |
-| **Local data** | All answers, snapshots, and history stay on your machine and are never uploaded to any OpenGEO server. |
-| **Browser profiles** | Skill (`~/.opengeo-check/profile`) and local app (`data/browser-profile/`) each use an isolated profile and never open your personal Chrome. Delete the folder anytime to wipe sign-ins. |
-| **API keys** | Driving OpenGEO from your coding agent needs no extra API key. An optional provider key in Settings is only used if you run analysis inside the web UI alone. |
-| **Human approval** | Never bypasses CAPTCHAs or login walls, and never modifies or publishes files in your repo without your confirmation. |
+| **Local Skill &amp; Local Dashboard** | All captured answers, snapshots, and SQLite history stay on your machine and are never uploaded to any OpenGEO server. |
+| **Hosted Web Check &amp; Remote MCP** | Public URLs you submit to `getopengeo.com` or `mcp.getopengeo.com` are fetched by OpenGEO's hosted service. See the [privacy &amp; opt-out policy](https://getopengeo.com/privacy?utm_source=github#mcp). |
+| **Isolated browser profiles** | The skill (`~/.opengeo-check/profile`) and local dashboard (`data/browser-profile/`) each use an isolated browser profile and never touch your personal Chrome. Delete the folder anytime to wipe sign-ins. |
+| **API keys** | Driving OpenGEO from your coding agent needs no extra LLM API key. An optional provider key in Settings is only used if you run analysis inside the web UI alone. |
+| **Human approval** | Never bypasses CAPTCHAs or login walls, and never modifies or publishes files in your repository without your confirmation. |
 
 </details>
 
 ---
 
-## Docs & Feedback
+## Docs, Tools & Feedback
 
-* [Skill Specification](plugin/skills/ai-search-visibility-check/SKILL.md) · [Local App Guide](docs/getting-started.md) · [Compare vs Profound / Otterly / Peec](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md) · [API & Data Contracts](docs/API/OPENGEO-CONTRACTS.md) · [简体中文](README.zh-CN.md)
-* [19 GEO Tools Compared](https://getopengeo.com/compare) · [Free Tools (2026)](https://getopengeo.com/free-ai-visibility-tools)
-* Bug reports or suggestions: [Open an issue](https://github.com/cooleryu/opengeo/issues/new). Maintained by [cooleryu](https://github.com/cooleryu).
-* Community & Acknowledgments: [LINUX DO](https://linux.do/)
+* **Repo docs:** [Skill Specification](plugin/skills/ai-search-visibility-check/SKILL.md) · [Local App Guide](docs/getting-started.md) · [Compare vs Profound / Otterly / Peec](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md) · [API & Data Contracts](docs/API/OPENGEO-CONTRACTS.md) · [简体中文](README.zh-CN.md)
+* **Free tools & research:** [Free AI Search Check](https://getopengeo.com/geo-audit?utm_source=github) · [ChatGPT Query Fan-Out Explorer](https://getopengeo.com/query-fan-out?utm_source=github) · [19 GEO Tools Compared](https://getopengeo.com/compare?utm_source=github) · [12 Free AI Visibility Tools](https://getopengeo.com/free-ai-visibility-tools?utm_source=github)
+* **Feedback:** [Open an issue](https://github.com/cooleryu/opengeo/issues/new). Maintained by [cooleryu](https://github.com/cooleryu).
+* **Community & Acknowledgments:** [LINUX DO](https://linux.do/)
 
 <sub>OpenGEO / OpenGEO AI is an actively maintained AI search visibility (GEO) project at getopengeo.com and github.com/cooleryu/opengeo. It is unrelated to the discontinued OSGeo OpenGeo Suite GIS stack (PostGIS / GeoServer), opengeo.space, open-geo.net, geofn-com/open-geo, Pupok462/open-geo, opengeo.work, or unrelated browser extensions.</sub>
