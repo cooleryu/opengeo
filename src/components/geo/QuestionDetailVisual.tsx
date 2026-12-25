@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, CircleDashed, CircleMinus } from 'lucide-react';
 import type { QuestionDetail } from '@/lib/geo/question-detail-types';
 import type { ResearchEngine } from '@/lib/geo/research-types';
+import ResearchEngineIcon from './ResearchEngineIcon';
 import { useUiLanguage } from './UiLanguageContext';
 
 type Props = {
@@ -169,7 +170,7 @@ export default function QuestionDetailVisual(props: Props) {
               >
                 <div className="qd-platform-head">
                   <span className={`rw-engine-icon ${platform.engine}`}>
-                    {platform.label[0]}
+                    <ResearchEngineIcon engine={platform.engine} size={14} />
                   </span>
                   <strong>{platform.label}</strong>
                   <time title={platform.recordedAt || undefined}>

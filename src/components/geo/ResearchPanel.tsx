@@ -32,6 +32,7 @@ import {
 import './research-workspace.css';
 import './question-detail.css';
 import ResearchChart from './ResearchChart';
+import ResearchEngineIcon from './ResearchEngineIcon';
 import OpenGeoBrandMark from './OpenGeoBrandMark';
 import QuestionDetailVisual from './QuestionDetailVisual';
 import AnswerText from './AnswerText';
@@ -1129,7 +1130,7 @@ export default function ResearchPanel({
                         <summary className="rw-answer-heading">
                           <span className="rw-answer-platform">
                             <span className={'rw-engine-icon ' + row.engine}>
-                              {names[row.engine][0]}
+                              <ResearchEngineIcon engine={row.engine} size={14} />
                             </span>
                             <strong>{names[row.engine]}</strong>
                             <span>

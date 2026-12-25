@@ -270,6 +270,8 @@ export function buildObservedCompetitorSnapshot(
     }
   >();
 
+  const nameToKey = new Map<string, string>();
+
   for (const question of batch.questions) {
     const youCovered = ownCoveredSet.has(question.id);
     for (const engine of activeEngines) {
@@ -285,8 +287,44 @@ export function buildObservedCompetitorSnapshot(
           if (!cleanName) continue;
           const normalized = comp.url ? normalizeExternalCitedSource(comp.url) : null;
           if (comp.url && isProjectOwnedUrl(comp.url, project)) continue;
-          const entityKey = normalized?.entityKey ?? `ai:${cleanName.toLowerCase()}`;
+          const lowerName = cleanName.toLowerCase();
+          const fallbackKey = `ai:${lowerName}`;
+          let entityKey = normalized?.entityKey ?? nameToKey.get(lowerName) ?? fallbackKey;
           const resolvedUrl = normalized?.url ?? comp.url ?? '';
+
+          // If a URL-less entry already exists for the same brand name, upgrade & merge it under the canonical domain key.
+          const existingKeyForName = nameToKey.get(lowerName);
+          if (normalized?.entityKey && existingKeyForName && existingKeyForName !== entityKey && existingKeyForName.startsWith('ai:')) {
+            const legacy = compMap.get(existingKeyForName);
+            if (legacy) {
+              compMap.delete(existingKeyForName);
+              const target = compMap.get(entityKey);
+              if (target) {
+                for (const u of legacy.rawUrls) target.rawUrls.add(u);
+                for (const q of legacy.questionIds) target.questionIds.add(q);
+                for (const mq of legacy.missedQuestionIds) target.missedQuestionIds.add(mq);
+                for (const e of legacy.engines) target.engines.add(e);
+                target.totalHits += legacy.totalHits;
+              } else {
+                legacy.rawKey = normalized.key;
+                legacy.url = resolvedUrl || legacy.url;
+                compMap.set(entityKey, legacy);
+              }
+              for (const bucket of perEngineMap.values()) {
+                const oldW = bucket.winnerCounts.get(existingKeyForName);
+                if (oldW) {
+                  bucket.winnerCounts.delete(existingKeyForName);
+                  const curW = bucket.winnerCounts.get(entityKey);
+                  if (curW) {
+                    for (const q of oldW.questionIds) curW.questionIds.add(q);
+                  } else {
+                    bucket.winnerCounts.set(entityKey, oldW);
+                  }
+                }
+              }
+            }
+          }
+          nameToKey.set(lowerName, entityKey);
 
           let entry = compMap.get(entityKey);
           if (!entry) {
