@@ -88,10 +88,10 @@ export default function ObservedCompetitorView({
     );
   }
 
+  const { brandMentioned, officialSiteCited } = snapshot.headline;
   const maxBarQuestions = Math.max(
     1,
     snapshot.totalQuestions,
-    snapshot.ownCoveredQuestions,
     ...snapshot.competitors.slice(0, 5).map((c) => c.questionCount),
   );
   const visibleWinners = showAllWinners
@@ -150,8 +150,8 @@ export default function ObservedCompetitorView({
           <div className="ocv-own-stats">
             <div>
               <span className="ocv-big-num">
-                {snapshot.ownCoveredQuestions}
-                <small>/{snapshot.totalQuestions}</small>
+                {brandMentioned.yes}
+                <small>/{brandMentioned.total}</small>
               </span>
               <span className="ocv-stat-label">
                 {isEn ? 'Prompts mentioned' : '题已被提及'}
@@ -159,8 +159,14 @@ export default function ObservedCompetitorView({
             </div>
             <div>
               <span className="ocv-big-num">
-                {snapshot.ownCitationYes}
-                <small>/{snapshot.measuredAnswers}</small>
+                {officialSiteCited.total > 0 ? (
+                  <>
+                    {officialSiteCited.yes}
+                    <small>/{officialSiteCited.total}</small>
+                  </>
+                ) : (
+                  <span aria-label={isEn ? 'Not measured' : '未测'}>-</span>
+                )}
               </span>
               <span className="ocv-stat-label">
                 {t('term.siteCited')}
@@ -179,8 +185,8 @@ export default function ObservedCompetitorView({
                 </span>
                 <span className="ocv-engine-val">
                   {isEn
-                    ? `You ${item.ownMentionYes}/${item.measured}`
-                    : `我方 ${item.ownMentionYes}/${item.measured}`}
+                    ? `You ${item.ownMentionYes}/${item.mentionSettled}`
+                    : `我方 ${item.ownMentionYes}/${item.mentionSettled}`}
                   {item.topWinner && (
                     <em>
                       {isEn ? (
@@ -221,7 +227,7 @@ export default function ObservedCompetitorView({
                   <em>{isEn ? 'You' : '我方'}</em>
                 </span>
                 <span className="ocv-bar-count">
-                  {snapshot.ownCoveredQuestions}/{snapshot.totalQuestions}
+                  {brandMentioned.yes}/{brandMentioned.total}
                   {isEn ? ' prompts' : ' 题'}
                 </span>
               </div>
@@ -230,8 +236,8 @@ export default function ObservedCompetitorView({
                   className="ocv-bar-fill is-own"
                   style={{
                     width: `${Math.max(
-                      snapshot.ownCoveredQuestions > 0 ? 6 : 0,
-                      Math.round((snapshot.ownCoveredQuestions / maxBarQuestions) * 100),
+                      brandMentioned.yes > 0 ? 6 : 0,
+                      Math.round((brandMentioned.yes / maxBarQuestions) * 100),
                     )}%`,
                   }}
                 />

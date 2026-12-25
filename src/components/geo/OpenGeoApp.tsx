@@ -672,7 +672,10 @@ function OpenGeoAppInner() {
         )}
         {robotsNotice &&
           dismissedRobotsOrigin !== robotsNotice.origin &&
-          (robotsNotice.blockedSearchBots.length > 0 || robotsNotice.robotsBlockedByWaf) && (
+          robotsNotice.checked &&
+          (robotsNotice.blockedSearchBots.length > 0 ||
+            robotsNotice.robotsBlockedByWaf ||
+            robotsNotice.status === 'unavailable') && (
             <div className="og-robots-notice" role="status">
               <div className="og-robots-notice-main">
                 <AlertTriangle size={15} aria-hidden="true" />
@@ -681,9 +684,17 @@ function OpenGeoAppInner() {
                     ? uiLanguage === 'en'
                       ? `OpenGEO got a 403 / firewall challenge reading robots.txt on ${robotsNotice.origin || 'your site'}. Make sure AI search crawlers like OAI-SearchBot are not blocked too.`
                       : `OpenGEO 读取 ${robotsNotice.origin || '官网'} 的 robots.txt 时遇到 403 / 防火墙质询，请确认 OAI-SearchBot 等 AI 搜索爬虫没有被一并拦截。`
-                    : uiLanguage === 'en'
-                      ? `${robotsNotice.origin || 'Your site'} robots.txt blocks AI search crawlers (${robotsNotice.blockedSearchBots.join(', ')}) at /.`
-                      : `${robotsNotice.origin || '官网'} 的 robots.txt 拦截了 AI 搜索爬虫（${robotsNotice.blockedSearchBots.join('、')}）访问根目录。`}
+                    : robotsNotice.truncated
+                      ? uiLanguage === 'en'
+                        ? `${robotsNotice.origin || 'Your site'} robots.txt is over 500 KiB, so AI search crawler access could not be checked.`
+                        : `${robotsNotice.origin || '官网'} 的 robots.txt 超过 500 KiB，无法确认 AI 搜索爬虫能否访问。`
+                      : robotsNotice.status === 'unavailable'
+                        ? uiLanguage === 'en'
+                          ? `${robotsNotice.origin || 'Your site'} robots.txt could not be read, so AI search crawler access is unknown.`
+                          : `无法读取 ${robotsNotice.origin || '官网'} 的 robots.txt，AI 搜索爬虫能否访问尚不清楚。`
+                        : uiLanguage === 'en'
+                          ? `${robotsNotice.origin || 'Your site'} robots.txt blocks AI search crawlers (${robotsNotice.blockedSearchBots.join(', ')}) at ${robotsNotice.path}.`
+                          : `${robotsNotice.origin || '官网'} 的 robots.txt 拦截了 AI 搜索爬虫（${robotsNotice.blockedSearchBots.join('、')}）访问 ${robotsNotice.path}。`}
                 </span>
                 {robotsNotice.robotsUrl && (
                   <a href={robotsNotice.robotsUrl} target="_blank" rel="noreferrer">
@@ -813,8 +824,11 @@ function OpenGeoAppInner() {
                     url.searchParams.set('engine', engine);
                     if (data.latestResearch)
                       url.searchParams.set('batch', data.latestResearch.id);
+                    const requested = url.searchParams.get('language');
                     const preferred =
-                      url.searchParams.get('language') === 'en' ? 'en' : 'zh';
+                      requested === 'en' || requested === 'zh'
+                        ? requested
+                        : resolveProjectTargetLanguage(data.project, data.latestResearch);
                     const records =
                       data.latestResearch?.questions
                         .flatMap((question) => question.observations)

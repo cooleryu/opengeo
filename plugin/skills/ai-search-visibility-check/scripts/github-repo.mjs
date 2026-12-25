@@ -335,6 +335,7 @@ function isPureBadgeOrSwitcherLine(rawLine) {
   const withoutLinks = trimmed
     .replace(/\[[^\]]+\]\([^)]*\)/g, '')
     .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, '')
+    .replace(/<\/?(?:strong|b|em|span)(?:\s[^>]*)?>/gi, '')
     .replace(/[\s|/\u00b7\u2022\-:()[\]]+/g, '');
   if (!withoutLinks && (trimmed.includes('|') || trimmed.includes('\u00b7') || /README/i.test(trimmed))) {
     return true;

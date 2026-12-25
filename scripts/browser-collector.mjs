@@ -804,7 +804,7 @@ export async function submitBrowserCapture(input, payload) {
   console.log(agentMode ? '回答已采集，正在免模型入库（待订阅 Agent 审核）…' : '回答已采集，正在自动分析并保存…');
   const wireBody = agentMode ? { ...payload, analysisMode: 'agent_deferred' } : payload;
   const response=await fetchLocal(`${input.base}/api/geo/browser-observations`,{
-    method:'POST',headers:{'Content-Type':'application/json',Origin:input.base},body:JSON.stringify(wireBody),
+    method:'POST',headers:{'Content-Type':'application/json','Accept-Language':'zh-CN',Origin:input.base},body:JSON.stringify(wireBody),
     signal:AbortSignal.timeout(300000),
   });
   const saved=await response.json();

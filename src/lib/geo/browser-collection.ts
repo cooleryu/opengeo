@@ -169,10 +169,10 @@ function resultFor(capture: Capture, duplicate: boolean, ownsLease = false) {
 
 /** Read-only progress includes the persisted overview; never invokes a model. */
 export function getBrowserObservation(projectId: string, captureId: string) {
-  if (!identifier.safeParse(captureId).success) throw new BrowserCollectionError('采集编号无效。');
+  if (!identifier.safeParse(captureId).success) throw BrowserCollectionError.coded('invalid_request', 400, { reason: 'capture_id' });
   return withGeoProject(resolveGeoProject(projectId), () => {
     const capture = readCapture(captureId);
-    if (!capture || capture.input.projectId !== projectId) throw new BrowserCollectionError('没有找到当前项目的浏览器采集。', 404);
+    if (!capture || capture.input.projectId !== projectId) throw BrowserCollectionError.coded('not_found', 404, { reason: 'capture' });
     return resultFor(capture, true);
   });
 }
@@ -185,22 +185,22 @@ function stripOptimizationLink(input: CaptureInput): Omit<CaptureInput, 'optimiz
 /** Save immutable browser evidence and the observation before awaiting the existing AI audit. */
 export async function ingestBrowserObservation(value: unknown, options: BrowserIngestOptions = {}) {
   const parsed = browserObservationSchema.safeParse(value);
-  if (!parsed.success) throw new BrowserCollectionError(`浏览器采集格式无效：${parsed.error.issues[0]?.path.join('.') || '请求'}。`);
+  if (!parsed.success) throw BrowserCollectionError.coded('invalid_request', 400, { reason: 'capture_format', field: parsed.error.issues[0]?.path.join('.') || 'body' });
   const { retryAnalysis = false, ...input } = parsed.data;
-  if (Buffer.byteLength(JSON.stringify(input), 'utf8') > 2 * 1024 * 1024) throw new BrowserCollectionError('浏览器采集超过 2 MiB，未入库。', 413);
+  if (Buffer.byteLength(JSON.stringify(input), 'utf8') > 2 * 1024 * 1024) throw BrowserCollectionError.coded('input_too_large', 413, { reason: 'capture' });
   return withGeoProject(input.projectId, async () => {
     const batch = getResearchBatch(input.projectId, input.batchId);
     const question = batch?.questions.find(item => item.id === input.questionId && item.decision === 'search_now');
     if (!batch || !question || !question[input.language] || question[input.language] !== input.query) {
-      throw new BrowserCollectionError('采集必须匹配当前项目已确认的问题及对应语言原文。', 409);
+      throw BrowserCollectionError.coded('stale_request', 409, { reason: 'capture_question' });
     }
     const files = locations(input.captureId);
     let capture = readCapture(input.captureId);
     const duplicate = Boolean(capture);
-    if (capture && !isDeepStrictEqual(stripOptimizationLink(capture.input), stripOptimizationLink(input))) throw new BrowserCollectionError('此采集编号已保存其他内容，不能覆盖原始记录。', 409);
+    if (capture && !isDeepStrictEqual(stripOptimizationLink(capture.input), stripOptimizationLink(input))) throw BrowserCollectionError.coded('stale_request', 409, { reason: 'capture_conflict' });
     if (!capture) {
       if (input.citationSource === 'native' && input.citations === undefined) {
-        throw new BrowserCollectionError('新的原生引用采集必须显式提供 citations 清单，普通正文链接不能代替引用。');
+        throw BrowserCollectionError.coded('invalid_request', 400, { reason: 'capture_citations' });
       }
       fs.mkdirSync(path.dirname(files.rawFile), { recursive: true });
       capture = { version: 1, storedAt: new Date().toISOString(), input };
@@ -208,7 +208,7 @@ export async function ingestBrowserObservation(value: unknown, options: BrowserI
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         capture = readCapture(input.captureId)!;
-        if (!isDeepStrictEqual(stripOptimizationLink(capture.input), stripOptimizationLink(input))) throw new BrowserCollectionError('此采集编号已保存其他内容，不能覆盖原始记录。', 409);
+        if (!isDeepStrictEqual(stripOptimizationLink(capture.input), stripOptimizationLink(input))) throw BrowserCollectionError.coded('stale_request', 409, { reason: 'capture_conflict' });
       }
     }
     if (input.entryType === 'web_answer' && !fs.existsSync(files.answerFile)) {

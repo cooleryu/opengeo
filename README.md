@@ -38,6 +38,7 @@
 | **Audit pages from your AI client** | [Remote MCP](#remote-mcp-zero-install) | Add 1 URL (zero local install) |
 | **Capture real AI answers & fix your repo** | [Agent skill](#quick-start) | 1 command (`npx skills add`) |
 | **Track history & competitors visually** | [Local dashboard](#optional-local-dashboard) | `npm run dev` on `127.0.0.1:4327` |
+| **Have rewrites, outreach drafts & 8 weeks of tracked live checks done for you** | [8-Week Sprint or free sample audit](https://getopengeo.com/pricing?utm_source=github) | `$99` one-time, or `$0` for the sample audit |
 
 ---
 
@@ -144,7 +145,7 @@ Open `http://127.0.0.1:4327`. While it is running, new checks from your coding a
 
 | Stage | What runs |
 | --- | --- |
-| **1. Site or repo check (~10s)** | Checks your public page and `robots.txt` for AI search crawlers (`OAI-SearchBot`, `Googlebot`, `PerplexityBot`, `Claude-SearchBot`), WAF/403 blocks, static HTML gaps, `noindex`, and canonicals (`repo` mode audits 8 GitHub signals). |
+| **1. Site or repo check (~10s)** | Checks your public page and `robots.txt` for AI search crawlers (`OAI-SearchBot`, `ChatGPT-User`, `Googlebot`, `PerplexityBot`, `Claude-SearchBot`), WAF/403 blocks, static HTML gaps, `noindex`, and canonicals (`repo` mode audits 8 GitHub signals). |
 | **2. Browser capture** | Drives desktop Chrome, Edge, Chromium, or Brave over local CDP in ChatGPT Temporary Chat and Google AI Overviews, pausing cleanly on sign-in or verification. |
 | **3. Rival page diff** | Compares raw HTML and JS-rendered HTML of your pages against the exact competitor pages AI cited, plus identifies external lists AI relies on without naming you. |
 | **4. Critic review** | Runs a 6-check pass (using a fresh reviewer subagent where your coding tool supports it) strictly against raw saved evidence to reject unsupported claims and placebo tweaks. |
@@ -165,10 +166,10 @@ Open `http://127.0.0.1:4327`. While it is running, new checks from your coding a
 | Item | Details |
 | --- | --- |
 | **Agent Skill** | **Node.js 22+** with zero npm dependencies (Claude Code, Codex, Antigravity, Cursor). |
-| **Browser Capture** | Needs a desktop graphical session (macOS, Linux, Windows) with Chrome, Edge, or Chromium (Brave auto-detected on macOS, or set `OPENGEO_CHROME_BIN`). Step 1 site & repo checks work anywhere including SSH and CI. |
+| **Browser Capture** | Needs a desktop graphical session (macOS, Linux, Windows) with Chrome, Edge, Brave, or Chromium (all auto-detected, or set `OPENGEO_CHROME_BIN`). Step 1 site & repo checks work anywhere including SSH and CI. |
 | **Local Dashboard** | **Node.js 24** and npm (no Docker, no cloud account). |
 | **AI Engines** | Automated local browser capture covers **ChatGPT** (Temporary Chat) and **Google AI Overviews** (the Google AI Mode tab is not collected automatically). |
-| **Not a fit if** | You want a hosted cloud service sweeping hundreds of prompts on a schedule with zero local setup. |
+| **Not a fit if** | You want a hosted cloud service sweeping hundreds of prompts on a schedule with zero local setup. If you would rather have the work done for you, see the [8-Week Sprint](https://getopengeo.com/pricing?utm_source=github). |
 
 </details>
 

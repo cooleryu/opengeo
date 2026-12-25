@@ -40,6 +40,7 @@ import {
   SECRET_HASH_PATTERN,
   SECRET_QUERY_KEY,
   cleanCapturedText,
+  detectFirstPick,
   detectRobotCheck,
   extractCapturedAnswer,
   extractCitationSignals,
@@ -60,6 +61,7 @@ export {
   CITATION_SIGNALS,
   buildBrandVariantRegexes,
   cleanCapturedText,
+  detectFirstPick,
   detectRobotCheck,
   extractCitationSignals,
   extractRegistrableDomain,
@@ -72,10 +74,16 @@ export {
   unwrapDirectRedirect,
 };
 
+export const QUICK_CHECK_VERSION = '0.6.0';
+export const CAPTURE_SCHEMA_VERSION = 1;
+/** 2 stays reserved for a wrong command line, so an agent never mistakes a typo for a paused browser. */
+export const EXIT_CODES = Object.freeze({ ok: 0, error: 1, usage: 2, handoff: 10, sigint: 130, sigterm: 143 });
 export const MAX_PROMPTS = 3;
 export const DEFAULT_WAITS = Object.freeze({ minWaitMs: 8000, quietMs: 6000, maxWaitMs: 75000 });
 export const REDIRECT_LOOKUP_USER_AGENT =
-  'OpenGEO-QuickCheck/0.6.0 (+https://github.com/cooleryu/opengeo)';
+  `OpenGEO-QuickCheck/${QUICK_CHECK_VERSION} (+https://github.com/cooleryu/opengeo)`;
+
+export class UsageError extends Error {}
 
 const ANSWER_PREVIEW_CHARS = 4000;
 const ANSWER_LINKS_LIMIT = 30;
@@ -144,9 +152,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const jitter = (minMs, maxMs) =>
   sleep(minMs + Math.floor(Math.random() * Math.max(1, maxMs - minMs + 1)));
 
-export function shellQuote(arg) {
+export function shellQuote(arg, platform = process.platform) {
   const s = String(arg);
   if (/^[A-Za-z0-9_./:@=+-]+$/.test(s)) return s;
+  if (platform === 'win32') {
+    return `"${s.replace(/(["\\])/g, '\\$1').replace(/%/g, '%%')}"`;
+  }
   return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
@@ -185,10 +196,11 @@ export function usageText() {
     '  --keep-open             Keep the launched browser window open after finishing',
     '  --no-resolve-redirects  Skip reading Location headers on Google /goto citation links',
     '  --interactive           On sign-in / verification, wait for Enter in this terminal instead of exiting',
-    '  --help                  Show this help message',
+    '  --version, -v           Print the version',
+    '  --help, -h              Show this help message',
     '',
     'Environment: OPENGEO_CHROME_BIN=<path> picks a specific Chrome/Edge/Chromium/Brave binary.',
-    'Exit codes: 0 ok, 1 error, 2 needs human handoff (run resumeCommand), 130/143 interrupted.',
+    'Exit codes: 0 ok, 1 error, 2 wrong command line, 10 needs human handoff (run resumeCommand), 130/143 interrupted.',
   ].join('\n');
 }
 
@@ -211,12 +223,17 @@ export function parseCliArgs(argv) {
     resolveRedirects: true,
     interactive: false,
     help: false,
+    version: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === '--help' || token === '-h') {
       opts.help = true;
+      continue;
+    }
+    if (token === '--version' || token === '-v') {
+      opts.version = true;
       continue;
     }
     if (token === '--resume') {
@@ -236,12 +253,12 @@ export function parseCliArgs(argv) {
       continue;
     }
     if (!token.startsWith('--')) {
-      throw new Error(`Unexpected argument: ${token}`);
+      throw new UsageError(`Unexpected argument: ${token}`);
     }
     const key = token.slice(2);
     const val = argv[i + 1];
     if (val === undefined || val.startsWith('--')) {
-      throw new Error(`Missing value for --${key}`);
+      throw new UsageError(`Missing value for --${key}`);
     }
     i++;
     switch (key) {
@@ -273,13 +290,13 @@ export function parseCliArgs(argv) {
         break;
       case 'profile-dir': {
         const trimmed = val.trim();
-        if (!trimmed) throw new Error('--profile-dir must not be empty');
+        if (!trimmed) throw new UsageError('--profile-dir must not be empty');
         opts.profileDir = path.resolve(trimmed);
         break;
       }
       case 'out': {
         const trimmed = val.trim();
-        if (!trimmed) throw new Error('--out must not be empty');
+        if (!trimmed) throw new UsageError('--out must not be empty');
         opts.out = path.resolve(trimmed);
         break;
       }
@@ -293,42 +310,42 @@ export function parseCliArgs(argv) {
         opts.maxWaitMs = Number(val);
         break;
       default:
-        throw new Error(`Unknown option: --${key}`);
+        throw new UsageError(`Unknown option: --${key}`);
     }
   }
 
   // `domain` keeps the first target for single-domain callers.
   const finalize = () => ({ ...opts, queries, domains, domain: domains[0] || '' });
-  if (opts.help) return finalize();
+  if (opts.help || opts.version) return finalize();
 
   if (!['chatgpt', 'google', 'both'].includes(opts.engine)) {
-    throw new Error('--engine must be chatgpt, google, or both');
+    throw new UsageError('--engine must be chatgpt, google, or both');
   }
   if (opts.language !== 'auto' && !/^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$/i.test(opts.language)) {
-    throw new Error('--language must be auto or a valid language code (e.g. en, zh, ja, de)');
+    throw new UsageError('--language must be auto or a valid language code (e.g. en, zh, ja, de)');
   }
   if (opts.resume) {
     if (!opts.cdpUrl) {
-      throw new Error('--resume requires --cdp-url from the paused browser session');
+      throw new UsageError('--resume requires --cdp-url from the paused browser session');
     }
     if (opts.engine === 'both') {
-      throw new Error('--resume requires --engine chatgpt or --engine google');
+      throw new UsageError('--resume requires --engine chatgpt or --engine google');
     }
     if (queries.length > 1) {
-      throw new Error('--resume accepts at most one --query');
+      throw new UsageError('--resume accepts at most one --query');
     }
   } else {
     if (queries.length === 0) {
-      throw new Error('At least one --query is required');
+      throw new UsageError('At least one --query is required');
     }
     if (queries.length > MAX_PROMPTS) {
-      throw new Error(
+      throw new UsageError(
         `Quick check is limited to ${MAX_PROMPTS} prompts per run (received ${queries.length}). For larger prompt sets, use the full OpenGEO app: https://github.com/cooleryu/opengeo`,
       );
     }
     const overlap = findOverlappingPromptPair(queries);
     if (overlap) {
-      throw new Error(
+      throw new UsageError(
         `Overlapping --query prompts detected ("${overlap[0]}" vs "${overlap[1]}"). Each prompt must test a distinct buyer intent (category discovery, incumbent alternative, or specific use case).`,
       );
     }
@@ -340,11 +357,11 @@ export function parseCliArgs(argv) {
     ['--max-wait-ms', opts.maxWaitMs],
   ]) {
     if (!Number.isFinite(num) || num < 0) {
-      throw new Error(`${label} must be a non-negative number`);
+      throw new UsageError(`${label} must be a non-negative number`);
     }
   }
   if (opts.minWaitMs > opts.maxWaitMs) {
-    throw new Error('--min-wait-ms cannot exceed --max-wait-ms');
+    throw new UsageError('--min-wait-ms cannot exceed --max-wait-ms');
   }
 
   return finalize();
@@ -502,6 +519,45 @@ export async function resolveCapturedLinks(links, { fetchImpl = fetch, maxResolv
   );
 }
 
+const MAC_BROWSERS = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'];
+const WINDOWS_BROWSERS = [
+  ['Google', 'Chrome', 'Application', 'chrome.exe'],
+  ['Microsoft', 'Edge', 'Application', 'msedge.exe'],
+  ['BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'],
+  ['Chromium', 'Application', 'chrome.exe'],
+];
+const LINUX_BROWSERS = [
+  'google-chrome', 'google-chrome-stable', 'microsoft-edge', 'microsoft-edge-stable',
+  'brave-browser', 'brave-browser-stable', 'brave', 'chromium', 'chromium-browser',
+];
+const LINUX_BIN_DIRS = ['/usr/bin', '/usr/local/bin', '/snap/bin'];
+const LINUX_OPT_BROWSERS = [
+  '/opt/google/chrome/chrome',
+  '/opt/microsoft/msedge/msedge',
+  '/opt/brave.com/brave/brave-browser',
+];
+
+function browserCandidates(platform, env) {
+  if (platform === 'darwin') {
+    const roots = ['/Applications', ...(env.HOME ? [path.posix.join(env.HOME, 'Applications')] : [])];
+    return MAC_BROWSERS.flatMap((app) => roots.map((root) => `${root}/${app}.app/Contents/MacOS/${app}`));
+  }
+  if (platform === 'win32') {
+    // A 32-bit Node.js sees PROGRAMFILES as the x86 folder; PROGRAMW6432 still points at the 64-bit one.
+    const roots = [env.PROGRAMFILES, env.PROGRAMW6432, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean);
+    return WINDOWS_BROWSERS.flatMap((parts) => [...new Set(roots)].map((root) => path.win32.join(root, ...parts)));
+  }
+  const dirs = [...LINUX_BIN_DIRS, ...String(env.PATH || '').split(':').filter((dir) => dir.startsWith('/'))];
+  const names = LINUX_BROWSERS.flatMap((name) => [...new Set(dirs)].map((dir) => path.posix.join(dir, name)));
+  // Snap builds come last: their sandbox often cannot write the isolated profile folder.
+  return [
+    ...names.filter((file) => !file.startsWith('/snap/')),
+    ...LINUX_OPT_BROWSERS,
+    ...names.filter((file) => file.startsWith('/snap/')),
+  ];
+}
+
+/** Finds Chrome, Edge, Brave or Chromium, in that order, unless OPENGEO_CHROME_BIN picks one. */
 export function findBrowserBinary({
   platform = process.platform,
   env = process.env,
@@ -509,39 +565,7 @@ export function findBrowserBinary({
 } = {}) {
   const explicit = env.OPENGEO_CHROME_BIN?.trim();
   if (explicit && existsSync(explicit)) return explicit;
-
-  const candidates = [];
-  if (platform === 'darwin') {
-    candidates.push(
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-      '/Applications/Chromium.app/Contents/MacOS/Chromium',
-      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-    );
-  } else if (platform === 'win32') {
-    const roots = [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean);
-    for (const root of roots) {
-      candidates.push(
-        path.win32.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-        path.win32.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        path.win32.join(root, 'Chromium', 'Application', 'chrome.exe'),
-      );
-    }
-  } else {
-    candidates.push(
-      '/usr/bin/google-chrome',
-      '/usr/bin/google-chrome-stable',
-      '/usr/bin/chromium',
-      '/usr/bin/chromium-browser',
-      '/usr/bin/microsoft-edge',
-      '/snap/bin/chromium',
-    );
-  }
-
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
+  return browserCandidates(platform, env).find((candidate) => existsSync(candidate)) ?? null;
 }
 
 export function summarizeCapture({
@@ -567,12 +591,45 @@ export function summarizeCapture({
     evalLinks,
     answerLinks,
   } = extractCapturedAnswer({ engine, query: queryText, language, snapshot });
+  const hasCitationMeta =
+    engine === 'chatgpt' &&
+    (typeof snapshot?.citationsCollapsed === 'boolean' ||
+      allLinks.some((link) => typeof link?.inCitationContainer === 'boolean'));
+  const citationsCollapsed = hasCitationMeta ? Boolean(snapshot?.citationsCollapsed) : null;
+  const nativeEvalLinks = hasCitationMeta ? evalLinks.filter((l) => l.inCitationContainer === true) : evalLinks;
+  const bodyOnlyEvalLinks = hasCitationMeta ? evalLinks.filter((l) => l.inCitationContainer !== true) : [];
+  const citationEvalLinks = hasCitationMeta ? nativeEvalLinks : evalLinks;
+
+  let citationSource = null;
+  let citationsComplete = null;
+  if (hasCitationMeta && hasAnswer) {
+    if (nativeEvalLinks.length > 0) {
+      citationSource = 'native';
+      citationsComplete = !citationsCollapsed;
+    } else if (citationsCollapsed) {
+      citationSource = 'unknown';
+      citationsComplete = false;
+    } else if (bodyOnlyEvalLinks.length > 0) {
+      citationSource = 'body_links';
+      citationsComplete = true;
+    } else {
+      citationSource = 'none';
+      citationsComplete = true;
+    }
+  } else if (engine === 'google' && hasAnswer) {
+    citationSource = answerLinks.length > 0 ? 'native' : 'none';
+    citationsComplete = true;
+  }
+
   const officialLinks = officialTargets.length
-    ? evalLinks.filter((l) => isOfficialForAny(l.url, officialTargets))
+    ? citationEvalLinks.filter((l) => isOfficialForAny(l.url, officialTargets))
+    : [];
+  const bodyOfficialLinks = officialTargets.length
+    ? bodyOnlyEvalLinks.filter((l) => isOfficialForAny(l.url, officialTargets))
     : [];
 
   const externalMap = new Map();
-  for (const link of evalLinks) {
+  for (const link of citationEvalLinks) {
     const host = extractRegistrableDomain(link.url);
     if (!host || INTERNAL_IGNORE_HOSTS.has(host) || isGenuineGoogleSearchHost(host)) continue;
     if (officialTargets.length && isOfficialForAny(link.url, officialTargets)) continue;
@@ -595,8 +652,29 @@ export function summarizeCapture({
     brandClean && hasAnswer && evalText ? matchesBrandText(evalText, brandClean, officialTargets) : null;
 
   let citationsPresent = null;
-  if (hasAnswer) citationsPresent = answerLinks.length > 0;
-  else if (answerScope === 'none') citationsPresent = false;
+  if (hasAnswer) {
+    if (hasCitationMeta) {
+      citationsPresent = citationSource === 'native' ? true : citationSource === 'unknown' ? null : false;
+    } else {
+      citationsPresent = answerLinks.length > 0;
+    }
+  } else if (answerScope === 'none') {
+    citationsPresent = false;
+  }
+
+  const conditions =
+    engine === 'chatgpt'
+      ? {
+          mode:
+            snapshot?.tempChatPersonalization === 'personalized'
+              ? 'temporary_chat_personalized'
+              : snapshot?.tempChatPersonalization === 'unpersonalized'
+                ? 'temporary_chat_unpersonalized'
+                : isTemporaryChatUrl(pageUrl)
+                  ? 'temporary_chat_unknown'
+                  : 'standard_or_unknown',
+        }
+      : null;
 
   const queryContainsBrand = Boolean(brandClean) && matchesBrandText(queryText, brandClean, officialTargets);
   const retrievedOfficialLinks =
@@ -635,8 +713,22 @@ export function summarizeCapture({
     totalVisibleLinks: allLinks.length,
     officialDomainChecked: officialTargets.length ? officialTargets.join(', ') : null,
     officialLinkMatches: officialLinks.map((l) => ({ n: l.n, text: l.text, url: l.url })),
+    ...(bodyOfficialLinks.length
+      ? { bodyLinkMatches: bodyOfficialLinks.map((l) => ({ n: l.n, text: l.text, url: l.url })) }
+      : {}),
+    ...(citationSource ? { citationSource } : {}),
+    ...(typeof citationsComplete === 'boolean' ? { citationsComplete } : {}),
+    ...(conditions ? { conditions } : {}),
     brandChecked: brandClean || null,
     brandHintInPageText: brandHint,
+    firstPick: detectFirstPick({
+      answerText: evalText,
+      answerScope,
+      answerComplete,
+      brandRegexes,
+      brandMentioned: brandHint,
+      queryContainsBrand,
+    }),
     citationSignals,
     queryContainsBrand,
     citationsPresent,
@@ -663,6 +755,7 @@ export function compactCaptureResult(r) {
     answerComplete: r.answerComplete ?? null,
     brandChecked: r.brandChecked ?? null,
     brandHintInPageText: r.brandHintInPageText ?? null,
+    firstPick: r.firstPick ?? { status: 'unknown', reason: 'not_recorded' },
     ...(r.citationSignals ? { citationSignals: r.citationSignals } : {}),
     queryContainsBrand: Boolean(r.queryContainsBrand),
     citationsPresent: r.citationsPresent ?? null,
@@ -700,6 +793,21 @@ const CAPTURE_PAGE_EXPR = `(() => {
     return u.href;
   };
   const root = document.querySelector('main') || document.querySelector('[role="main"]') || document.body;
+  const citationContainerRe = /citation|source|footnote|reference/i;
+  const isInCitationContainer = (anchor) => {
+    if (anchor.closest('aside, [data-testid*="citation"], [data-testid*="source"], [data-testid*="footnote"]')) {
+      return true;
+    }
+    let cur = anchor.parentElement;
+    for (let depth = 0; cur && cur !== root && depth < 4; depth += 1) {
+      const attrs = [cur.getAttribute('data-testid'), cur.getAttribute('aria-label'), cur.className]
+        .filter((v) => typeof v === 'string')
+        .join(' ');
+      if (citationContainerRe.test(attrs)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
   const links = [];
   const marks = [];
   for (const anchor of root.querySelectorAll('a[href]')) {
@@ -710,12 +818,27 @@ const CAPTURE_PAGE_EXPR = `(() => {
     const n = links.length + 1;
     const text = (anchor.getAttribute('aria-label') || anchor.innerText || anchor.textContent || '')
       .replace(/\\s+/g, ' ').trim().slice(0, 300);
-    links.push({ n, text, url: href });
+    links.push({ n, text, url: href, inCitationContainer: isInCitationContainer(anchor) });
     const mark = document.createElement('span');
     mark.textContent = ' [L' + n + ']';
     anchor.after(mark);
     marks.push(mark);
   }
+  const citationsCollapsed = [...root.querySelectorAll('button, [role="button"]')].some((el) => {
+    if (!visible(el)) return false;
+    const label = (el.getAttribute('aria-label') || el.innerText || el.textContent || '').trim();
+    const expanded = el.getAttribute('aria-expanded');
+    return /^(?:sources?|citations?|\u6765\u6e90|\u5f15\u7528)(?:\\s*\\(?\\d+\\)?)?$/i.test(label) && expanded !== 'true';
+  });
+  const headerButtons = [...document.querySelectorAll('header button, [role="banner"] button, main button')]
+    .filter((el) => visible(el))
+    .slice(0, 20)
+    .map((el) => (el.getAttribute('aria-label') || el.innerText || el.textContent || '').trim());
+  const tempChatPersonalization = headerButtons.some((t) => /\\bunpersonalized\\b|\u975e\u4e2a\u6027\u5316/i.test(t))
+    ? 'unpersonalized'
+    : headerButtons.some((t) => /\\bpersonalized\\b|\u4e2a\u6027\u5316/i.test(t))
+      ? 'personalized'
+      : 'unknown';
   let pageText = '';
   let assistantText = '';
   let assistantNodeCount = 0;
@@ -763,6 +886,8 @@ const CAPTURE_PAGE_EXPR = `(() => {
     assistantText: assistantText.slice(0, 200000),
     assistantNodeCount,
     links,
+    citationsCollapsed,
+    tempChatPersonalization,
     signInVisible,
   };
 })()`;
@@ -1107,7 +1232,7 @@ async function openBrowserSession(opts, { onSpawn } = {}) {
   const binary = findBrowserBinary();
   if (!binary) {
     throw new Error(
-      'No local Chrome, Edge, or Chromium binary found. Install Google Chrome or pass --cdp-url / OPENGEO_CHROME_BIN.',
+      'No local Chrome, Edge, Brave, or Chromium binary found. Install one of them, or pass --cdp-url / OPENGEO_CHROME_BIN.',
     );
   }
 
@@ -1290,7 +1415,7 @@ async function runSingleCapture(client, item, opts, { resume = false } = {}) {
   };
 }
 
-export function buildResumeCommand({ scriptPath, item, cdpUrl, targetId, submitted, opts = {}, outPath }) {
+export function buildResumeArgs({ scriptPath, item, cdpUrl, targetId, submitted, opts = {}, outPath }) {
   const waitFlags = [];
   for (const [flag, key] of [
     ['--min-wait-ms', 'minWaitMs'],
@@ -1299,31 +1424,33 @@ export function buildResumeCommand({ scriptPath, item, cdpUrl, targetId, submitt
   ]) {
     const value = opts[key];
     if (Number.isFinite(value) && value !== DEFAULT_WAITS[key]) {
-      waitFlags.push(flag, shellQuote(String(value)));
+      waitFlags.push(flag, String(value));
     }
   }
-  const parts = [
+  return [
     'node',
-    shellQuote(scriptPath),
+    scriptPath,
     '--engine',
-    shellQuote(item.engine),
+    item.engine,
     '--query',
-    shellQuote(item.query),
+    item.query,
     '--cdp-url',
-    shellQuote(cdpUrl),
-    ...(targetId ? ['--target-id', shellQuote(targetId)] : []),
+    cdpUrl,
+    ...(targetId ? ['--target-id', targetId] : []),
     ...(submitted ? ['--resume'] : []),
-    ...(opts.language && opts.language !== 'auto' ? ['--language', shellQuote(opts.language)] : []),
-    ...(opts.brand ? ['--brand', shellQuote(opts.brand)] : []),
-    ...normalizeOfficialTargets([...(opts.domains || []), opts.domain]).flatMap((d) => [
-      '--domain',
-      shellQuote(d),
-    ]),
+    ...(opts.language && opts.language !== 'auto' ? ['--language', opts.language] : []),
+    ...(opts.brand ? ['--brand', opts.brand] : []),
+    ...normalizeOfficialTargets([...(opts.domains || []), opts.domain]).flatMap((d) => ['--domain', d]),
     ...waitFlags,
     ...(opts.resolveRedirects === false ? ['--no-resolve-redirects'] : []),
-    ...(outPath ? ['--out', shellQuote(outPath)] : []),
+    ...(outPath ? ['--out', outPath] : []),
   ];
-  return parts.join(' ');
+}
+
+export function buildResumeCommand(params, platform = process.platform) {
+  return buildResumeArgs(params)
+    .map((arg, index) => (index === 0 || arg.startsWith('--') ? arg : shellQuote(arg, platform)))
+    .join(' ');
 }
 
 function isQueueItem(item) {
@@ -1398,11 +1525,25 @@ export function readCaptureFile(filePath) {
   };
 }
 
-/** Newer captures replace older ones for the same engine + prompt; order is preserved. */
-export function mergeCaptureResults(existing, incoming) {
+/**
+ * Merges incoming captures into existing results.
+ * In default 'replace' mode, replaces in place only when engine, language, query, brand, and domain match.
+ * In 'append' mode (used when adding fresh repeat runs to a completed file), preserves prior observations.
+ */
+export function mergeCaptureResults(existing, incoming, { mode = 'replace' } = {}) {
   const merged = Array.isArray(existing) ? [...existing] : [];
+  const sameScope = (a, b) =>
+    a.engine === b.engine &&
+    a.query === b.query &&
+    String(a.language || '') === String(b.language || '') &&
+    String(a.brandChecked || '') === String(b.brandChecked || '') &&
+    String(a.officialDomainChecked || '') === String(b.officialDomainChecked || '');
   for (const capture of Array.isArray(incoming) ? incoming : []) {
-    const idx = merged.findIndex((r) => r.engine === capture.engine && r.query === capture.query);
+    if (mode === 'append') {
+      merged.push(capture);
+      continue;
+    }
+    const idx = merged.findIndex((r) => sameScope(r, capture));
     if (idx >= 0) merged[idx] = capture;
     else merged.push(capture);
   }
@@ -1413,6 +1554,7 @@ export function mergeCaptureResults(existing, incoming) {
 export function writeCaptureFile(outPath, { status, results, pendingQueue = [], handoffItem = null }) {
   fsSync.mkdirSync(path.dirname(outPath), { recursive: true });
   const payload = {
+    schemaVersion: CAPTURE_SCHEMA_VERSION,
     status,
     capturedAt: new Date().toISOString(),
     results,
@@ -1445,13 +1587,17 @@ async function main() {
     console.log(usageText());
     return;
   }
+  if (opts.version) {
+    console.log(QUICK_CHECK_VERSION);
+    return;
+  }
   // Fail before launching a browser window on unsupported runtimes.
   const runtimeProblem = checkNodeRuntime();
   if (runtimeProblem) throw new Error(runtimeProblem);
 
   const existing = opts.out ? readCaptureFile(opts.out) : null;
   if (opts.out && !existing && fsSync.existsSync(opts.out)) {
-    throw new Error(`--out ${opts.out} already exists and is not an OpenGEO capture file; choose another path.`);
+    throw new UsageError(`--out ${opts.out} already exists and is not an OpenGEO capture file; choose another path.`);
   }
   const outPath =
     opts.out ||
@@ -1497,7 +1643,7 @@ async function main() {
         2,
       ),
     );
-    process.exit(signal === 'SIGINT' ? 130 : 143);
+    process.exit(signal === 'SIGINT' ? EXIT_CODES.sigint : EXIT_CODES.sigterm);
   };
   const onSigint = () => onSignal('SIGINT');
   const onSigterm = () => onSignal('SIGTERM');
@@ -1554,7 +1700,7 @@ async function main() {
           pendingQueue,
           handoffItem: item,
         });
-        const resumeCommand = buildResumeCommand({
+        const resumeParams = {
           scriptPath: fileURLToPath(import.meta.url),
           item,
           cdpUrl: session.cdpUrl,
@@ -1562,7 +1708,9 @@ async function main() {
           submitted: Boolean(submitted),
           opts,
           outPath,
-        });
+        };
+        const resumeArgs = buildResumeArgs(resumeParams);
+        const resumeCommand = buildResumeCommand(resumeParams);
         console.log(
           JSON.stringify(
             {
@@ -1574,6 +1722,7 @@ async function main() {
               detail,
               cdpUrl: session.cdpUrl,
               targetId: target.id || null,
+              resumeArgs,
               resumeCommand,
               completedCaptures: state.results.length,
               captureFile: outPath,
@@ -1583,12 +1732,13 @@ async function main() {
             2,
           ),
         );
-        process.exitCode = 2;
+        process.exitCode = EXIT_CODES.handoff;
         return;
       }
 
       lastRunByEngine[item.engine] = Date.now();
-      state.results = mergeCaptureResults(state.results, [outcome.capture]);
+      const mergeMode = !opts.resume && existing?.status === 'ok' ? 'append' : 'replace';
+      state.results = mergeCaptureResults(state.results, [outcome.capture], { mode: mergeMode });
       state.newCaptures += 1;
       writeCaptureFile(outPath, {
         status: 'partial',
@@ -1646,6 +1796,7 @@ if (isEntrypoint) {
       JSON.stringify(
         {
           status: 'error',
+          ...(err instanceof UsageError ? { code: 'usage_error' } : {}),
           error: err instanceof Error ? err.message : String(err),
           ...(err?.runDetails || {}),
         },
@@ -1653,6 +1804,6 @@ if (isEntrypoint) {
         2,
       ),
     );
-    process.exitCode = 1;
+    process.exitCode = err instanceof UsageError ? EXIT_CODES.usage : EXIT_CODES.error;
   });
 }

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { bringPageToFront, collectBrowserQuestion, submitBrowserCapture } from './browser-collector.mjs';
 import { browserLaunchFailureCode, collectFailureReason, formatCollectEvent } from './collect-events.mjs';
 import { createMutex, DEFAULT_ENGINE_COOLDOWNS, runCollectionBatch } from './collect-scheduler.mjs';
+import { findBrowserBinary } from '../plugin/skills/ai-search-visibility-check/scripts/quick-check.mjs';
 
 // The browser remains the collection surface. This command never reads cookies
 // or subscription credentials and never substitutes an API answer for a web answer.
@@ -513,9 +514,14 @@ async function openChromeWorkspace() {
   }
   const profileDir = path.join(root, 'data', 'browser-profile');
   await fs.mkdir(profileDir, { recursive: true, mode: 0o700 });
+  const detectedBinary = findBrowserBinary();
   const candidates = [
+    ...(process.env.OPENGEO_CHROME_BIN?.trim()
+      ? [{ executablePath: process.env.OPENGEO_CHROME_BIN.trim(), label: 'Custom browser (OPENGEO_CHROME_BIN)' }]
+      : []),
     { channel: 'chrome', label: 'Google Chrome' },
     { channel: 'msedge', label: 'Microsoft Edge' },
+    ...(detectedBinary ? [{ executablePath: detectedBinary.path, label: detectedBinary.label }] : []),
     { channel: undefined, label: 'Chromium' },
   ];
   const launchErrors = [];
@@ -523,6 +529,7 @@ async function openChromeWorkspace() {
     try {
       const context = await chromium.launchPersistentContext(profileDir, {
         ...(candidate.channel ? { channel: candidate.channel } : {}),
+        ...(candidate.executablePath ? { executablePath: candidate.executablePath } : {}),
         headless: false,
         viewport: null,
       });

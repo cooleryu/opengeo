@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
+import { resolveRequestUiLanguage, routeErrorResponse } from '@/lib/geo/i18n-server';
+import { requireLocalRequest } from '@/lib/geo/local-request';
 import { getGeoState, GeoError } from '@/lib/geo/store';
-import { GeoProjectError, withGeoProject, currentGeoProject } from '@/lib/geo/projects';
+import { withGeoProject, currentGeoProject } from '@/lib/geo/projects';
 import { getResearchBatch, listResearchRuns } from '@/lib/geo/research';
-import { requestResearchStop, ResearchStoreError } from '@/lib/geo/research-store';
+import { requestResearchStop } from '@/lib/geo/research-store';
 import { buildQuestionDetail, parseQuestionDetailFilters } from '@/lib/geo/question-detail';
 import { attachOverviewData } from '@/lib/geo/overview-data';
 
@@ -16,38 +17,35 @@ export async function GET(request: NextRequest) {
     requireLocalRequest(request);
     let filters;
     try { filters = parseQuestionDetailFilters(request.nextUrl.searchParams); }
-    catch (error) { throw new GeoError(error instanceof Error ? error.message : '查询参数无效。', 400); }
+    catch (error) { throw error instanceof Error ? new GeoError(error.message, 400) : GeoError.coded('invalid_request'); }
     return withGeoProject(request.nextUrl.searchParams.get('project'), () => {
     const state = getGeoState();
     const batchId = request.nextUrl.searchParams.get('batch');
     const batch = batchId && batchId !== state.latestResearch?.id
       ? attachOverviewData(getResearchBatch(currentGeoProject(), batchId))
       : (state.latestResearch ?? null);
-    if (batchId && !batch) throw new GeoError('没有找到当前项目的研究批次。', 404);
+    if (batchId && !batch) throw GeoError.coded('not_found', 404, { reason: 'research_batch' });
     const questionId = request.nextUrl.searchParams.get('question');
     const detail = questionId ? buildQuestionDetail(batch, currentGeoProject(), questionId, filters) : null;
-    if (questionId && !detail) throw new GeoError('当前项目没有这道问题。', 404);
+    if (questionId && !detail) throw GeoError.coded('not_found', 404, { reason: 'question' });
     return response({ batch, runs: listResearchRuns(currentGeoProject()), providers: state.settings.collectionProviders,
       ...(questionId ? { question: [...batch!.questions, ...batch!.deferredQuestions].find(q => q.id === questionId), detail } : {}) });
-  }); } catch (error) { return failure(error); }
+  }); } catch (error) { return failure(error, request); }
 }
 
 export async function POST(request: NextRequest) {
   try {
     requireLocalRequest(request, true);
     const body = await request.json();
-    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new GeoError('请求格式无效。');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw GeoError.coded('invalid_request');
     if (body.action === 'stop') {
-      if (typeof body.projectId !== 'string' || typeof body.runId !== 'string' || !body.runId) throw new GeoError('缺少项目或搜索编号。');
+      if (typeof body.projectId !== 'string' || typeof body.runId !== 'string' || !body.runId) throw GeoError.coded('invalid_request', 400, { reason: 'run_ids' });
       return withGeoProject(body.projectId, () => response({ run: requestResearchStop(currentGeoProject(), body.runId) }));
     }
-    throw new GeoError('旧版搜索 API 采集已下线，请使用 ChatGPT / Google 浏览器采集（/api/geo/browser-collect）。', 410);
-  } catch (error) { return failure(error); }
+    throw GeoError.coded('search_api_retired', 410);
+  } catch (error) { return failure(error, request); }
 }
 
-function failure(error: unknown) {
-  return NextResponse.json(
-    { error: error instanceof Error ? error.message : '操作失败，未自动重试。' },
-    { status: error instanceof LocalRequestError || error instanceof GeoError || error instanceof GeoProjectError || error instanceof ResearchStoreError ? error.status : error instanceof SyntaxError ? 400 : 500 },
-  );
+function failure(error: unknown, request: NextRequest) {
+  return routeErrorResponse(error, resolveRequestUiLanguage(request), 'research_request_failed');
 }

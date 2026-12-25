@@ -2,6 +2,26 @@
 
 All notable changes to OpenGEO are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **14-check page readiness, split by engine:** `opengeo-audit.mjs page` now runs the same 14 checks as the hosted Remote MCP, reports ChatGPT and Google AI readiness separately, and covers `ChatGPT-User`.
+- **#1 Pick in saved captures and `diff`:** captures carry `schemaVersion: 1` and a conservative `firstPick` result, and `diff` compares Brand Mentioned, #1 Pick, and Official Site Cited by rate. Older captures still load and are left out of the #1 Pick denominator.
+- **`--version` / `-v`** in both CLI scripts, and Chrome, Edge, Brave, and Chromium auto-detection on macOS, Windows, and Linux.
+- `server.json` for the MCP Registry, `SECURITY.md`, a Node 22 and 24 CI matrix, and a production build step in CI.
+
+### Changed
+
+- `quick-check.mjs` exits `10` when it needs a person (sign-in, verification, pause). Exit `2` now only means a usage error; scripts that treated `2` as a handoff should switch to `10`.
+- The Overview dashboard shows Brand Mentioned, #1 Pick, and Official Site Cited side by side at the top.
+
+### Fixed
+
+- API errors follow the request language instead of falling back to Chinese on English pages.
+- The model setup copy now describes what the local dashboard keeps on your computer, and the per-answer model call count matches actual behavior.
+- `repo` mode no longer mistakes a bold call-to-action link bar for the README's first paragraph.
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

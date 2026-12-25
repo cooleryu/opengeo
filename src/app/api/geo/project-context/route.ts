@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { resolveRequestUiLanguage, serverErrorResponse } from '@/lib/geo/i18n-server';
-import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
+import { resolveRequestUiLanguage, routeErrorResponse, serverErrorResponse } from '@/lib/geo/i18n-server';
+import { requireLocalRequest } from '@/lib/geo/local-request';
 import {
   readProjectContext,
   synthesizeProjectContextMarkdown,
   writeProjectContext,
 } from '@/lib/geo/project-context';
-import { GeoProjectError, resolveGeoProject } from '@/lib/geo/projects';
+import { resolveGeoProject } from '@/lib/geo/projects';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -36,18 +36,12 @@ export async function GET(request: NextRequest) {
       { headers: HEADERS },
     );
   } catch (error) {
-    if (error instanceof LocalRequestError) {
-      return serverErrorResponse(error, resolveRequestUiLanguage(request));
-    }
-    const known = error instanceof GeoProjectError;
-    return NextResponse.json(
-      { error: known ? error.message : '无法读取项目事实档案。' },
-      { status: known ? error.status : 500, headers: HEADERS },
-    );
+    return routeErrorResponse(error, resolveRequestUiLanguage(request), 'project_context_read_failed');
   }
 }
 
 export async function PUT(request: NextRequest) {
+  const lang = resolveRequestUiLanguage(request);
   try {
     requireLocalRequest(request, true);
     const body = (await request.json().catch(() => null)) as {
@@ -56,10 +50,7 @@ export async function PUT(request: NextRequest) {
     } | null;
 
     if (!body || typeof body !== 'object') {
-      return NextResponse.json(
-        { error: '请求格式无效。' },
-        { status: 400, headers: HEADERS },
-      );
+      return serverErrorResponse({ code: 'invalid_request', status: 400 }, lang);
     }
 
     const projectId = resolveGeoProject(
@@ -67,15 +58,15 @@ export async function PUT(request: NextRequest) {
     );
     const markdown = typeof body.markdown === 'string' ? body.markdown : '';
     if (!markdown.trim()) {
-      return NextResponse.json(
-        { error: '项目事实档案不能为空。' },
-        { status: 400, headers: HEADERS },
+      return serverErrorResponse(
+        { code: 'invalid_request', status: 400, params: { reason: 'project_context_empty' } },
+        lang,
       );
     }
     if (Buffer.byteLength(markdown, 'utf8') > MAX_CONTEXT_BYTES) {
-      return NextResponse.json(
-        { error: '项目事实档案内容过长，请控制在 64 KB 以内。' },
-        { status: 400, headers: HEADERS },
+      return serverErrorResponse(
+        { code: 'input_too_large', status: 400, params: { reason: 'project_context' } },
+        lang,
       );
     }
 
@@ -91,13 +82,6 @@ export async function PUT(request: NextRequest) {
       { headers: HEADERS },
     );
   } catch (error) {
-    if (error instanceof LocalRequestError) {
-      return serverErrorResponse(error, resolveRequestUiLanguage(request));
-    }
-    const known = error instanceof GeoProjectError;
-    return NextResponse.json(
-      { error: known ? error.message : '保存项目事实档案失败。' },
-      { status: known ? error.status : 500, headers: HEADERS },
-    );
+    return routeErrorResponse(error, lang, 'project_context_save_failed');
   }
 }

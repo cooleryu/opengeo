@@ -5,39 +5,28 @@ import {
   getCompetitorCandidates,
   updateCompetitorCandidate,
 } from '@/lib/geo/competitor-candidates';
-import { CompetitorError } from '@/lib/geo/competitors';
-import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
-import { GeoProjectError, withGeoProject } from '@/lib/geo/projects';
+import { resolveRequestUiLanguage, routeErrorResponse } from '@/lib/geo/i18n-server';
+import { requireLocalRequest } from '@/lib/geo/local-request';
+import { withGeoProject } from '@/lib/geo/projects';
 import { isResearchEngine } from '@/lib/geo/research-engines';
+import { GeoError } from '@/lib/geo/store';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 function scope(language: unknown, engine: unknown) {
   if (language != null && language !== 'zh' && language !== 'en')
-    throw new CompetitorError('语言范围无效。');
+    throw GeoError.coded('invalid_request', 400, { reason: 'language_scope' });
   if (engine != null && engine !== 'all' && !isResearchEngine(engine))
-    throw new CompetitorError('平台范围无效。');
+    throw GeoError.coded('invalid_request', 400, { reason: 'engine_scope' });
   return {
     language: language === 'en' ? 'en' as const : 'zh' as const,
     engine: isResearchEngine(engine) ? engine : 'all' as const,
   };
 }
 
-function failure(error: unknown) {
-  return NextResponse.json(
-    { error: error instanceof Error ? error.message : '候选读取失败。' },
-    {
-      status:
-        error instanceof LocalRequestError ||
-        error instanceof CompetitorError ||
-        error instanceof GeoProjectError
-          ? error.status
-          : error instanceof SyntaxError
-            ? 400
-            : 500,
-    },
-  );
+function failure(error: unknown, request: NextRequest) {
+  return routeErrorResponse(error, resolveRequestUiLanguage(request), 'competitor_candidates_failed');
 }
 
 export async function GET(request: NextRequest) {
@@ -55,7 +44,7 @@ export async function GET(request: NextRequest) {
       ),
     );
   } catch (error) {
-    return failure(error);
+    return failure(error, request);
   }
 }
 
@@ -69,9 +58,9 @@ export async function POST(request: NextRequest) {
       Array.isArray(body) ||
       typeof body.projectId !== 'string'
     )
-      throw new CompetitorError('请求格式无效。');
+      throw GeoError.coded('invalid_request');
     if (body.force !== undefined && typeof body.force !== 'boolean')
-      throw new CompetitorError('重试参数格式无效。');
+      throw GeoError.coded('invalid_request', 400, { reason: 'retry_flag' });
     const requestedScope = scope(body.language, body.engine);
     return await withGeoProject(body.projectId, async () => {
       if (body.action === 'analyze')
@@ -85,6 +74,6 @@ export async function POST(request: NextRequest) {
       );
     });
   } catch (error) {
-    return failure(error);
+    return failure(error, request);
   }
 }

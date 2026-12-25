@@ -211,8 +211,8 @@ export default function ModelSettingsCard({
           <p>
             {onboardingGate
               ? isEn
-                ? 'OpenGEO has no cloud service and collects nothing. Your key and data stay on this computer; only the text being analyzed is sent to the AI provider you choose.'
-                : 'OpenGEO 没有云端服务，不收集任何信息。密钥和资料都留在这台电脑上，只有需要分析的文字会发给你选择的 AI 服务商。'
+                ? 'This local dashboard keeps your API key and SQLite data on this computer. Only the text being analyzed is sent to the model provider you choose.'
+                : '这个本地看板把 API Key 和 SQLite 数据都留在这台电脑上，只有需要分析的文字会发给你选择的模型服务商。'
               : isEn
                 ? 'Used for buyer questions, analysis, drafts, and independent review.'
                 : '用于问题生成、分析、撰写草稿与独立审核。'}

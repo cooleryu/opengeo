@@ -3,7 +3,7 @@
 import { useMemo, type JSX } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { buildObservedCompetitorSnapshot } from '@/lib/geo/observed-competitors';
-import type { MetricSummary } from '@/lib/geo/overview-metrics';
+import type { MetricSummary, SettledTally } from '@/lib/geo/overview-metrics';
 import type { ResearchBatch, ResearchEngine } from '@/lib/geo/research-types';
 import type { getResearchMetrics, ResearchFilter } from '@/lib/geo/research-view';
 import type { GeoProject } from '@/lib/geo/types';
@@ -21,8 +21,8 @@ type OverviewInsightsHeroProps = {
   mention: MetricSummary;
   sourceOnly: boolean;
   officialMetrics: ReturnType<typeof getResearchMetrics>;
-  citation: MetricSummary;
   discoverySplit: { yes: number; total: number };
+  discoveryFirstPick: { first: number; total: number; pending: number };
   brandSplit: { yes: number; total: number };
   focus: FocusFilter;
   jumpFocus: (next: FocusFilter) => void;
@@ -33,6 +33,35 @@ type OverviewInsightsHeroProps = {
   onCompetitor: () => void;
 };
 
+/** One headline number: settled verdicts only, with unverified ones named next to the label. */
+function HeroStat({ tally, label, unit, isEn }: { tally: SettledTally; label: string; unit: string; isEn: boolean }) {
+  return (
+    <div className="pov-hero-stat">
+      <span className={`pov-hero-num ${tally.yes > 0 ? 'is-pos' : ''}`.trim()}>
+        {tally.total > 0 ? (
+          <>
+            {tally.yes}
+            <small>/{tally.total}</small>
+          </>
+        ) : (
+          <span aria-label={isEn ? 'Not measured' : '未测'}>-</span>
+        )}
+      </span>
+      <span className="pov-hero-stat-label">
+        {label}
+        <small>
+          {unit}
+          {tally.pending > 0 && (
+            <em className="pov-hero-pending">
+              {isEn ? ` · ${tally.pending} pending` : ` · 另 ${tally.pending} 条待核`}
+            </em>
+          )}
+        </small>
+      </span>
+    </div>
+  );
+}
+
 export function OverviewInsightsHero({
   batch,
   project,
@@ -41,8 +70,8 @@ export function OverviewInsightsHero({
   mention,
   sourceOnly,
   officialMetrics,
-  citation,
   discoverySplit,
+  discoveryFirstPick,
   brandSplit,
   focus,
   jumpFocus,
@@ -92,6 +121,9 @@ export function OverviewInsightsHero({
     [allEngineSnapshot, batch, snapshotProject, activeLanguage, selectedEngine],
   );
 
+  const { brandMentioned, officialSiteCited } = competitorSnapshot.headline;
+  const mentionSettled = mention.yes + mention.no;
+  const firstPick = { yes: discoveryFirstPick.first, total: discoveryFirstPick.total, pending: discoveryFirstPick.pending };
   const perEngineSnapshot = allEngineSnapshot.perEngine;
   const showScoreboard =
     !sourceOnly &&
@@ -118,14 +150,24 @@ export function OverviewInsightsHero({
                 <strong className={mention.yes > 0 ? 'is-pos' : ''}>
                   {sourceOnly
                     ? `${officialMetrics.found}/${officialMetrics.completed}`
-                    : `${mention.yes}/${mention.completed}`}
+                    : mentionSettled > 0
+                      ? `${mention.yes}/${mentionSettled}`
+                      : '-'}
                 </strong>
               </div>
+              {!sourceOnly && discoveryFirstPick.total > 0 && (
+                <div className="pov-kpi-pill">
+                  <span>{isEn ? '#1 Pick' : '首推 #1'}</span>
+                  <strong className={discoveryFirstPick.first > 0 ? 'is-pos' : ''}>
+                    {discoveryFirstPick.first}/{discoveryFirstPick.total}
+                  </strong>
+                </div>
+              )}
               {!sourceOnly && (
                 <div className="pov-kpi-pill">
                   <span>{isEn ? 'Website cited' : '附了官网链接'}</span>
-                  <strong className={citation.yes > 0 ? 'is-pos' : ''}>
-                    {citation.yes}/{citation.completed}
+                  <strong className={officialSiteCited.yes > 0 ? 'is-pos' : ''}>
+                    {officialSiteCited.total > 0 ? `${officialSiteCited.yes}/${officialSiteCited.total}` : '-'}
                   </strong>
                 </div>
               )}
@@ -200,33 +242,24 @@ export function OverviewInsightsHero({
           aria-label={isEn ? 'Current performance metrics' : '我方当前表现数字'}
         >
           <div className="pov-hero-stats">
-            <div className="pov-hero-stat">
-              <span
-                className={`pov-hero-num ${competitorSnapshot.ownCoveredQuestions > 0 ? 'is-pos' : ''}`.trim()}
-              >
-                {competitorSnapshot.ownCoveredQuestions}
-                <small>/{competitorSnapshot.totalQuestions}</small>
-              </span>
-              <span className="pov-hero-stat-label">
-                {isEn ? 'Prompts mentioned' : '题已被提及'}
-              </span>
-            </div>
-            <div className="pov-hero-stat">
-              <span
-                className={`pov-hero-num ${competitorSnapshot.ownCitationYes > 0 ? 'is-pos' : ''}`.trim()}
-              >
-                {competitorSnapshot.ownCitationYes}
-                <small>/{competitorSnapshot.measuredAnswers}</small>
-              </span>
-              <span className="pov-hero-stat-label">
-                {isEn ? 'Answers citing your site' : '条回答附了官网链接'}
-                {citation.unknown > 0 && (
-                  <em className="pov-hero-pending">
-                    {isEn ? ` · ${citation.unknown} pending` : ` · 另 ${citation.unknown} 条待核`}
-                  </em>
-                )}
-              </span>
-            </div>
+            <HeroStat
+              tally={brandMentioned}
+              label={isEn ? 'Brand mentioned' : '品牌被提及'}
+              unit={isEn ? 'prompts' : '按问题'}
+              isEn={isEn}
+            />
+            <HeroStat
+              tally={firstPick}
+              label={isEn ? '#1 Pick' : '首推 #1'}
+              unit={isEn ? 'non-branded answers' : '非品牌题回答'}
+              isEn={isEn}
+            />
+            <HeroStat
+              tally={officialSiteCited}
+              label={isEn ? 'Official site cited' : '官网被引用'}
+              unit={isEn ? 'answers' : '按回答'}
+              isEn={isEn}
+            />
           </div>
 
           {perEngineSnapshot.length > 0 && (
@@ -255,8 +288,8 @@ export function OverviewInsightsHero({
                   </span>
                   <span className="pov-hero-engine-val">
                     {isEn
-                      ? `You ${item.ownMentionYes}/${item.measured}${pendingCount > 0 ? ` (+${pendingCount} pend)` : ''}`
-                      : `我方 ${item.ownMentionYes}/${item.measured}${pendingCount > 0 ? `（${pendingCount} 待核）` : ''}`}
+                      ? `You ${item.ownMentionYes}/${item.mentionSettled}${pendingCount > 0 ? ` (+${pendingCount} pend)` : ''}`
+                      : `我方 ${item.ownMentionYes}/${item.mentionSettled}${pendingCount > 0 ? `（${pendingCount} 待核）` : ''}`}
                     {item.topWinner && (
                       <em>
                         {isEn ? (

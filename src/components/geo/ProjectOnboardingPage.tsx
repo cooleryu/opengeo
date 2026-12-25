@@ -12,6 +12,7 @@ import type { GeoProject } from '@/lib/geo/types';
 import type { QuestionGenerationJob } from '@/lib/geo/question-types';
 import { deriveProjectNameFromUrl, inferProjectEntryKind, type OnboardingRecord } from '@/lib/geo/project-onboarding-types';
 import BackgroundPreparationStatus from './BackgroundPreparationStatus';
+import { CompanionLinks, REMOTE_MCP_ENDPOINT } from './CompanionLinks';
 import DevI18nLeakHighlighter from './DevI18nLeakHighlighter';
 import ModelSettingsCard from './ModelSettingsCard';
 import OpenGeoBrandMark from './OpenGeoBrandMark';
@@ -44,7 +45,7 @@ function ProjectOnboardingPageInner() {
   const [positioning, setPositioning] = useState('');
   const [targetLanguage, setTargetLanguage] = useState<'en' | 'zh'>('en');
   const [modeChoice, setModeChoice] = useState<'manual' | 'ai' | null>(null);
-  const [copiedSkillCmd, setCopiedSkillCmd] = useState(false);
+  const [copiedText, setCopiedText] = useState('');
   const [notes, setNotes] = useState('');
   const [projectId, setProjectId] = useState('');
   const [result, setResult] = useState<ProjectResponse | null>(null);
@@ -230,12 +231,12 @@ function ProjectOnboardingPageInner() {
     }
   };
 
-  const copySkillCommand = async () => {
+  const copyAgentText = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(SKILL_INSTALL_CMD);
-      setCopiedSkillCmd(true);
+      await navigator.clipboard.writeText(text);
+      setCopiedText(text);
       if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
-      copyResetTimer.current = setTimeout(() => setCopiedSkillCmd(false), 2000);
+      copyResetTimer.current = setTimeout(() => setCopiedText(''), 2000);
     } catch { /* Ignore clipboard failures in restricted webviews. */ }
   };
 
@@ -374,13 +375,27 @@ function ProjectOnboardingPageInner() {
                   ? 'Install the skill once and ask your coding agent to check your site. It creates the project, proposes buyer prompts, and syncs live captures into this dashboard automatically.'
                   : '安装一次技能插件后，直接让编程助手检查你的网站。它会自动建好项目、拟定买家问题，并把实测结果同步到这个本地看板。'}
               </p>
-              <div className="og-onboarding-agent-cmd">
-                <code>{SKILL_INSTALL_CMD}</code>
-                <button type="button" onClick={() => void copySkillCommand()} className="og-onboarding-copy-btn">
-                  {copiedSkillCmd ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                  {copiedSkillCmd ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy' : '复制')}
-                </button>
+              <div className="og-onboarding-agent-cmds">
+                {[
+                  { label: isEn ? 'Skill' : '技能插件', text: SKILL_INSTALL_CMD },
+                  { label: isEn ? 'Remote MCP' : '远程 MCP', text: REMOTE_MCP_ENDPOINT },
+                ].map(({ label, text }) => (
+                  <div className="og-onboarding-agent-cmd" key={text}>
+                    <span>{label}</span>
+                    <code>{text}</code>
+                    <button
+                      type="button"
+                      aria-label={isEn ? `Copy ${label}` : `复制${label}`}
+                      onClick={() => void copyAgentText(text)}
+                      className="og-onboarding-copy-btn"
+                    >
+                      {copiedText === text ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                      {copiedText === text ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy' : '复制')}
+                    </button>
+                  </div>
+                ))}
               </div>
+              <CompanionLinks className="og-onboarding-companion-links" />
             </section>
 
             <form

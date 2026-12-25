@@ -219,6 +219,7 @@ export function OverviewQuestionMatrix({
           }),
         );
         const hasOwnFirstPick = !isBrand && firstPicks.some((fp) => fp.isOwnFirstPick);
+        const isNotFirstPick = firstPicks.length > 0 && firstPicks.every((fp) => fp.status === 'no');
         const aheadRivals = [
           ...new Set(
             firstPicks
@@ -374,17 +375,17 @@ export function OverviewQuestionMatrix({
                 ) : hitCount > 0 ? (
                   <>
                     <span className="pov-tile-stage">
-                      {isBrand
+                      {hasOwnFirstPick
                         ? isEn
-                          ? 'Mentioned'
-                          : '已提及'
-                        : hasOwnFirstPick
+                          ? '#1 pick'
+                          : '首推 #1'
+                        : !isBrand && isNotFirstPick
                           ? isEn
-                            ? '#1 pick'
-                            : '首推 #1'
-                          : isEn
                             ? 'Named (not #1)'
-                            : '已提及（非首推）'}
+                            : '已提及（非首推）'
+                          : isEn
+                            ? 'Mentioned'
+                            : '已提及'}
                     </span>
                     <strong>
                       {hitCount}/{aiVerifiedCount || aiTileItems.length}

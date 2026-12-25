@@ -1,8 +1,12 @@
 import { isProjectOwnedUrl } from './asset-ownership';
 import {
   auditRows,
+  hasCanonicalWebsiteUrl,
   isAiAnswerRow,
+  resolveWebsiteVerdict,
+  tallyVerdicts,
   type AuditedResearchRow,
+  type SettledTally,
 } from './overview-metrics';
 import {
   getBatchResearchEngines,
@@ -62,6 +66,8 @@ export interface ObservedCompetitorEngineSummary {
   engine: ResearchEngine;
   measured: number;
   ownMentionYes: number;
+  /** Answers with a yes or no mention verdict: the denominator for `ownMentionYes`. */
+  mentionSettled: number;
   ownCitationYes: number;
   topWinner: { label: string; questionCount: number } | null;
 }
@@ -76,6 +82,13 @@ export interface ObservedCompetitorSnapshot {
   ownCitationYes: number;
   ownCoveredQuestions: number;
   ownCitedQuestions: number;
+  /** The numbers shown to users. Unverified answers are pending and never part of a denominator. */
+  headline: {
+    /** Questions where at least one AI answer names the brand. */
+    brandMentioned: SettledTally;
+    /** AI answers that link to the project's own website; a repository link does not count. */
+    officialSiteCited: SettledTally;
+  };
   perEngine: ObservedCompetitorEngineSummary[];
   competitors: ObservedCompetitorEntry[];
   gapSources: OverviewGapSource[];
@@ -94,6 +107,24 @@ function classifyRowStatus(row?: AuditedResearchRow): ObservedEngineStatus {
     return 'uncertain';
   }
   return row.observation.status === 'found' ? 'cited' : 'missed';
+}
+
+function summarizeHeadline(
+  rows: readonly AuditedResearchRow[],
+  siteUrl: string | null | undefined,
+): ObservedCompetitorSnapshot['headline'] {
+  const aiRows = rows.filter((row) => row.observation && isAiAnswerRow(row));
+  const mentionsByQuestion = new Map<string, Array<'yes' | 'no' | 'unknown'>>();
+  for (const row of aiRows) {
+    const verdict = row.audit?.answerComplete ? row.audit.mention : 'unknown';
+    mentionsByQuestion.set(row.question.id, [...(mentionsByQuestion.get(row.question.id) ?? []), verdict]);
+  }
+  return {
+    brandMentioned: tallyVerdicts([...mentionsByQuestion.values()].map((verdicts) =>
+      verdicts.includes('yes') ? 'yes' : verdicts.includes('unknown') ? 'unknown' : 'no')),
+    officialSiteCited: tallyVerdicts(!hasCanonicalWebsiteUrl(siteUrl) ? [] : aiRows.map((row) =>
+      row.audit?.answerComplete ? resolveWebsiteVerdict(row.audit, siteUrl) : 'unknown')),
+  };
 }
 
 function resolveEffectiveLanguage(
@@ -143,10 +174,12 @@ export function buildObservedCompetitorSnapshot(
       ownCitationYes: 0,
       ownCoveredQuestions: 0,
       ownCitedQuestions: 0,
+      headline: summarizeHeadline([], project.siteUrl),
       perEngine: activeEngines.map((engine) => ({
         engine,
         measured: 0,
         ownMentionYes: 0,
+        mentionSettled: 0,
         ownCitationYes: 0,
         topWinner: null,
       })),
@@ -178,6 +211,7 @@ export function buildObservedCompetitorSnapshot(
     {
       measured: number;
       ownMentionYes: number;
+      mentionSettled: number;
       ownCitationYes: number;
       winnerCounts: Map<string, { label: string; questionIds: Set<string> }>;
     }
@@ -186,6 +220,7 @@ export function buildObservedCompetitorSnapshot(
     perEngineMap.set(engine, {
       measured: 0,
       ownMentionYes: 0,
+      mentionSettled: 0,
       ownCitationYes: 0,
       winnerCounts: new Map(),
     });
@@ -206,6 +241,7 @@ export function buildObservedCompetitorSnapshot(
     const bucket = perEngineMap.get(row.engine);
     measuredAnswers += 1;
     if (bucket) bucket.measured += 1;
+    if (bucket && audit.mention !== 'unknown') bucket.mentionSettled += 1;
     if (audit.mention === 'yes') {
       ownMentionYes += 1;
       if (bucket) bucket.ownMentionYes += 1;
@@ -505,6 +541,7 @@ export function buildObservedCompetitorSnapshot(
       engine,
       measured: bucket.measured,
       ownMentionYes: bucket.ownMentionYes,
+      mentionSettled: bucket.mentionSettled,
       ownCitationYes: bucket.ownCitationYes,
       topWinner: top ? { label: top.label, questionCount: top.questionIds.size } : null,
     };
@@ -526,6 +563,7 @@ export function buildObservedCompetitorSnapshot(
     ownCitationYes,
     ownCoveredQuestions: ownCoveredSet.size,
     ownCitedQuestions: ownCitedSet.size,
+    headline: summarizeHeadline(audited, project.siteUrl),
     perEngine,
     competitors,
     gapSources,
@@ -547,19 +585,22 @@ export function formatObservedCompetitorReportMarkdown(
     .map((e) => RESEARCH_ENGINE_NAMES[e] ?? e)
     .join(' + ');
   const datePart = snapshot.latestObservedDate ?? (isEn ? 'unmeasured' : '待采集');
+  const { brandMentioned, officialSiteCited } = snapshot.headline;
+  const mentionSettled = snapshot.perEngine.reduce((sum, item) => sum + item.mentionSettled, 0);
+  const siteCited = officialSiteCited.total > 0 ? `${officialSiteCited.yes}/${officialSiteCited.total}` : null;
 
   const lines: string[] = isEn
     ? [
         `## ${snapshot.projectName} — AI Search Competitive Snapshot (${datePart})`,
         '',
         `- Scope: ${snapshot.totalQuestions} buyer prompts · ${snapshot.measuredAnswers} captured answers (${engineList})`,
-        `- ${snapshot.projectName} visibility: mentioned in ${snapshot.ownMentionYes}/${snapshot.measuredAnswers} answers (${snapshot.ownCoveredQuestions}/${snapshot.totalQuestions} prompts); natively cited in ${snapshot.ownCitationYes}/${snapshot.measuredAnswers} answers`,
+        `- ${snapshot.projectName} visibility: mentioned in ${snapshot.ownMentionYes}/${mentionSettled} answers (${brandMentioned.yes}/${brandMentioned.total} prompts)${siteCited ? `; official site cited in ${siteCited} answers` : ''}`,
       ]
     : [
         `## ${snapshot.projectName} — AI 搜索竞品占位战报（${datePart}）`,
         '',
         `- 实测范围：${snapshot.totalQuestions} 道买家问题 · ${snapshot.measuredAnswers} 条真实回答（${engineList}）`,
-        `- ${snapshot.projectName} 当前表现：${snapshot.ownMentionYes}/${snapshot.measuredAnswers} 条回答被提及（覆盖 ${snapshot.ownCoveredQuestions}/${snapshot.totalQuestions} 题），${snapshot.ownCitationYes}/${snapshot.measuredAnswers} 条带原生引用`,
+        `- ${snapshot.projectName} 当前表现：${snapshot.ownMentionYes}/${mentionSettled} 条回答被提及（覆盖 ${brandMentioned.yes}/${brandMentioned.total} 题）${siteCited ? `，${siteCited} 条引用官网` : ''}`,
       ];
 
   if (snapshot.competitors.length > 0) {

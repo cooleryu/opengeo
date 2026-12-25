@@ -1,10 +1,12 @@
 /**
- * Instant site readiness checks (robots.txt AI crawlers + 10 static checks), post-deploy
+ * Instant site readiness checks (robots.txt AI crawlers + 14 checks split by engine), post-deploy
  * assertion verification (`verify`), and two-round capture diffing (`diff`).
  *
  * Pure, zero-dependency module shared inside the standalone skill folder: no `node:` imports,
  * no network I/O, no timers, and no top-level side effects.
  */
+
+import { FORENSICS_FLAG_CODES } from './page-forensics.mjs';
 
 export const ROBOTS_MAX_BYTES = 500 * 1024;
 const MAX_PATTERN_LENGTH = 512;
@@ -14,6 +16,7 @@ const EVIDENCE_CAP = 160;
 export const AI_CRAWLERS = Object.freeze([
   Object.freeze({ id: 'googlebot', token: 'Googlebot', group: 'answers' }),
   Object.freeze({ id: 'oai_searchbot', token: 'OAI-SearchBot', group: 'answers' }),
+  Object.freeze({ id: 'chatgpt_user', token: 'ChatGPT-User', group: 'answers' }),
   Object.freeze({ id: 'perplexitybot', token: 'PerplexityBot', group: 'answers' }),
   Object.freeze({ id: 'claude_searchbot', token: 'Claude-SearchBot', group: 'answers' }),
   Object.freeze({ id: 'gptbot', token: 'GPTBot', group: 'training' }),
@@ -30,23 +33,71 @@ export const HERO_SEMANTIC_CHECK_IDS = Object.freeze([
   'hero_answerable',
 ]);
 
-export const READINESS_GAP_PRIORITY = Object.freeze([
-  'waf_reachable',
+/** Same check ids and order as the hosted OpenGEO MCP server, so both reports line up. */
+export const READINESS_CHECK_IDS = Object.freeze([
   'robots_answer_bots',
+  'http_ok',
+  'waf_reachable',
   'noindex',
+  'snippet_controls',
   'server_rendered_hero',
   'single_h1',
   'title_specific',
   'meta_description',
-  'jsonld_entity',
   'canonical_ok',
   'html_lang',
+  'jsonld_valid',
+  'jsonld_entity',
+  'entity_sameas',
 ]);
+
+export const READINESS_GAP_PRIORITY = Object.freeze([
+  'robots_answer_bots',
+  'http_ok',
+  'noindex',
+  'snippet_controls',
+  'server_rendered_hero',
+  'waf_reachable',
+  'single_h1',
+  'jsonld_valid',
+  'title_specific',
+  'meta_description',
+  'canonical_ok',
+  'jsonld_entity',
+  'entity_sameas',
+  'html_lang',
+]);
+
+const CHECK_LABELS = Object.freeze({
+  robots_answer_bots: 'AI answer crawlers allowed in robots.txt',
+  http_ok: 'Page returns a success status',
+  waf_reachable: 'No bot wall in front of the page',
+  noindex: 'No noindex directive',
+  snippet_controls: 'No strict snippet limit',
+  server_rendered_hero: 'Main copy is in the static HTML',
+  single_h1: 'One descriptive H1',
+  title_specific: 'Specific page title',
+  meta_description: 'Useful meta description',
+  canonical_ok: 'Canonical link points here',
+  html_lang: 'Valid html lang attribute',
+  jsonld_valid: 'JSON-LD parses',
+  jsonld_entity: 'Company or product JSON-LD',
+  entity_sameas: 'Organization has sameAs profile links',
+});
+
+const ENGINE_IDS = Object.freeze(['chatgpt', 'google_ai']);
+const ENGINE_LABELS = Object.freeze({ chatgpt: 'ChatGPT Search', google_ai: 'Google AI' });
+/** The crawler that builds each engine's answer index comes first; only that one can block the engine. */
+const ENGINE_CRAWLERS = Object.freeze({ chatgpt: ['OAI-SearchBot', 'ChatGPT-User'], google_ai: ['Googlebot'] });
+const INDEX_CRAWLERS = Object.freeze(ENGINE_IDS.map((id) => ENGINE_CRAWLERS[id][0]));
+const HARMFUL_CANONICALS = new Set(['origin_changed', 'conflicting', 'invalid', 'nonroot_to_root']);
+const MIN_SNIPPET_CHARS = 50;
 
 const USER_AGENT_KEYS = new Set(['useragent']);
 const DISALLOW_KEYS = new Set(['disallow', 'dissallow', 'dissalow', 'disalow', 'diasllow', 'disallaw']);
 const ALLOW_KEYS = new Set(['allow']);
-const OTHER_MEMBER_KEYS = new Set(['crawldelay']);
+/** Non-rule lines that still belong to a group, so a User-agent line after one starts a new group. */
+const OTHER_MEMBER_KEYS = new Set(['crawldelay', 'contentsignal']);
 
 const NOINDEX_TOKENS = new Set(['noindex', 'none']);
 const COLON_DIRECTIVES = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
@@ -83,18 +134,6 @@ const GENERIC_TITLES = new Set([
 ]);
 
 const TITLE_SEPARATOR_RE = /\s+[|\-\u2013\u2014\u00b7\u2022:\u00bb/]\s+|\s*[|\u00b7\u2022\u00bb]\s*/;
-const SECOND_LEVEL_LABELS = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'gob', 'nic']);
-const ENTITY_TYPES = new Set([
-  'organization',
-  'softwareapplication',
-  'product',
-  'webapplication',
-  'corporation',
-  'mobileapplication',
-  'localbusiness',
-  'onlinebusiness',
-  'onlinestore',
-]);
 const HTML_LANG_RE = /<html\b[^>]*\blang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 const VALID_LANG_TAG_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
 const USABLE_ANSWER_SCOPES = new Set(['assistant', 'ai_overview']);
@@ -242,32 +281,50 @@ function evaluateRules(rules, targetPath) {
   return { allowed: best.allow, rule: best };
 }
 
-export function evaluateRobotsTxt(outcome, pathAndQuery = '/') {
-  const summarize = (source, crawlers) => {
-    const answerBots = crawlers.filter((c) => c.group === 'answers');
-    const blockedAnswerBots = answerBots.filter((c) => c.access === 'blocked').map((c) => c.token);
-    const blockedTrainingBots = crawlers
-      .filter((c) => c.group === 'training' && c.access === 'blocked')
-      .map((c) => c.token);
-    return {
-      source,
-      answerBotsAllowed: answerBots.filter((c) => c.access === 'allowed').length,
-      answerBotsTotal: answerBots.length,
-      blockedAnswerBots,
-      blockedTrainingBots,
-      crawlers,
-    };
+function summarizeCrawlers(source, crawlers) {
+  const answerBots = crawlers.filter((c) => c.group === 'answers');
+  return {
+    source,
+    answerBotsAllowed: answerBots.filter((c) => c.access === 'allowed').length,
+    answerBotsTotal: answerBots.length,
+    blockedAnswerBots: answerBots.filter((c) => c.access === 'blocked').map((c) => c.token),
+    blockedTrainingBots: crawlers.filter((c) => c.group === 'training' && c.access === 'blocked').map((c) => c.token),
+    crawlers,
   };
+}
+
+/**
+ * @typedef {{ id: string, token: string, group: string }} RobotsCrawler
+ * @typedef {RobotsCrawler & { access: string, rule?: string, url?: string }} RobotsCrawlerAccess
+ * @typedef {{
+ *   source: string,
+ *   answerBotsAllowed: number,
+ *   answerBotsTotal: number,
+ *   blockedAnswerBots: string[],
+ *   blockedTrainingBots: string[],
+ *   crawlers: RobotsCrawlerAccess[],
+ *   truncated?: boolean,
+ *   unreadable?: boolean,
+ *   httpStatus?: number,
+ *   contentType?: string,
+ *   blockedByWaf?: boolean,
+ *   hops?: { url: string, source: string, blockedAnswerBots: string[] }[],
+ * }} RobotsReport
+ */
+
+/**
+ * Applies one robots.txt response to one path (RFC 9309 groups, longest match, `*` and `$`).
+ * @param {{ kind: string, text?: string, truncated?: boolean, status?: number, contentType?: string, blockedByWaf?: boolean }} outcome
+ * @param {string} [pathAndQuery]
+ * @param {readonly RobotsCrawler[]} [crawlerList]
+ * @returns {RobotsReport}
+ */
+export function evaluateRobotsTxt(outcome, pathAndQuery = '/', crawlerList = AI_CRAWLERS) {
+  const allCrawlers = (access) => crawlerList.map((c) => ({ id: c.id, token: c.token, group: c.group, access }));
 
   if (outcome?.kind === 'ok') {
     if (outcome.truncated) {
-      return {
-        ...summarize(
-          'unavailable',
-          AI_CRAWLERS.map((c) => ({ id: c.id, token: c.token, group: c.group, access: 'unknown' })),
-        ),
-        truncated: true,
-      };
+      return { ...summarizeCrawlers('unavailable', allCrawlers('unknown')), truncated: true };
     }
     const parsed = parseRobotsTxt(outcome.text);
     const normalizedPath = normalizeRobotsPath(pathAndQuery || '/');
@@ -280,7 +337,7 @@ export function evaluateRobotsTxt(outcome, pathAndQuery = '/') {
       if (wildcardDecision === null) wildcardDecision = evaluateRules(wildcardRules, normalizedPath);
       return wildcardDecision;
     };
-    const crawlers = AI_CRAWLERS.map((crawler) => {
+    const crawlers = crawlerList.map((crawler) => {
       const decision = decide(crawler.token);
       return decision.allowed
         ? { id: crawler.id, token: crawler.token, group: crawler.group, access: 'allowed' }
@@ -292,15 +349,12 @@ export function evaluateRobotsTxt(outcome, pathAndQuery = '/') {
             ...(decision.rule ? { rule: decision.rule.line } : {}),
           };
     });
-    return summarize('parsed', crawlers);
+    return summarizeCrawlers('parsed', crawlers);
   }
 
   if (outcome?.kind === 'unreadable') {
     return {
-      ...summarize(
-        'unavailable',
-        AI_CRAWLERS.map((c) => ({ id: c.id, token: c.token, group: c.group, access: 'unknown' })),
-      ),
+      ...summarizeCrawlers('unavailable', allCrawlers('unknown')),
       unreadable: true,
       ...(outcome.status ? { httpStatus: outcome.status } : {}),
       ...(outcome.contentType ? { contentType: outcome.contentType } : {}),
@@ -314,20 +368,38 @@ export function evaluateRobotsTxt(outcome, pathAndQuery = '/') {
     outcome.status < 500 &&
     ![401, 403, 429].includes(outcome.status)
   ) {
-    return summarize(
-      'missing',
-      AI_CRAWLERS.map((c) => ({ id: c.id, token: c.token, group: c.group, access: 'allowed' })),
-    );
+    return summarizeCrawlers('missing', allCrawlers('allowed'));
   }
 
   const wafBlocked = Boolean(outcome?.blockedByWaf) || (outcome?.kind === 'status' && [401, 403, 429].includes(outcome.status));
   return {
-    ...summarize(
-      'unavailable',
-      AI_CRAWLERS.map((c) => ({ id: c.id, token: c.token, group: c.group, access: 'unknown' })),
-    ),
+    ...summarizeCrawlers('unavailable', allCrawlers('unknown')),
     ...(outcome?.kind === 'status' && outcome.status ? { httpStatus: outcome.status } : {}),
     ...(wafBlocked ? { blockedByWaf: true } : {}),
+  };
+}
+
+/**
+ * Combines the robots.txt decisions for every URL in a redirect chain. A crawler has to be allowed on each hop
+ * to reach the final page, so one block decides, and an unreadable robots.txt on any hop leaves it unknown.
+ * @param {{ url: string, robots: RobotsReport }[]} hops
+ * @returns {RobotsReport | null}
+ */
+export function mergeRobotsHops(hops) {
+  if (!hops.length) return null;
+  if (hops.length === 1) return hops[0].robots;
+  const crawlers = hops[0].robots.crawlers.map(({ id, token, group }, index) => {
+    const decisions = hops.map((hop) => ({ ...hop.robots.crawlers[index], url: hop.url }));
+    const blocked = decisions.find((item) => item.access === 'blocked');
+    if (blocked) return blocked;
+    return { id, token, group, access: decisions.some((item) => item.access === 'unknown') ? 'unknown' : 'allowed' };
+  });
+  const unavailable = hops.find((hop) => hop.robots.source === 'unavailable')?.robots;
+  const source = unavailable ? 'unavailable' : hops.some((hop) => hop.robots.source === 'parsed') ? 'parsed' : 'missing';
+  return {
+    ...unavailable,
+    ...summarizeCrawlers(source, crawlers),
+    hops: hops.map(({ url, robots }) => ({ url, source: robots.source, blockedAnswerBots: robots.blockedAnswerBots })),
   };
 }
 
@@ -361,7 +433,7 @@ function hostVariants(host) {
 
 export function isTitleSpecific(title, host) {
   const clean = String(title ?? '').trim();
-  if (clean.length < 10) return false;
+  if (clean.length < 15) return false;
   if (GENERIC_TITLES.has(clean.toLowerCase())) return false;
   const hostKeys = hostVariants(host);
   const segments = clean.split(TITLE_SEPARATOR_RE).map((s) => s.trim()).filter(Boolean);
@@ -379,21 +451,137 @@ export function isTitleSpecific(title, host) {
   return true;
 }
 
-export function registrableDomain(host) {
-  const labels = String(host ?? '').toLowerCase().replace(/\.$/, '').split('.').filter(Boolean);
-  if (labels.length <= 2) return labels.join('.');
-  const tld = labels[labels.length - 1];
-  const sld = labels[labels.length - 2];
-  if (tld.length === 2 && SECOND_LEVEL_LABELS.has(sld)) return labels.slice(-3).join('.');
-  return labels.slice(-2).join('.');
-}
-
 export function extractHtmlLang(staticHtml) {
   const match = HTML_LANG_RE.exec(String(staticHtml ?? ''));
   return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim();
 }
 
-export function evaluateSiteReadiness({ forensics, robots = null, finalUrl, httpStatus = 200, xRobotsTag = null, staticHtml = '' }) {
+const EMPTY_COPY_SIGNALS = Object.freeze({
+  robotsMeta: [],
+  dataNosnippetHero: false,
+  canonicals: [],
+  h1: [],
+  mainTextUnits: 0,
+  jsonLd: { validBlocks: 0, invalidBlocks: 0, entityTypes: [], organizationNodes: 0, sameAsCount: 0 },
+});
+
+function directiveTargets(scope) {
+  if (scope === null || scope === 'robots' || scope === 'all' || scope === '*') return ENGINE_IDS;
+  if (scope === 'googlebot') return ['google_ai'];
+  if (scope === 'oai-searchbot') return ['chatgpt'];
+  return [];
+}
+
+function applyDirectives(controls, scope, content) {
+  for (const engine of directiveTargets(scope)) {
+    for (const token of content.toLowerCase().replace(/:\s+/g, ':').split(/[,\s]+/)) {
+      if (NOINDEX_TOKENS.has(token)) controls[engine].noindex = `${scope ?? 'robots'}: ${token}`;
+      const limit = /^max-snippet:(\d+)$/.exec(token);
+      if (token === 'nosnippet' || (limit && Number(limit[1]) < MIN_SNIPPET_CHARS)) {
+        controls[engine].snippet = `${scope ?? 'robots'}: ${token}`;
+      }
+    }
+  }
+}
+
+/**
+ * Which engines a noindex or snippet limit applies to. ChatGPT search reads only the static HTML;
+ * Google can act on a directive in either copy, so its rendered copy adds to the static one.
+ */
+function readSearchControls(copies, xRobotsTag) {
+  const controls = { chatgpt: { noindex: '', snippet: '' }, google_ai: { noindex: '', snippet: '' } };
+  for (const meta of copies.static.robotsMeta) applyDirectives(controls, meta.name, meta.content);
+  if (copies.rendered) {
+    const rendered = { chatgpt: {}, google_ai: controls.google_ai };
+    for (const meta of copies.rendered.robotsMeta) applyDirectives(rendered, meta.name, meta.content);
+  }
+  let scope = null;
+  for (const rawPart of String(xRobotsTag ?? '').split(',')) {
+    let part = rawPart.trim().toLowerCase();
+    const scoped = /^([a-z0-9_*-]+)\s*:\s*(.*)$/.exec(part);
+    if (scoped && !COLON_DIRECTIVES.has(scoped[1])) {
+      scope = scoped[1];
+      part = scoped[2];
+    }
+    applyDirectives(controls, scope, part);
+  }
+  // data-nosnippet is a Google-only attribute.
+  if (!controls.google_ai.snippet && (copies.static.dataNosnippetHero || copies.rendered?.dataNosnippetHero)) {
+    controls.google_ai.snippet = 'data-nosnippet on main content';
+  }
+  return controls;
+}
+
+function copiesOf(page) {
+  return { static: page?.signals?.static ?? EMPTY_COPY_SIGNALS, rendered: page?.signals?.rendered ?? null };
+}
+
+/** Evidence for a noindex that reaches ChatGPT or Google (either HTML copy or X-Robots-Tag), or '' when there is none. */
+function noindexEvidence(page, xRobotsTag, controls = readSearchControls(copiesOf(page), xRobotsTag)) {
+  const flag = (Array.isArray(page?.flags) ? page.flags : []).find((item) => item.code === 'noindex' && item.status === 'detected');
+  if (flag) return flag.evidence || 'noindex';
+  if (xRobotsTagHasNoindex(xRobotsTag)) return `X-Robots-Tag: ${xRobotsTag}`;
+  return controls.chatgpt.noindex || controls.google_ai.noindex;
+}
+
+function linkHeaderCanonicals(header) {
+  const out = [];
+  for (const match of String(header ?? '').slice(0, 8192).matchAll(/<([^<>]{0,2048})>\s*([^,]*)/g)) {
+    const rel = /(?:^|;)\s*rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s,]+))/i.exec(match[2]);
+    const value = (rel?.[1] ?? rel?.[2] ?? rel?.[3] ?? '').toLowerCase();
+    if (value.split(/\s+/).includes('canonical')) out.push(match[1].trim());
+  }
+  return out;
+}
+
+/** How a page's canonical links relate to its own URL: missing, self, path_changed, or one of the harmful relations. */
+export function canonicalRelation(hrefs, finalUrl) {
+  if (!hrefs.length) return 'missing';
+  const targets = new Map();
+  for (const href of hrefs) {
+    let resolved = null;
+    try {
+      resolved = href && !/\s/.test(href) ? new URL(href, finalUrl) : null;
+    } catch {
+      resolved = null;
+    }
+    if (!resolved || !/^https?:$/.test(resolved.protocol)) return 'invalid';
+    targets.set(`${resolved.origin}${resolved.pathname.replace(/\/$/, '')}`, resolved);
+  }
+  if (targets.size > 1) return 'conflicting';
+  const [target] = targets.values();
+  if (target.origin !== finalUrl.origin) return 'origin_changed';
+  const targetPath = target.pathname.replace(/\/$/, '');
+  const ownPath = finalUrl.pathname.replace(/\/$/, '');
+  if (targetPath === ownPath) return 'self';
+  return targetPath === '' ? 'nonroot_to_root' : 'path_changed';
+}
+
+function hasReadableHero(copy) {
+  return copy.mainTextUnits >= 40 && (copy.h1.length > 0 || copy.mainTextUnits >= 80);
+}
+
+function readinessLabel(blockers, risks, crawlerUnknown) {
+  if (blockers.length) return 'blocked';
+  if (crawlerUnknown) return 'unknown';
+  return risks.length ? 'at_risk' : 'ready';
+}
+
+/**
+ * Runs the 14 readiness checks and splits the result by engine. `checks` is the combined view; `engines`
+ * keeps the differences: ChatGPT search needs OAI-SearchBot plus text in the static HTML, while Google's AI
+ * answers need Googlebot and can use the rendered HTML when a copy is available.
+ */
+export function evaluateSiteReadiness({
+  forensics,
+  robots = null,
+  finalUrl,
+  httpStatus = 200,
+  xRobotsTag = null,
+  linkHeader = null,
+  staticHtml = '',
+  challenged = false,
+}) {
   let parsedFinal = null;
   try {
     parsedFinal = new URL(finalUrl || forensics?.url || '');
@@ -403,19 +591,35 @@ export function evaluateSiteReadiness({ forensics, robots = null, finalUrl, http
   const host = parsedFinal?.hostname ?? '';
   const flags = Array.isArray(forensics?.flags) ? forensics.flags : [];
   const flagOf = (code) => flags.find((item) => item.code === code) ?? null;
+  const copies = copiesOf(forensics);
+  const googleCopy = copies.rendered ?? copies.static;
 
-  const wafBlocked =
-    Boolean(forensics?.coverage?.blocked) ||
-    (typeof httpStatus === 'number' && [401, 403, 429, 503].includes(httpStatus));
+  // A bare 403, 429 or 503 is an HTTP error; it is a bot wall only when the response carried a challenge.
+  const wafBlocked = challenged || Boolean(forensics?.coverage?.blocked);
+  const httpOk = httpStatus >= 200 && httpStatus < 300;
 
-  const checks = [];
+  const results = new Map();
   const addCheck = (id, pass, evidence = '', status = pass ? 'pass' : 'fail') => {
     const capped = capEvidence(evidence);
-    checks.push({ id, pass, status, ...(capped ? { evidence: capped } : {}) });
+    results.set(id, { id, pass, status, ...(capped ? { evidence: capped } : {}) });
   };
+  const engines = {};
+  for (const id of ENGINE_IDS) {
+    const crawlers = {};
+    for (const token of ENGINE_CRAWLERS[id]) {
+      crawlers[token] = robots?.crawlers?.find((crawler) => crawler.token === token)?.access ?? 'unknown';
+    }
+    engines[id] = { readiness: 'unknown', blockers: [], risks: [], crawlers, htmlSource: 'static' };
+  }
+  if (copies.rendered) engines.google_ai.htmlSource = 'rendered';
+  const { chatgpt, google_ai: googleAi } = engines;
 
+  const blockedIndexCrawler = robots?.crawlers?.find((c) => c.access === 'blocked' && INDEX_CRAWLERS.includes(c.token));
   if (robots === null) {
     addCheck('robots_answer_bots', null, 'robots.txt was skipped', 'unknown');
+  } else if (blockedIndexCrawler) {
+    const { token, rule, url } = blockedIndexCrawler;
+    addCheck('robots_answer_bots', false, `${token}: ${rule || 'Disallow'}${url ? ` (${url})` : ''}`);
   } else if (robots.source === 'unavailable') {
     const reason = robots.blockedByWaf
       ? `robots.txt blocked (HTTP ${robots.httpStatus || 403})`
@@ -426,52 +630,61 @@ export function evaluateSiteReadiness({ forensics, robots = null, finalUrl, http
           : 'robots.txt could not be read';
     addCheck('robots_answer_bots', null, reason, 'unknown');
   } else {
-    const blocked = robots.crawlers.find((c) => c.group === 'answers' && c.access === 'blocked');
+    const others = robots.blockedAnswerBots;
     addCheck(
       'robots_answer_bots',
-      !blocked,
-      blocked ? `${blocked.token}: ${blocked.rule || 'Disallow'}` : `${robots.answerBotsAllowed}/${robots.answerBotsTotal} answer bots allowed`,
+      true,
+      `${INDEX_CRAWLERS.join(' and ')} allowed${others.length ? `; ${others.join(', ')} blocked` : ''}`,
     );
   }
+  for (const engine of Object.values(engines)) {
+    if (Object.values(engine.crawlers)[0] === 'blocked') engine.blockers.push('robots_answer_bots');
+  }
 
-  if (wafBlocked) {
-    const blockedNote = `Blocked by WAF or bot wall (HTTP ${httpStatus})`;
-    for (const id of [
-      'noindex',
-      'server_rendered_hero',
-      'single_h1',
-      'title_specific',
-      'meta_description',
-      'jsonld_entity',
-      'canonical_ok',
-      'html_lang',
-    ]) {
-      addCheck(id, null, blockedNote, 'unknown');
+  addCheck('http_ok', httpOk, `HTTP ${httpStatus}`);
+  if (!wafBlocked && (httpStatus === 403 || httpStatus === 429)) {
+    addCheck('waf_reachable', null, `HTTP ${httpStatus} without a recognizable challenge page`, 'unknown');
+  } else {
+    addCheck('waf_reachable', !wafBlocked, wafBlocked ? `Bot challenge (HTTP ${httpStatus})` : `HTTP ${httpStatus}`);
+  }
+
+  if (wafBlocked || !httpOk) {
+    const note = wafBlocked
+      ? `Blocked by WAF or bot wall (HTTP ${httpStatus})`
+      : `Not checked because the page returned HTTP ${httpStatus}`;
+    for (const id of READINESS_CHECK_IDS) {
+      if (!results.has(id)) addCheck(id, null, note, 'unknown');
+    }
+    for (const engine of Object.values(engines)) {
+      // A challenge or a rate limit may only apply to this client, so neither proves the engine is blocked.
+      if (wafBlocked) engine.risks.push('waf_reachable');
+      else if (httpStatus === 429) engine.risks.push('http_ok');
+      else engine.blockers.push('http_ok');
+      engine.readiness = engine.blockers.length ? 'blocked' : 'unknown';
     }
   } else {
-    const noindexFlag = flagOf('noindex');
-    const headerNoindex = xRobotsTagHasNoindex(xRobotsTag);
-    const noindexDetected = noindexFlag?.status === 'detected' || headerNoindex;
-    addCheck('noindex', !noindexDetected, noindexDetected ? (noindexFlag?.evidence || String(xRobotsTag || 'noindex')) : '');
+    const controls = readSearchControls(copies, xRobotsTag);
+    const noindex = noindexEvidence(forensics, xRobotsTag, controls);
+    addCheck('noindex', !noindex, noindex);
+
+    const snippetLimit = controls.chatgpt.snippet || controls.google_ai.snippet;
+    addCheck('snippet_controls', !snippetLimit, snippetLimit);
 
     const jsOnlyFlag = flagOf('content_only_after_js');
-    const staticWords = forensics?.wordCount?.static ?? 0;
-    const staticStructure = forensics?.coverage?.structureSource === 'static';
-    const hasStaticHero = staticStructure && staticWords >= 30 && ((forensics?.h1?.length ?? 0) > 0 || (forensics?.firstBlocks?.length ?? 0) > 0);
-    const heroServerRendered = jsOnlyFlag?.status !== 'detected' && hasStaticHero;
+    const units = copies.static.mainTextUnits;
+    const heroServerRendered = jsOnlyFlag?.status !== 'detected' && hasReadableHero(copies.static);
     addCheck(
       'server_rendered_hero',
       heroServerRendered,
-      heroServerRendered ? `${staticWords} static words` : (jsOnlyFlag?.evidence || `only ${staticWords} static words`),
+      heroServerRendered ? `${units} static words` : jsOnlyFlag?.status === 'detected' ? jsOnlyFlag.evidence : `only ${units} static words`,
     );
 
-    const staticH1List = staticStructure ? (forensics?.h1 ?? []) : [];
-    const singleH1Pass = staticH1List.length === 1 && staticH1List[0].length >= 6;
-    addCheck(
-      'single_h1',
-      singleH1Pass,
-      staticH1List.length === 1 ? staticH1List[0] : `${staticH1List.length} static H1 tags`,
-    );
+    const h1 = copies.static.h1;
+    if (!heroServerRendered) {
+      addCheck('single_h1', null, 'Not measurable until the main copy is in the static HTML', 'unknown');
+    } else {
+      addCheck('single_h1', h1.length === 1 && h1[0].length >= 6, h1.length === 1 ? h1[0] : `${h1.length} static H1 tags`);
+    }
 
     const title = forensics?.head?.title ?? '';
     addCheck('title_specific', isTitleSpecific(title, host), title);
@@ -479,51 +692,121 @@ export function evaluateSiteReadiness({ forensics, robots = null, finalUrl, http
     const metaDescription = forensics?.head?.metaDescription ?? '';
     addCheck('meta_description', metaDescription.trim().length >= 40, metaDescription);
 
-    const entityTypes = (forensics?.jsonLdTypes ?? []).filter((type) => ENTITY_TYPES.has(String(type).toLowerCase()));
-    addCheck('jsonld_entity', entityTypes.length > 0, entityTypes.join(', '));
-
+    const relationOf = (copy) =>
+      parsedFinal ? canonicalRelation([...copy.canonicals, ...linkHeaderCanonicals(linkHeader)], parsedFinal) : 'invalid';
+    const staticRelation = relationOf(copies.static);
+    const googleRelation = relationOf(googleCopy);
+    const badRelation = [staticRelation, googleRelation].find((relation) => HARMFUL_CANONICALS.has(relation));
     const canonical = forensics?.head?.canonical ?? '';
-    let canonicalOk = false;
-    if (canonical && !/\s/.test(canonical) && parsedFinal) {
-      try {
-        const resolved = new URL(canonical, parsedFinal);
-        if (
-          (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
-          !resolved.username &&
-          !resolved.password &&
-          registrableDomain(resolved.hostname) === registrableDomain(parsedFinal.hostname) &&
-          flagOf('canonical_elsewhere')?.status !== 'detected'
-        ) {
-          canonicalOk = true;
-        }
-      } catch {
-        canonicalOk = false;
-      }
-    }
-    addCheck('canonical_ok', canonicalOk, canonical);
+    addCheck(
+      'canonical_ok',
+      !badRelation,
+      badRelation ? `${badRelation}${canonical ? `: ${canonical}` : ''}` : canonical || 'no canonical link declared',
+    );
 
     const htmlLang = extractHtmlLang(staticHtml);
     addCheck('html_lang', VALID_LANG_TAG_RE.test(htmlLang), htmlLang);
+
+    const schemas = [copies.static.jsonLd, copies.rendered?.jsonLd].filter(Boolean);
+    const invalidBlocks = Math.max(...schemas.map((schema) => schema.invalidBlocks));
+    addCheck('jsonld_valid', invalidBlocks === 0, invalidBlocks ? `${invalidBlocks} JSON-LD block(s) with invalid JSON` : '');
+
+    const entityTypes = [...new Set(schemas.flatMap((schema) => schema.entityTypes))];
+    if (!entityTypes.length && forensics?.coverage?.truncated) {
+      addCheck('jsonld_entity', null, 'The HTML was cut off before all structured data was read', 'unknown');
+    } else {
+      addCheck('jsonld_entity', entityTypes.length > 0, entityTypes.join(', '));
+    }
+
+    const sameAsCount = Math.max(...schemas.map((schema) => schema.sameAsCount));
+    if (!schemas.some((schema) => schema.organizationNodes > 0)) {
+      addCheck('entity_sameas', null, 'Not measurable until an Organization JSON-LD block is present', 'unknown');
+    } else {
+      addCheck('entity_sameas', sameAsCount > 0, `${sameAsCount} sameAs profile link(s)`);
+    }
+
+    const addEngineResult = (engine, control, relation, schema, heroMissing) => {
+      if (control.noindex) engine.blockers.push('noindex');
+      if (control.snippet) engine.risks.push('snippet_controls');
+      if (heroMissing) engine.risks.push('server_rendered_hero');
+      if (HARMFUL_CANONICALS.has(relation)) engine.risks.push('canonical_ok');
+      if (schema.invalidBlocks > 0) engine.risks.push('jsonld_valid');
+      const [indexAccess] = Object.values(engine.crawlers);
+      engine.readiness = readinessLabel(engine.blockers, engine.risks, indexAccess === 'unknown');
+    };
+    addEngineResult(chatgpt, controls.chatgpt, staticRelation, copies.static.jsonLd, !heroServerRendered);
+    // Google runs JavaScript, so thin static HTML alone does not show what it can read.
+    const googleHeroMissing = Boolean(copies.rendered) && !hasReadableHero(copies.rendered);
+    addEngineResult(googleAi, controls.google_ai, googleRelation, googleCopy.jsonLd, googleHeroMissing);
   }
 
-  addCheck('waf_reachable', !wafBlocked, `HTTP ${httpStatus}`);
-
-  const failingIds = new Set(checks.filter((item) => item.status === 'fail').map((item) => item.id));
-  const topGaps = READINESS_GAP_PRIORITY.filter((id) => failingIds.has(id)).slice(0, 4);
-  const passed = checks.filter((item) => item.status === 'pass').length;
-  const failed = checks.filter((item) => item.status === 'fail').length;
-  const unknown = checks.filter((item) => item.status === 'unknown').length;
-
+  const checks = READINESS_CHECK_IDS.map((id) => results.get(id));
+  const countOf = (status) => checks.filter((item) => item.status === status).length;
   return {
-    passed,
-    failed,
-    unknown,
+    passed: countOf('pass'),
+    failed: countOf('fail'),
+    unknown: countOf('unknown'),
     total: checks.length,
     blockedByWaf: wafBlocked,
-    topGaps,
+    engines,
+    topGaps: READINESS_GAP_PRIORITY.filter((id) => results.get(id).status === 'fail').slice(0, 4),
     checks,
-    heroSemanticCriteria: wafBlocked ? [] : [...HERO_SEMANTIC_CHECK_IDS],
+    heroSemanticCriteria: wafBlocked || !httpOk ? [] : [...HERO_SEMANTIC_CHECK_IDS],
   };
+}
+
+function markdownCell(value) {
+  const clean = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return clean.replace(/([\\`*_|<>[\]])/g, '\\$1');
+}
+
+/** One page's 14 checks and per-engine readiness as Markdown. Page text appears only as escaped evidence. */
+export function renderReadinessMarkdown({ url, readiness, robots = null, checkedAt = '', error = '' }) {
+  const failing = `${readiness.passed}/${readiness.total} passed, ${readiness.failed} failed, ${readiness.unknown} unknown`;
+  const lines = [
+    '# AI Search Readiness',
+    '',
+    `- **Page**: ${markdownCell(url)}`,
+    ...(checkedAt ? [`- **Checked**: ${markdownCell(checkedAt)}`] : []),
+    ...(error ? [`- **Problem**: ${markdownCell(error)}`] : []),
+    `- **Checks**: ${failing}`,
+    '',
+    '## Readiness by Engine',
+    '',
+    '| Engine | Readiness | Blockers | Risks | Crawlers | HTML used |',
+    '| --- | --- | --- | --- | --- | --- |',
+  ];
+  const listIds = (ids) => (ids.length ? ids.map((id) => `\`${id}\``).join(', ') : 'none');
+  for (const id of ENGINE_IDS) {
+    const engine = readiness.engines[id];
+    const crawlers = Object.entries(engine.crawlers).map(([token, access]) => `${token} ${access}`).join(', ');
+    lines.push(
+      `| ${ENGINE_LABELS[id]} | **${engine.readiness.replace('_', ' ')}** | ${listIds(engine.blockers)} | ${listIds(engine.risks)} | ${crawlers} | ${engine.htmlSource} |`,
+    );
+  }
+  if (readiness.topGaps.length) {
+    lines.push('', '## Fix First', '');
+    readiness.topGaps.forEach((id, index) => lines.push(`${index + 1}. ${CHECK_LABELS[id]} (\`${id}\`)`));
+  }
+  lines.push('', `## ${readiness.total} Checks`, '', '| Check | Status | Evidence |', '| --- | --- | --- |');
+  for (const item of readiness.checks) {
+    lines.push(`| ${CHECK_LABELS[item.id]} (\`${item.id}\`) | ${item.status.toUpperCase()} | ${markdownCell(item.evidence)} |`);
+  }
+  const otherAnswerBots = (robots?.blockedAnswerBots ?? []).filter((token) => !INDEX_CRAWLERS.includes(token));
+  if (otherAnswerBots.length) {
+    lines.push(
+      '',
+      `Other answer crawlers blocked in robots.txt: ${otherAnswerBots.join(', ')}. ChatGPT Search and Google can still index the page.`,
+    );
+  }
+  if (robots?.blockedTrainingBots?.length) {
+    lines.push(
+      '',
+      `Training crawlers blocked in robots.txt: ${robots.blockedTrainingBots.join(', ')}. This is a separate choice and does not affect AI search answers.`,
+    );
+  }
+  lines.push('', 'These checks show whether engines can reach and read the page. They do not predict mentions or citations.');
+  return `${lines.join('\n')}\n`;
 }
 
 /** Normalized URL key for live verification: preserves scheme, host, port, path, and query (drops #hash only). */
@@ -599,6 +882,16 @@ export function collectVerifyUrls(audit) {
   return urls;
 }
 
+/**
+ * The names an assertion value may use, or null for checks that take free text.
+ * @param {string} check
+ * @returns {readonly string[] | null}
+ */
+export function assertionValuesFor(check) {
+  if (check === 'flag_absent' || check === 'flag_present') return FORENSICS_FLAG_CODES;
+  return check === 'readiness_pass' ? READINESS_CHECK_IDS : null;
+}
+
 export function evaluateAuditAssertions(audit, pagesByUrl) {
   const dropped = new Set(
     (Array.isArray(audit?.criticReviews) ? audit.criticReviews : [])
@@ -625,21 +918,51 @@ export function evaluateAuditAssertions(audit, pagesByUrl) {
         check: assertion.check,
         value: assertion.value,
       };
+      const allowedValues = assertionValuesFor(assertion.check);
+      if (allowedValues && !allowedValues.includes(assertion.value)) {
+        results.push({
+          ...base,
+          status: 'fail',
+          detail: `Unknown ${assertion.check} value "${assertion.value}"; use one of ${allowedValues.join(', ')}.`,
+        });
+        continue;
+      }
+
+      const requestedUrl = entry?.requestedUrl || targetUrl;
+      const loadedUrl = entry?.page?.url || entry?.url;
+      if (requestedUrl && loadedUrl && !isBenignRedirect(requestedUrl, loadedUrl)) {
+        results.push({
+          ...base,
+          status: 'fail',
+          detail: `Target URL redirected to a different page (${requestedUrl} -> ${loadedUrl}).`,
+        });
+        continue;
+      }
+
+      // Readiness also exists for HTTP error responses, so it is read before the page itself is required.
+      if (assertion.check === 'readiness_pass' && entry && (entry.readiness || entry.page)) {
+        const item = entry.readiness?.checks?.find((check) => check.id === assertion.value);
+        const status = item?.status === 'pass' || item?.status === 'fail' ? item.status : 'unknown';
+        const outcome = status === 'pass' ? 'passes' : status === 'fail' ? 'still fails' : 'is unknown';
+        results.push({
+          ...base,
+          status,
+          detail: `Readiness check "${assertion.value}" ${outcome}${item?.evidence ? ` (${item.evidence})` : ''}.`,
+        });
+        continue;
+      }
+
       if (!entry || entry.error || !entry.page) {
-        results.push({ ...base, status: 'fail', detail: entry?.error || 'Target page could not be loaded.' });
+        results.push({
+          ...base,
+          // A rate limit says nothing about the page itself.
+          status: entry?.httpStatus === 429 ? 'unknown' : 'fail',
+          detail: entry?.error || 'Target page could not be loaded.',
+        });
         continue;
       }
 
       const page = entry.page;
-      const requestedUrl = entry.requestedUrl || targetUrl;
-      if (requestedUrl && page.url && !isBenignRedirect(requestedUrl, page.url)) {
-        results.push({
-          ...base,
-          status: 'fail',
-          detail: `Target URL redirected to a different page (${requestedUrl} -> ${page.url}).`,
-        });
-        continue;
-      }
 
       if (page.coverage?.blocked) {
         results.push({
@@ -652,8 +975,13 @@ export function evaluateAuditAssertions(audit, pagesByUrl) {
 
       const flags = Array.isArray(page.flags) ? page.flags : [];
       const needle = String(assertion.value ?? '').trim().toLowerCase();
+      const noindex = allowedValues && assertion.value === 'noindex' ? noindexEvidence(page, entry.xRobotsTag) : '';
 
       if (assertion.check === 'flag_absent') {
+        if (noindex) {
+          results.push({ ...base, status: 'fail', detail: `Page still sets noindex (${noindex}).` });
+          continue;
+        }
         if (page.coverage?.truncated) {
           results.push({
             ...base,
@@ -678,14 +1006,6 @@ export function evaluateAuditAssertions(audit, pagesByUrl) {
           });
           continue;
         }
-        if (assertion.value === 'noindex' && xRobotsTagHasNoindex(entry.xRobotsTag)) {
-          results.push({
-            ...base,
-            status: 'fail',
-            detail: `Response header X-Robots-Tag still sets noindex (${entry.xRobotsTag}).`,
-          });
-          continue;
-        }
         const hit =
           flags.find((flag) => flag.code === assertion.value && flag.status === 'detected') ??
           flags.find((flag) => flag.code === assertion.value);
@@ -701,8 +1021,8 @@ export function evaluateAuditAssertions(audit, pagesByUrl) {
           results.push({ ...base, status: 'fail', detail: `Flag "${assertion.value}" is still detected (${hit.evidence}).` });
         }
       } else if (assertion.check === 'flag_present') {
-        if (assertion.value === 'noindex' && xRobotsTagHasNoindex(entry.xRobotsTag)) {
-          results.push({ ...base, status: 'pass', detail: `Header X-Robots-Tag detected noindex (${entry.xRobotsTag}).` });
+        if (noindex) {
+          results.push({ ...base, status: 'pass', detail: `Page sets noindex (${noindex}).` });
           continue;
         }
         const hit = flags.find((flag) => flag.code === assertion.value);
@@ -845,8 +1165,15 @@ function normalizeBrandName(value) {
   return String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+function isPersonalizedTempChat(row) {
+  const cond = row?.conditions;
+  if (!cond) return false;
+  if (typeof cond === 'string') return cond.includes('temporary_chat_personalized');
+  return cond?.mode === 'temporary_chat_personalized';
+}
+
 function isUsableCaptureRow(row) {
-  return Boolean(row && USABLE_ANSWER_SCOPES.has(row.answerScope) && row.answerComplete !== false);
+  return Boolean(row && USABLE_ANSWER_SCOPES.has(row.answerScope) && row.answerComplete !== false && !isPersonalizedTempChat(row));
 }
 
 function officialUrlsOf(row) {
@@ -868,6 +1195,26 @@ function emptyScoreBucket() {
     mentionRunsAfter: 0,
     mentionHitsBefore: 0,
     mentionHitsAfter: 0,
+    mentionRateBefore: null,
+    mentionRateAfter: null,
+    mentionRateDelta: null,
+    mentionPromptRateBefore: null,
+    mentionPromptRateAfter: null,
+    mentionPromptRateDelta: null,
+    comparableFirstPicks: 0,
+    firstPicksBefore: 0,
+    firstPicksAfter: 0,
+    firstPicksDelta: 0,
+    firstPickRunsBefore: 0,
+    firstPickRunsAfter: 0,
+    firstPickHitsBefore: 0,
+    firstPickHitsAfter: 0,
+    firstPickRateBefore: null,
+    firstPickRateAfter: null,
+    firstPickRateDelta: null,
+    firstPickPromptRateBefore: null,
+    firstPickPromptRateAfter: null,
+    firstPickPromptRateDelta: null,
     comparableCitations: 0,
     citationsBefore: 0,
     citationsAfter: 0,
@@ -876,6 +1223,12 @@ function emptyScoreBucket() {
     citationRunsAfter: 0,
     citationHitsBefore: 0,
     citationHitsAfter: 0,
+    citationRateBefore: null,
+    citationRateAfter: null,
+    citationRateDelta: null,
+    citationPromptRateBefore: null,
+    citationPromptRateAfter: null,
+    citationPromptRateDelta: null,
     comparableSignals: 0,
     signalRunsBefore: 0,
     signalRunsAfter: 0,
@@ -896,6 +1249,23 @@ function rateChange(comparable, beforeRate, afterRate) {
   if (afterRate > beforeRate) return 'gained';
   if (afterRate < beforeRate) return 'lost';
   return 'unchanged';
+}
+
+/** Hit rates over every counted run, so 1/1 before and 2/10 after reads as a drop. */
+function setBucketRates(bucket, metric) {
+  const before = bucket[`${metric}RunsBefore`];
+  const after = bucket[`${metric}RunsAfter`];
+  if (!before || !after) return;
+  const beforeRate = bucket[`${metric}HitsBefore`] / before;
+  const afterRate = bucket[`${metric}HitsAfter`] / after;
+  bucket[`${metric}RateBefore`] = roundRate(beforeRate);
+  bucket[`${metric}RateAfter`] = roundRate(afterRate);
+  bucket[`${metric}RateDelta`] = roundRate(afterRate - beforeRate);
+}
+
+/** Rows with a settled #1 Pick verdict. Older captures, unclear rankings and brand-named prompts stay out of the denominator. */
+function settledFirstPickRows(rows) {
+  return rows.filter((row) => row?.firstPick?.status === 'yes' || row?.firstPick?.status === 'no');
 }
 
 function groupRowsByPrompt(rows) {
@@ -945,11 +1315,14 @@ export function diffCaptures(beforeCapture, afterCapture) {
     const usablePrev = prevRows.filter(isUsableCaptureRow);
     const usableNext = nextRows.filter(isUsableCaptureRow);
     if (!usablePrev.length || !usableNext.length) {
+      const personalizedExcluded =
+        (!usablePrev.length && prevRows.some(isPersonalizedTempChat)) ||
+        (!usableNext.length && nextRows.some(isPersonalizedTempChat));
       excluded.push({
         engine,
         language,
         query,
-        reason: 'not_comparable_answer',
+        reason: personalizedExcluded ? 'personalized_temporary_chat' : 'not_comparable_answer',
         beforeScope: prevRows[prevRows.length - 1]?.answerScope ?? null,
         afterScope: nextRows[nextRows.length - 1]?.answerScope ?? null,
       });
@@ -974,11 +1347,31 @@ export function diffCaptures(beforeCapture, afterCapture) {
     const mentionBefore = mentionComparable ? mentionBeforeHits > 0 : null;
     const mentionAfter = mentionComparable ? mentionAfterHits > 0 : null;
 
+    const pickPrev = settledFirstPickRows(usablePrev);
+    const pickNext = settledFirstPickRows(usableNext);
+    const pickComparable = brandMatches && Boolean(prevBrand) && !isBrand && pickPrev.length > 0 && pickNext.length > 0;
+    const pickBeforeHits = pickComparable ? pickPrev.filter((r) => r.firstPick.status === 'yes').length : null;
+    const pickAfterHits = pickComparable ? pickNext.filter((r) => r.firstPick.status === 'yes').length : null;
+    const pickBeforeRate = pickComparable ? pickBeforeHits / pickPrev.length : null;
+    const pickAfterRate = pickComparable ? pickAfterHits / pickNext.length : null;
+
     const prevDomainKey = sharedNormalizedValue(usablePrev, (r) => normalizeDomainList(r.officialDomainChecked));
     const nextDomainKey = sharedNormalizedValue(usableNext, (r) => normalizeDomainList(r.officialDomainChecked));
     const citationsComparable =
-      usablePrev.every((r) => r.citationsPresent === true) &&
-      usableNext.every((r) => r.citationsPresent === true) &&
+      usablePrev.every(
+        (r) =>
+          r.citationsPresent === true &&
+          r.citationsComplete !== false &&
+          r.citationSource !== 'body_links' &&
+          r.citationSource !== 'unknown',
+      ) &&
+      usableNext.every(
+        (r) =>
+          r.citationsPresent === true &&
+          r.citationsComplete !== false &&
+          r.citationSource !== 'body_links' &&
+          r.citationSource !== 'unknown',
+      ) &&
       Boolean(prevDomainKey) &&
       prevDomainKey === nextDomainKey;
     const prevOfficial = [...new Set(usablePrev.flatMap(officialUrlsOf))];
@@ -1042,6 +1435,18 @@ export function diffCaptures(beforeCapture, afterCapture) {
         afterRate: mentionComparable ? roundRate(mentionAfterRate) : null,
         change: rateChange(mentionComparable, mentionBeforeRate, mentionAfterRate),
       },
+      firstPick: {
+        comparable: pickComparable,
+        before: pickComparable ? pickBeforeHits > 0 : null,
+        after: pickComparable ? pickAfterHits > 0 : null,
+        beforeHits: pickBeforeHits,
+        beforeRuns: pickPrev.length,
+        afterHits: pickAfterHits,
+        afterRuns: pickNext.length,
+        beforeRate: pickComparable ? roundRate(pickBeforeRate) : null,
+        afterRate: pickComparable ? roundRate(pickAfterRate) : null,
+        change: rateChange(pickComparable, pickBeforeRate, pickAfterRate),
+      },
       citation: {
         comparable: citationsComparable,
         before: citedBefore,
@@ -1093,6 +1498,16 @@ export function diffCaptures(beforeCapture, afterCapture) {
         bucket.mentionHitsBefore += mentionBeforeHits;
         bucket.mentionHitsAfter += mentionAfterHits;
       }
+      if (pickComparable) {
+        bucket.comparableFirstPicks += 1;
+        if (pickBeforeHits > 0) bucket.firstPicksBefore += 1;
+        if (pickAfterHits > 0) bucket.firstPicksAfter += 1;
+        bucket.firstPicksDelta = bucket.firstPicksAfter - bucket.firstPicksBefore;
+        bucket.firstPickRunsBefore += pickPrev.length;
+        bucket.firstPickRunsAfter += pickNext.length;
+        bucket.firstPickHitsBefore += pickBeforeHits;
+        bucket.firstPickHitsAfter += pickAfterHits;
+      }
       if (citationsComparable) {
         bucket.comparableCitations += 1;
         if (citedBefore) bucket.citationsBefore += 1;
@@ -1115,6 +1530,37 @@ export function diffCaptures(beforeCapture, afterCapture) {
     }
   }
 
+  const applyPromptAverages = (bucket, entries) => {
+    for (const metric of ['mention', 'firstPick', 'citation']) {
+      const matched = entries.filter((item) => item[metric]?.comparable);
+      if (!matched.length) continue;
+      const beforeAvg = matched.reduce((sum, item) => sum + item[metric].beforeRate, 0) / matched.length;
+      const afterAvg = matched.reduce((sum, item) => sum + item[metric].afterRate, 0) / matched.length;
+      bucket[`${metric}PromptRateBefore`] = roundRate(beforeAvg);
+      bucket[`${metric}PromptRateAfter`] = roundRate(afterAvg);
+      bucket[`${metric}PromptRateDelta`] = roundRate(afterAvg - beforeAvg);
+    }
+  };
+
+  for (const bucket of [overall, ...Object.values(byEngine)]) {
+    for (const metric of ['mention', 'firstPick', 'citation']) setBucketRates(bucket, metric);
+  }
+  applyPromptAverages(overall, promptChanges);
+  for (const [eng, bucket] of Object.entries(byEngine)) {
+    applyPromptAverages(bucket, promptChanges.filter((item) => item.engine === eng));
+  }
+
+  const warnings = [];
+  if (promptChanges.length >= 2) {
+    const ratios = new Set(promptChanges.map((item) => `${item.beforeRuns}:${item.afterRuns}`));
+    const weightShifted = promptChanges.some((item) => item.beforeRuns !== item.afterRuns);
+    if (weightShifted && ratios.size > 1) {
+      warnings.push(
+        'Per-prompt repeat counts shifted differently between before and after rounds; inspect equal-weight prompt averages alongside pooled run rates.',
+      );
+    }
+  }
+
   return {
     ok: true,
     beforeCapturedAt: beforeRows[0]?.capturedAt ?? null,
@@ -1124,6 +1570,7 @@ export function diffCaptures(beforeCapture, afterCapture) {
     promptChanges,
     brandPrompts,
     excluded,
+    warnings,
   };
 }
 
@@ -1137,28 +1584,53 @@ function formatRunPair(hitsBefore, runsBefore, hitsAfter, runsAfter) {
   return `${hitsBefore}/${runsBefore} (${pctBefore}%) -> ${hitsAfter}/${runsAfter} (${pctAfter}%)`;
 }
 
+/** The three scorecard metrics, always reported separately and in the same order as the dashboard. */
+const DIFF_METRICS = Object.freeze([
+  { key: 'mention', plural: 'mentions', comparable: 'comparableMentions', overall: 'Brand mentions', short: 'mentions', label: 'mention' },
+  { key: 'firstPick', plural: 'firstPicks', comparable: 'comparableFirstPicks', overall: '#1 Pick', short: '#1 pick', label: '#1 pick' },
+  { key: 'citation', plural: 'citations', comparable: 'comparableCitations', overall: 'Official site citations', short: 'citations', label: 'citation' },
+]);
+
+function promptCounts(bucket, metric) {
+  const total = bucket[metric.comparable];
+  const before = bucket[`${metric.plural}Before`];
+  const after = bucket[`${metric.plural}After`];
+  return `${before}/${total} -> ${after}/${total} (${signed(bucket[`${metric.plural}Delta`])})`;
+}
+
+function runRates(bucket, metric) {
+  const pair = formatRunPair(
+    bucket[`${metric.key}HitsBefore`],
+    bucket[`${metric.key}RunsBefore`],
+    bucket[`${metric.key}HitsAfter`],
+    bucket[`${metric.key}RunsAfter`],
+  );
+  return `${pair}, ${signed(Math.round(bucket[`${metric.key}RateDelta`] * 100))} pp`;
+}
+
+function promptChangeLabel(change, isRepeat) {
+  if (!change?.comparable) return 'n/a';
+  if (isRepeat) return formatRunPair(change.beforeHits, change.beforeRuns, change.afterHits, change.afterRuns);
+  return `${change.before ? 'yes' : 'no'} -> ${change.after ? 'yes' : 'no'}`;
+}
+
+const NOT_COMPARABLE_NOTES = Object.freeze({
+  mention: 'not comparable (missing or mismatched `--brand` across rounds).',
+  firstPick: 'not comparable (no clear ranking in both rounds, or an older capture without `firstPick`).',
+  citation: 'not comparable (no visible citations in both rounds, or a missing or mismatched `--domain`).',
+});
+
 export function renderDiffMarkdown(diff) {
   const lines = ['# AI Search Visibility Diff (Comparable Prompts Only)', ''];
   const o = diff.overall;
   if (!o.comparablePrompts) {
     lines.push('No comparable non-branded prompts found between the two capture files.');
   } else {
-    if (o.comparableMentions > 0) {
-      const runNote = o.hasRepeatRuns
-        ? ` · runs: ${formatRunPair(o.mentionHitsBefore, o.mentionRunsBefore, o.mentionHitsAfter, o.mentionRunsAfter)}`
-        : '';
+    for (const metric of DIFF_METRICS) {
       lines.push(
-        `- **Brand mentions (overall)**: ${o.mentionsBefore}/${o.comparableMentions} -> ${o.mentionsAfter}/${o.comparableMentions} (${signed(o.mentionsDelta)})${runNote}`,
-      );
-    } else {
-      lines.push('- **Brand mentions (overall)**: not comparable (missing or mismatched `--brand` across rounds).');
-    }
-    if (o.comparableCitations > 0) {
-      const runNote = o.hasRepeatRuns
-        ? ` · runs: ${formatRunPair(o.citationHitsBefore, o.citationRunsBefore, o.citationHitsAfter, o.citationRunsAfter)}`
-        : '';
-      lines.push(
-        `- **Official citations (overall)**: ${o.citationsBefore}/${o.comparableCitations} -> ${o.citationsAfter}/${o.comparableCitations} (${signed(o.citationsDelta)})${runNote}`,
+        o[metric.comparable] > 0
+          ? `- **${metric.overall} (overall)**: ${promptCounts(o, metric)} · runs: ${runRates(o, metric)}`
+          : `- **${metric.overall} (overall)**: ${NOT_COMPARABLE_NOTES[metric.key]}`,
       );
     }
     if (o.comparableSignals > 0 && (o.citedUnnamedHitsBefore > 0 || o.citedUnnamedHitsAfter > 0)) {
@@ -1170,33 +1642,17 @@ export function renderDiffMarkdown(diff) {
       );
     }
     for (const [engine, bucket] of Object.entries(diff.byEngine)) {
-      const mRun = bucket.hasRepeatRuns
-        ? ` [${formatRunPair(bucket.mentionHitsBefore, bucket.mentionRunsBefore, bucket.mentionHitsAfter, bucket.mentionRunsAfter)}]`
-        : '';
-      const mPart = bucket.comparableMentions > 0
-        ? `mentions ${bucket.mentionsBefore}/${bucket.comparableMentions} -> ${bucket.mentionsAfter}/${bucket.comparableMentions} (${signed(bucket.mentionsDelta)})${mRun}`
-        : 'mentions n/a';
-      const cRun = bucket.hasRepeatRuns
-        ? ` [${formatRunPair(bucket.citationHitsBefore, bucket.citationRunsBefore, bucket.citationHitsAfter, bucket.citationRunsAfter)}]`
-        : '';
-      const citPart = bucket.comparableCitations > 0
-        ? ` · citations ${bucket.citationsBefore}/${bucket.comparableCitations} -> ${bucket.citationsAfter}/${bucket.comparableCitations} (${signed(bucket.citationsDelta)})${cRun}`
-        : '';
-      lines.push(`- **${engine}**: ${mPart}${citPart}`);
+      const parts = DIFF_METRICS.map((metric) =>
+        bucket[metric.comparable] > 0
+          ? `${metric.short} ${promptCounts(bucket, metric)} [${runRates(bucket, metric)}]`
+          : `${metric.short} n/a`,
+      );
+      lines.push(`- **${engine}**: ${parts.join(' · ')}`);
     }
     lines.push('', '## Per-Prompt Changes', '');
     for (const item of diff.promptChanges) {
       const isRepeat = (item.beforeRuns ?? 1) > 1 || (item.afterRuns ?? 1) > 1;
-      const mLabel = !item.mention.comparable
-        ? 'n/a'
-        : isRepeat
-          ? formatRunPair(item.mention.beforeHits, item.mention.beforeRuns, item.mention.afterHits, item.mention.afterRuns)
-          : `${item.mention.before ? 'yes' : 'no'} -> ${item.mention.after ? 'yes' : 'no'}`;
-      const cLabel = !item.citation.comparable
-        ? 'n/a'
-        : isRepeat
-          ? formatRunPair(item.citation.beforeHits, item.citation.beforeRuns, item.citation.afterHits, item.citation.afterRuns)
-          : `${item.citation.before ? 'yes' : 'no'} -> ${item.citation.after ? 'yes' : 'no'}`;
+      const labels = DIFF_METRICS.map((metric) => `${metric.label}: ${promptChangeLabel(item[metric.key], isRepeat)}`);
       const extras = [];
       if (item.addedOfficialUrls.length) extras.push(`+cited: ${item.addedOfficialUrls.join(', ')}`);
       if (item.removedOfficialUrls.length) extras.push(`-cited: ${item.removedOfficialUrls.join(', ')}`);
@@ -1214,8 +1670,12 @@ export function renderDiffMarkdown(diff) {
         );
       }
       if (item.removedCompetitorDomains.length) extras.push(`rivals dropped: ${item.removedCompetitorDomains.slice(0, 4).join(', ')}`);
-      lines.push(`- **${item.engine}** (${item.language}) "${item.query}" | mention: ${mLabel} | citation: ${cLabel}${extras.length ? ` | ${extras.join('; ')}` : ''}`);
+      lines.push(`- **${item.engine}** (${item.language}) "${item.query}" | ${labels.join(' | ')}${extras.length ? ` | ${extras.join('; ')}` : ''}`);
     }
+  }
+  if (Array.isArray(diff.warnings) && diff.warnings.length) {
+    lines.push('', '## Warnings', '');
+    for (const w of diff.warnings) lines.push(`- ${w}`);
   }
   if (diff.brandPrompts.length) {
     lines.push('', `Direct-brand prompts reported separately: ${diff.brandPrompts.length}.`);

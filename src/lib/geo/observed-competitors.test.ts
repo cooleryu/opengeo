@@ -253,3 +253,85 @@ test('buildObservedCompetitorSnapshot prefers AI-extracted audit recommendedComp
   assert.ok(snap.competitors.some((c) => c.label === 'Otterly AI' && c.url === ''));
   assert.ok(snap.competitors.some((c) => c.label === 'Profound' && c.url.includes('tryprofound.com')));
 });
+
+test('headline metrics separate mention from citation, require canonical website host, and keep unknowns pending', () => {
+  const mixedBatch: ResearchBatch = {
+    ...sampleBatch,
+    id: 'batch-headline-guards',
+    questions: [
+      {
+        ...sampleBatch.questions[0],
+        id: 'Q1',
+        observations: [
+          {
+            engine: 'chatgpt',
+            language: 'en',
+            entryType: 'web_answer',
+            status: 'found',
+            query: 'q1',
+            summary: 'Only cites GitHub repo without naming the brand.',
+            conditions: 'browser capture',
+            recordedAt: '2026-12-20T10:00:00Z',
+            evidencePath: 'research/q1.md',
+            sources: [{ title: 'GitHub', url: 'https://github.com/acme/acme', kind: 'official' }],
+          },
+          {
+            engine: 'google',
+            language: 'en',
+            entryType: 'web_answer',
+            status: 'found',
+            query: 'q1',
+            summary: 'Citation panel was collapsed.',
+            conditions: 'browser capture',
+            recordedAt: '2026-12-20T10:05:00Z',
+            evidencePath: 'research/q1-g.md',
+            sources: [],
+          },
+        ],
+      },
+    ],
+    answerAudits: [
+      {
+        projectId: 'acme',
+        batchId: 'batch-headline-guards',
+        questionId: 'Q1',
+        engine: 'chatgpt',
+        language: 'en',
+        recordedAt: '2026-12-20T10:00:00Z',
+        mention: 'no',
+        citation: 'yes',
+        mentionEvidence: 'Not named',
+        citationEvidence: 'GitHub link only',
+        officialUrls: ['https://github.com/acme/acme'],
+        recommendedCompetitors: [],
+        evidencePath: 'research/q1.md',
+        answerComplete: true,
+      },
+      {
+        projectId: 'acme',
+        batchId: 'batch-headline-guards',
+        questionId: 'Q1',
+        engine: 'google',
+        language: 'en',
+        recordedAt: '2026-12-20T10:05:00Z',
+        mention: 'no',
+        citation: 'unknown',
+        mentionEvidence: 'Not named',
+        citationEvidence: 'Panel collapsed',
+        officialUrls: [],
+        recommendedCompetitors: [],
+        evidencePath: 'research/q1-g.md',
+        answerComplete: true,
+      },
+    ],
+  };
+
+  const snap = buildObservedCompetitorSnapshot(mixedBatch, {
+    name: 'Acme',
+    siteUrl: 'https://acme.dev',
+    repositoryUrl: 'https://github.com/acme/acme',
+    targetLanguage: 'en',
+  });
+  assert.deepEqual(snap.headline.brandMentioned, { yes: 0, total: 1, pending: 0 });
+  assert.deepEqual(snap.headline.officialSiteCited, { yes: 0, total: 1, pending: 1 });
+});

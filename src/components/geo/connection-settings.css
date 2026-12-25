@@ -310,7 +310,8 @@ details[open] > summary > .cs-disclosure-chevron {
     justify-content: flex-end;
     padding: 0;
   }
-  .og-research-workspace .og-sidebar-bottom > a {
+  .og-research-workspace .og-sidebar-bottom > a,
+  .og-research-workspace .og-sidebar-bottom > .og-companion-links {
     display: none;
   }
   .og-redesigned .og-sidebar-bottom .og-settings-link {

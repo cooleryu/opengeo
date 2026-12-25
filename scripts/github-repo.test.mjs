@@ -516,7 +516,7 @@ test('runAuditCli supports repo command, auto-detection via page, --mode repo, -
       UsageError,
     );
     await assert.rejects(
-      () => runAuditCli(['page', '--url', 'https://example.com', '--mode', 'page', '--format', 'md'], { fetchResource: mockFetch }),
+      () => runAuditCli(['page', '--url', 'https://example.com', '--mode', 'page', '--format', 'html'], { fetchResource: mockFetch }),
       UsageError,
     );
 
@@ -633,4 +633,34 @@ test('buildGitHubRequestHeaders trims GITHUB_TOKEN and only attaches it to https
     assert.equal(headers.Authorization, undefined, `Authorization must not be sent to ${unsafeUrl}`);
     assert.equal(headers['X-GitHub-Api-Version'], undefined, `API version header must not be sent to ${unsafeUrl}`);
   }
+});
+
+test('a centered link bar with bold or emphasized links is not the README first paragraph', () => {
+  for (const [open, close] of [['<strong>', '</strong>'], ['<b>', '</b>'], ['<em>', '</em>'], ['<span class="cta">', '</span>']]) {
+    const parsed = analyzeReadme(`<div align="center">
+
+<h1>Acme</h1>
+
+<p>
+  ${open}<a href="https://acme.test/">Check my site free</a>${close} \u00b7
+  <a href="https://acme.test/report">Live report</a> \u00b7
+  <a href="#quick-start">Install skill</a> \u00b7
+  <a href="README.zh-CN.md">Other language</a>
+</p>
+
+</div>
+
+**Acme** is an open-source command-line tool that checks whether AI search engines can read your site.
+`);
+    assert.match(parsed.firstParagraph, /open-source command-line tool/);
+    assert.equal(parsed.hasClearValueProp, true);
+  }
+  // Bold prose that merely contains a link is still a real first paragraph.
+  const prose = analyzeReadme('# Acme\n\n<strong>Acme</strong> is a <a href="https://acme.test/">self-hosted</a> planner | tracker for small teams.\n');
+  assert.match(prose.firstParagraph, /planner/);
+});
+
+test('the OpenGEO README opens with its product definition', async () => {
+  const readme = await fs.readFile(new URL('../README.md', import.meta.url), 'utf8');
+  assert.match(analyzeReadme(readme).firstParagraph, /^OpenGEO .*free, actively maintained/);
 });

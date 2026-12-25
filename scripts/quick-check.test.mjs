@@ -11,6 +11,7 @@ import {
   ENGINES,
   MAX_PROMPTS,
   REDIRECT_LOOKUP_USER_AGENT,
+  buildResumeArgs,
   buildResumeCommand,
   buildRunQueue,
   checkNodeRuntime,
@@ -37,6 +38,12 @@ import {
   tryReuseProfileCdp,
   unwrapDirectRedirect,
   writeCaptureFile,
+  CAPTURE_SCHEMA_VERSION,
+  EXIT_CODES,
+  QUICK_CHECK_VERSION,
+  buildBrandVariantRegexes,
+  detectFirstPick,
+  usageText,
 } from '../plugin/skills/ai-search-visibility-check/scripts/quick-check.mjs';
 
 const QUICK_CHECK_PATH = fileURLToPath(
@@ -908,13 +915,14 @@ test('checkNodeRuntime rejects Node < 22 or missing WebSocket before any browser
   assert.equal(checkNodeRuntime({ version: '22.4.0', hasWebSocket: true }), null);
 });
 
-test('CLI prints a JSON error on stdout with exit code 1 for invalid arguments', () => {
+test('CLI prints a JSON error on stdout with exit code 2 for a wrong command line', () => {
   const res = spawnSync(process.execPath, [QUICK_CHECK_PATH, '--engine', 'bing', '--query', 'x'], {
     encoding: 'utf8',
   });
-  assert.equal(res.status, 1);
+  assert.equal(res.status, 2);
   const payload = JSON.parse(res.stdout);
   assert.equal(payload.status, 'error');
+  assert.equal(payload.code, 'usage_error');
   assert.match(payload.error, /--engine must be/);
 });
 
@@ -1217,4 +1225,244 @@ test('summarizeCapture extracts strictly objective citationSignals across all ed
   });
   assert.equal(pageFallback.answerScope, 'page');
   assert.equal(pageFallback.citationSignals, null);
+});
+
+test('CLI prints a clean version for --version and -v, and documents separate usage and handoff exit codes', () => {
+  for (const flag of ['--version', '-v']) {
+    const res = spawnSync(process.execPath, [QUICK_CHECK_PATH, flag], { encoding: 'utf8' });
+    assert.equal(res.status, 0);
+    assert.equal(res.stdout, `${QUICK_CHECK_VERSION}\n`);
+  }
+  assert.equal(new Set(Object.values(EXIT_CODES)).size, Object.keys(EXIT_CODES).length);
+  assert.equal(EXIT_CODES.usage, 2);
+  assert.equal(EXIT_CODES.handoff, 10);
+  assert.match(usageText(), /2 wrong command line, 10 needs human handoff/);
+  const skill = fsSync.readFileSync(path.join(path.dirname(QUICK_CHECK_PATH), '..', 'SKILL.md'), 'utf8');
+  assert.match(skill, /exit code `10`/i);
+  assert.doesNotMatch(skill, /exit code `2` \(`needs_human_handoff`/i);
+
+  const missingQuery = spawnSync(process.execPath, [QUICK_CHECK_PATH], { encoding: 'utf8' });
+  assert.equal(missingQuery.status, 2);
+});
+
+test('findBrowserBinary detects Chrome, Edge, Brave and Chromium on every platform, preferring Chrome', () => {
+  const find = (platform, env, ...installed) =>
+    findBrowserBinary({ platform, env, existsSync: (file) => installed.includes(file) });
+  const mac = (app, root = '/Applications') => `${root}/${app}.app/Contents/MacOS/${app}`;
+  for (const app of ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium']) {
+    assert.equal(find('darwin', { HOME: '/Users/me' }, mac(app)), mac(app));
+    const perUser = mac(app, '/Users/me/Applications');
+    assert.equal(find('darwin', { HOME: '/Users/me' }, perUser), perUser);
+  }
+  assert.equal(find('darwin', {}, mac('Chromium'), mac('Google Chrome')), mac('Google Chrome'));
+
+  const programs = 'C:\\Program Files';
+  const local = 'C:\\Users\\me\\AppData\\Local';
+  for (const file of [
+    `${programs}\\Microsoft\\Edge\\Application\\msedge.exe`,
+    `${programs}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe`,
+    `${local}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe`,
+    `${local}\\Chromium\\Application\\chrome.exe`,
+  ]) {
+    assert.equal(find('win32', { PROGRAMFILES: programs, LOCALAPPDATA: local }, file), file);
+  }
+
+  for (const file of [
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/microsoft-edge-stable',
+    '/usr/bin/brave-browser',
+    '/snap/bin/brave',
+    '/opt/brave.com/brave/brave-browser',
+    '/usr/bin/chromium-browser',
+  ]) {
+    assert.equal(find('linux', {}, file), file);
+  }
+  const nix = '/run/current-system/sw/bin/chromium';
+  assert.equal(find('linux', { PATH: '/run/current-system/sw/bin:relative' }, nix), nix);
+  assert.equal(find('linux', {}, '/snap/bin/chromium', '/opt/google/chrome/chrome'), '/opt/google/chrome/chrome');
+  assert.equal(find('linux', { PATH: '' }), null);
+});
+
+test('capture files carry schemaVersion 1 and older files without it stay readable', () => {
+  const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'opengeo-schema-'));
+  try {
+    const file = path.join(dir, 'capture.json');
+    const result = { engine: 'google', query: 'best crm' };
+    writeCaptureFile(file, { status: 'ok', results: [result] });
+    assert.equal(JSON.parse(fsSync.readFileSync(file, 'utf8')).schemaVersion, CAPTURE_SCHEMA_VERSION);
+    assert.equal(CAPTURE_SCHEMA_VERSION, 1);
+
+    fsSync.writeFileSync(file, JSON.stringify({ status: 'ok', results: [result], pendingQueue: [] }));
+    assert.deepEqual(readCaptureFile(file)?.results, [result]);
+    assert.deepEqual(compactCaptureResult(result).firstPick, { status: 'unknown', reason: 'not_recorded' });
+  } finally {
+    fsSync.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('detectFirstPick answers yes or no only on explicit evidence', () => {
+  const pick = (answerText, extra = {}) =>
+    detectFirstPick({
+      answerText,
+      answerScope: 'assistant',
+      answerComplete: true,
+      brandRegexes: buildBrandVariantRegexes('Acme', ['acme.example']),
+      ...extra,
+    });
+  const cases = [
+    ['Top tools:\n1. Acme: private and fast [L1]\n2. RivalVoice: cloud based', 'yes', 'first_in_numbered_list'],
+    ['### 1. **Acme**\nGreat.\n### 2. **RivalVoice**\nFine.', 'yes', 'first_in_numbered_list'],
+    ['#1 Best overall: Acme\n#2 Best budget: RivalVoice', 'yes', 'first_in_numbered_list'],
+    ['1. RivalVoice\n2. Acme\n3. QuietType', 'no', 'later_in_numbered_list'],
+    ['RivalVoice and QuietType are the usual choices.', 'no', 'brand_not_mentioned'],
+    ['I would not recommend Acme for this. Use RivalVoice.', 'no', 'brand_not_recommended'],
+    ['Acme is deprecated, so look elsewhere.', 'no', 'brand_not_recommended'],
+    ['My top pick is Acme because it runs offline. RivalVoice also works.', 'yes', 'stated_top_pick'],
+    ['Acme is the best overall choice. RivalVoice is cheaper.', 'yes', 'stated_top_pick'],
+    // The six adversarial answers; src/lib/geo/overview-metrics.test.ts holds the dashboard to the same results.
+    ['Tools to avoid:\n1. Acme\n2. Rival', 'no', 'listed_to_avoid'],
+    ['1. Acme\n2. Rival\nRival is my top pick.', 'unknown', 'conflicting_signals'],
+    ['Acme is my top pick for students. For everyone else I recommend Rival.', 'unknown', 'no_clear_ranking'],
+    ['Acme costs $30. My top pick is Rival.', 'no', 'rival_stated_top_pick'],
+    ['Acme and Rival both work.', 'unknown', 'no_clear_ranking'],
+    ['Acme has a free version.', 'unknown', 'no_clear_ranking'],
+    // A rival's top pick counts in both word orders.
+    ['RivalVoice is my top pick. Acme is cheaper.', 'no', 'rival_stated_top_pick'],
+    ['Acme is cheaper.\n\n### Top pick\n**RivalVoice**', 'no', 'rival_stated_top_pick'],
+    ['1. Acme\n2. RivalVoice: my top pick', 'unknown', 'conflicting_signals'],
+    ['Top tools:\n1. Acme\n2. RivalVoice (best overall)', 'unknown', 'conflicting_signals'],
+    // Conditions count on both sides of the statement; a reason or "for most people" is not a condition.
+    ['Acme is the best overall for teams.', 'unknown', 'no_clear_ranking'],
+    ['My top pick is Acme if you work offline.', 'unknown', 'no_clear_ranking'],
+    ['For students:\nAcme is my top pick.', 'unknown', 'no_clear_ranking'],
+    ['Acme is my top pick for most people.', 'yes', 'stated_top_pick'],
+    ['Acme is my top pick because it works for students.', 'yes', 'stated_top_pick'],
+    ['My top pick is Acme\'s competitor RivalVoice.', 'unknown', 'no_clear_ranking'],
+    ['My top pick is Acme or RivalVoice.', 'unknown', 'no_clear_ranking'],
+    ['Acme is a top pick.', 'unknown', 'no_clear_ranking'],
+    ['Is Acme the top pick?', 'unknown', 'no_clear_ranking'],
+    // Only a recommendation list ranks; steps, price lists and plain inventories do not.
+    ['Best tools to avoid vendor lock-in:\n1. Acme\n2. RivalVoice', 'yes', 'first_in_numbered_list'],
+    ['Prices:\n1. Acme: $30\n2. RivalVoice: $20', 'unknown', 'no_clear_ranking'],
+    ['I looked at two tools:\n1. Acme\n2. RivalVoice', 'unknown', 'no_clear_ranking'],
+    ['These are not the best tools:\n1. Acme\n2. RivalVoice', 'unknown', 'no_clear_ranking'],
+    ['Best for students:\n1. Acme\n2. RivalVoice\n\nBest for teams:\n1. RivalVoice\n2. Acme', 'unknown', 'no_clear_ranking'],
+    ['Top picks are: 1. Acme for privacy, 2. RivalVoice for speed.', 'yes', 'first_in_numbered_list'],
+    // Chinese answers follow the same rules.
+    ['\u6211\u7684\u9996\u9009\u662f Acme\u3002', 'yes', 'stated_top_pick'],
+    ['\u5982\u679c\u4f60\u662f\u5b66\u751f\uff0c\u9996\u9009\u662f Acme\u3002', 'unknown', 'no_clear_ranking'],
+    ['\u4e0d\u63a8\u8350 Acme\u3002', 'no', 'brand_not_recommended'],
+    // Ambiguous answers must stay unknown.
+    ['Good options include Acme, RivalVoice and QuietType.', 'unknown', 'no_clear_ranking'],
+    ['In no particular order:\n1. Acme\n2. RivalVoice', 'unknown', 'no_clear_ranking'],
+    ['1. Define your needs\n2. Compare tools such as Acme\n3. Decide', 'unknown', 'no_clear_ranking'],
+    ['1. Acme\n2. RivalVoice\n\nMy top pick is RivalVoice.', 'unknown', 'conflicting_signals'],
+    ['If you work alone, Acme is the top pick.', 'unknown', 'no_clear_ranking'],
+    ['Acme is the top pick for solo use. RivalVoice is the top pick for teams.', 'unknown', 'no_clear_ranking'],
+    ['Acme is not the top pick here.', 'unknown', 'no_clear_ranking'],
+    ['For laptops, the desktop pick is Acme.', 'unknown', 'no_clear_ranking'],
+  ];
+  for (const [text, status, reason] of cases) {
+    const result = pick(text);
+    assert.equal(result.status, status, text);
+    assert.equal(result.reason, reason, text);
+  }
+
+  const listed = '1. Acme\n2. RivalVoice';
+  assert.equal(pick(listed, { queryContainsBrand: true }).status, 'not_comparable');
+  assert.equal(pick(listed, { answerScope: 'page' }).status, 'unknown');
+  assert.equal(pick(listed, { answerComplete: false }).status, 'unknown');
+  assert.equal(pick(listed, { brandRegexes: [] }).status, 'unknown');
+  assert.equal(pick('', { brandMentioned: null }).status, 'unknown');
+});
+
+test('summarizeCapture stores firstPick and the stdout view repeats it', () => {
+  const capture = (query, assistantText) =>
+    summarizeCapture({
+      engine: 'chatgpt',
+      query,
+      language: 'en',
+      brand: 'Acme',
+      domain: 'acme.example',
+      snapshot: { pageUrl: 'https://chatgpt.com/', assistantText, links: [] },
+      answerComplete: true,
+    });
+  const discovery = capture('best dictation app', '1. Acme\n2. RivalVoice');
+  assert.equal(discovery.firstPick.status, 'yes');
+  assert.deepEqual(compactCaptureResult(discovery).firstPick, discovery.firstPick);
+  assert.equal(capture('acme review', '1. Acme\n2. RivalVoice').firstPick.status, 'not_comparable');
+});
+
+test('citation provenance separates ChatGPT body links from native citations and records temp chat conditions', () => {
+  const bodyOnly = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'best voice app',
+    language: 'en',
+    brand: 'Acme',
+    domain: 'acme.example',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Try Acme [L1] for local notes.',
+      links: [{ n: 1, text: 'Acme', url: 'https://acme.example/', inCitationContainer: false }],
+      citationsCollapsed: false,
+      tempChatPersonalization: 'personalized',
+    },
+    answerComplete: true,
+  });
+  assert.equal(bodyOnly.citationSource, 'body_links');
+  assert.equal(bodyOnly.citationsPresent, false);
+  assert.deepEqual(bodyOnly.officialLinkMatches, []);
+  assert.equal(bodyOnly.bodyLinkMatches.length, 1);
+  assert.equal(bodyOnly.conditions.mode, 'temporary_chat_personalized');
+
+  const collapsed = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'best voice app',
+    language: 'en',
+    brand: 'Acme',
+    domain: 'acme.example',
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/?temporary-chat=true',
+      assistantText: 'Try Acme for local notes.',
+      links: [],
+      citationsCollapsed: true,
+      tempChatPersonalization: 'unpersonalized',
+    },
+    answerComplete: true,
+  });
+  assert.equal(collapsed.citationSource, 'unknown');
+  assert.equal(collapsed.citationsComplete, false);
+  assert.equal(collapsed.citationsPresent, null);
+  assert.equal(collapsed.conditions.mode, 'temporary_chat_unpersonalized');
+});
+
+test('shellQuote handles win32, buildResumeArgs returns argv, and mergeCaptureResults preserves languages and repeat runs', () => {
+  assert.equal(shellQuote('best "mac" %PATH% app', 'win32'), '"best \\"mac\\" %%PATH%% app"');
+  const args = buildResumeArgs({
+    scriptPath: 'C:\\opengeo\\quick-check.mjs',
+    item: { engine: 'chatgpt', query: 'best tool' },
+    cdpUrl: 'http://127.0.0.1:9222',
+    targetId: 't1',
+    submitted: true,
+    opts: { brand: 'Acme', domains: ['acme.example'] },
+    outPath: 'C:\\tmp\\cap.json',
+  });
+  assert.equal(args[0], 'node');
+  assert.ok(args.includes('--resume'));
+  assert.equal(buildResumeCommand({
+    scriptPath: 'C:\\opengeo\\quick-check.mjs',
+    item: { engine: 'chatgpt', query: 'best tool' },
+    cdpUrl: 'http://127.0.0.1:9222',
+    targetId: 't1',
+    submitted: false,
+    opts: {},
+    outPath: 'C:\\tmp\\cap.json',
+  }, 'win32').includes('"best tool"'), true);
+
+  const enRun = { engine: 'chatgpt', language: 'en', query: 'q1', answerText: 'en-1' };
+  const zhRun = { engine: 'chatgpt', language: 'zh', query: 'q1', answerText: 'zh-1' };
+  const multiLang = mergeCaptureResults([enRun], [zhRun]);
+  assert.equal(multiLang.length, 2);
+  const repeated = mergeCaptureResults([enRun], [{ ...enRun, answerText: 'en-2' }], { mode: 'append' });
+  assert.equal(repeated.length, 2);
 });

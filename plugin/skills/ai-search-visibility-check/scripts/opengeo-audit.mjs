@@ -39,7 +39,7 @@ import {
   parseGitHubHtmlFallback,
   renderRepoAuditMarkdown,
 } from './github-repo.mjs';
-import { analyzePage } from './page-forensics.mjs';
+import { analyzePage, isBotChallenge } from './page-forensics.mjs';
 import { CdpClient, checkNodeRuntime, sameRealPath, tryReuseProfileCdp } from './quick-check.mjs';
 import {
   ROBOTS_MAX_BYTES,
@@ -49,7 +49,9 @@ import {
   evaluateRobotsTxt,
   evaluateSiteReadiness,
   extractAuditRivalNames,
+  mergeRobotsHops,
   renderDiffMarkdown,
+  renderReadinessMarkdown,
   renderVerifyMarkdown,
   verifyUrlKey,
 } from './site-check.mjs';
@@ -65,7 +67,9 @@ const GITHUB_TIMEOUT_MS = 8_000;
 const ROBOTS_TIMEOUT_MS = 5_000;
 const RENDER_MAX_WAIT_MS = 20_000;
 const RENDER_QUIET_MS = 1_500;
-const BLOCKED_STATUSES = new Set([401, 403, 429, 503]);
+/** Error statuses whose body is read, because it may be a bot challenge page. */
+const CHALLENGE_BODY_STATUSES = new Set([403, 429, 503]);
+const CHALLENGE_HEADERS = ['cf-mitigated', 'x-amzn-waf-action'];
 const LOCAL_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa'];
 
 const COMMANDS = {
@@ -101,13 +105,13 @@ export function usageText() {
     '',
     'Commands (standalone + local OpenGEO dashboard on http://127.0.0.1):',
     '  page --url <https://...> [--mode auto|repo|page] [--brand <name> ...] [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--format json|md] [--out <file>]',
-    '      Instant AI crawler check (robots.txt), 10-point readiness scan, and raw-HTML page forensics (--cdp-url adds rendered HTML). Automatically switches to GitHub repo mode for github.com/<owner>/<repo> URLs.',
+    '      Instant AI crawler check (robots.txt), 14-check readiness split by ChatGPT and Google AI, and raw-HTML page forensics (--cdp-url adds rendered HTML). Automatically switches to GitHub repo mode for github.com/<owner>/<repo> URLs.',
     '  repo --url <https://github.com/owner/repo> [--format json|md] [--out <file>]',
     '      Developer-native AI visibility audit for a public GitHub repository (About description, Topics, custom domain, License, Releases, README H1, first-paragraph value prop, and quickstart).',
     '  verify --file <audit.json> [--rival <name> ...] [--cdp-url auto|http://127.0.0.1:<port>] [--no-robots] [--format json|md] [--out <file>]',
     '      Re-check live pages against every non-dropped assertion in audit.json after you deploy fixes.',
     '  diff --before <capture-1.json> --after <capture-2.json> [--format json|md] [--out <file>]',
-    '      Compare two quick-check capture files on comparable prompts (brand mention and citation deltas).',
+    '      Compare two quick-check capture files on comparable prompts (Brand Mentioned, #1 Pick, and Site Cited rates).',
     '  report --file <audit.json> [--rival <domain> ...] [--format json|md]',
     '      Validate an audit and render the plain-language summary plus the coding-agent fix brief.',
     '  critic [--format json|md]',
@@ -125,6 +129,7 @@ export function usageText() {
     `  read <overview|missed|competitors|answer|citations> --project <id> [--capture <id>] [--language en|zh] [--limit N] [--out <file>] [--base ${DEFAULT_APP_BASE}]`,
     '      Read compact, bounded JSON projections or one saved capture and its citations.',
     '',
+    '--version, -v prints the version. --help, -h prints this help.',
     'Output is JSON on stdout unless --format md is chosen. Exit code 1 means the command failed;',
     '2 means the command line was wrong.',
     '',
@@ -138,6 +143,7 @@ export function parseAuditArgs(argv) {
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     return { command: 'help', subcommand: null, options: {} };
   }
+  if (command === '--version' || command === '-v') return { command: 'version', subcommand: null, options: {} };
   const spec = COMMANDS[command];
   if (!spec) throw new UsageError(`Unknown command "${command}".`);
   let subcommand = null;
@@ -153,6 +159,7 @@ export function parseAuditArgs(argv) {
   for (let i = startIndex; i < rest.length; i += 1) {
     const token = rest[i];
     if (token === '--help' || token === '-h') return { command: 'help', subcommand: null, options: {} };
+    if (token === '--version' || token === '-v') return { command: 'version', subcommand: null, options: {} };
     const name = token.startsWith('--') ? token.slice(2) : '';
     const isFlag = spec.flags?.includes(name);
     if (isFlag) {
@@ -326,8 +333,7 @@ function requestPinnedStatic(url, address, maxBytes, timeoutMs, { kind = 'html',
           done(resolve, { status, headers, text: '', truncated: false });
           return;
         }
-        const blocked = BLOCKED_STATUSES.has(status);
-        if ((status < 200 || status >= 300) && !blocked) {
+        if ((status < 200 || status >= 300) && !CHALLENGE_BODY_STATUSES.has(status)) {
           res.resume();
           done(resolve, { status, headers, text: '', truncated: false });
           return;
@@ -397,53 +403,66 @@ function requestPinnedStatic(url, address, maxBytes, timeoutMs, { kind = 'html',
   });
 }
 
-/** Static HTML as a non-browser client (such as an AI crawler) receives it; every redirect hop pins its validated DNS. */
-async function fetchStaticHtml(startUrl) {
-  let current = await resolvePublicPageUrl(startUrl);
+export class HttpStatusError extends Error {
+  constructor(status, finalUrl, redirectChain = [finalUrl]) {
+    super(`HTTP ${status} from ${finalUrl}`);
+    this.status = status;
+    this.finalUrl = finalUrl;
+    this.redirectChain = redirectChain;
+  }
+}
+
+const isSuccess = (status) => status >= 200 && status < 300;
+
+/**
+ * Static HTML as a non-browser client (such as an AI crawler) receives it; every redirect hop pins its validated DNS.
+ * An error status throws HttpStatusError unless the response is a recognizable bot challenge.
+ */
+async function fetchStaticHtml(startUrl, { request = requestPinnedStatic, lookup } = {}) {
+  let current = await resolvePublicPageUrl(startUrl, lookup);
+  const redirectChain = [current.url.href];
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    const res = await requestPinnedStatic(current.url, current.address, MAX_HTML_BYTES, FETCH_TIMEOUT_MS);
+    const res = await request(current.url, current.address, MAX_HTML_BYTES, FETCH_TIMEOUT_MS);
     const location = res.headers.location;
     if (res.status >= 300 && res.status < 400 && location) {
-      current = await resolvePublicPageUrl(new URL(location, current.url.href).href);
+      current = await resolvePublicPageUrl(new URL(location, current.url.href).href, lookup);
+      redirectChain.push(current.url.href);
       continue;
     }
-    const blocked = BLOCKED_STATUSES.has(res.status);
-    if ((res.status < 200 || res.status >= 300) && !blocked) {
-      throw new Error(`HTTP ${res.status} from ${current.url.href}`);
+    const blocked = isBotChallenge({ status: res.status, headers: res.headers, html: res.text });
+    if (!isSuccess(res.status) && !blocked) {
+      throw new HttpStatusError(res.status, current.url.href, redirectChain);
     }
     const contentType = res.headers['content-type'] ?? '';
-    if (contentType && !/html|xml/i.test(contentType)) {
+    if (!blocked && contentType && !/html|xml/i.test(contentType)) {
       throw new Error(`Not an HTML page (${contentType}): ${current.url.href}`);
     }
     return {
       finalUrl: current.url.href,
+      redirectChain,
       status: res.status,
       html: res.text,
       truncated: res.truncated,
       blocked,
       xRobotsTag: res.headers['x-robots-tag'] || null,
+      linkHeader: res.headers.link || null,
+      challengeHeader: CHALLENGE_HEADERS.map((name) => res.headers[name] && `${name}: ${res.headers[name]}`).find(Boolean) || null,
     };
   }
   throw new Error(`Too many redirects from ${startUrl}`);
 }
 
 /** Fetches <origin>/robots.txt using the same pinned-DNS public-network guard; never throws on upstream failures. */
-async function fetchRobotsOutcome(pageUrl) {
-  let robotsUrl;
+async function fetchRobotsOutcome(origin, { request = requestPinnedStatic, lookup } = {}) {
   try {
-    robotsUrl = `${new URL(pageUrl).origin}/robots.txt`;
-  } catch {
-    return { kind: 'error' };
-  }
-  try {
-    let current = await resolvePublicPageUrl(robotsUrl);
+    let current = await resolvePublicPageUrl(`${origin}/robots.txt`, lookup);
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      const res = await requestPinnedStatic(current.url, current.address, ROBOTS_MAX_BYTES, ROBOTS_TIMEOUT_MS, {
+      const res = await request(current.url, current.address, ROBOTS_MAX_BYTES, ROBOTS_TIMEOUT_MS, {
         kind: 'robots',
       });
       const location = res.headers.location;
       if (res.status >= 300 && res.status < 400 && location) {
-        current = await resolvePublicPageUrl(new URL(location, current.url.href).href);
+        current = await resolvePublicPageUrl(new URL(location, current.url.href).href, lookup);
         continue;
       }
       if (res.headers['cf-mitigated']) {
@@ -587,14 +606,30 @@ async function renderWithCdp(cdpBase, url) {
   }
 }
 
-async function inspectLivePage({ url, brandNames = [], rivalNames = [], cdpUrl = '', includeRobots = true }) {
-  const fetched = await fetchStaticHtml(url);
-  let robots = null;
-  if (includeRobots) {
-    const parsedFinal = new URL(fetched.finalUrl);
-    const robotsOutcome = await fetchRobotsOutcome(fetched.finalUrl);
-    robots = evaluateRobotsTxt(robotsOutcome, `${parsedFinal.pathname}${parsedFinal.search}`);
+/** Checks every URL a crawler has to request to reach the page, reading each site's robots.txt once. */
+async function robotsForChain(redirectChain, deps) {
+  const outcomes = new Map();
+  for (const { origin } of redirectChain.map((url) => new URL(url))) {
+    if (!outcomes.has(origin)) outcomes.set(origin, fetchRobotsOutcome(origin, deps));
   }
+  const hops = redirectChain.map(async (url) => {
+    const { origin, pathname, search } = new URL(url);
+    return { url, robots: evaluateRobotsTxt(await outcomes.get(origin), `${pathname}${search}`) };
+  });
+  return mergeRobotsHops(await Promise.all(hops));
+}
+
+/** What an error response still tells: no page copy, but crawlers hit the same status and the same robots.txt. */
+async function inspectHttpError(error, includeRobots, deps) {
+  const robots = includeRobots ? await robotsForChain(error.redirectChain, deps) : null;
+  return { robots, readiness: evaluateSiteReadiness({ robots, finalUrl: error.finalUrl, httpStatus: error.status }) };
+}
+
+const chainField = (redirectChain) => (redirectChain.length > 1 ? { redirectChain } : {});
+
+async function inspectLivePage({ url, brandNames = [], rivalNames = [], cdpUrl = '', includeRobots = true }, deps = {}) {
+  const fetched = await fetchStaticHtml(url, deps);
+  const robots = includeRobots ? await robotsForChain(fetched.redirectChain, deps) : null;
   let renderedHtml = null;
   let renderError = '';
   if (cdpUrl) {
@@ -624,7 +659,9 @@ async function inspectLivePage({ url, brandNames = [], rivalNames = [], cdpUrl =
     finalUrl: fetched.finalUrl,
     httpStatus: fetched.status,
     xRobotsTag: fetched.xRobotsTag,
+    linkHeader: fetched.linkHeader,
     staticHtml: fetched.html,
+    challenged: fetched.blocked,
   });
   return {
     page,
@@ -633,9 +670,11 @@ async function inspectLivePage({ url, brandNames = [], rivalNames = [], cdpUrl =
     xRobotsTag: fetched.xRobotsTag,
     fetch: {
       requestedUrl: url,
+      ...chainField(fetched.redirectChain),
       httpStatus: fetched.status,
       fetchedAt: new Date().toISOString(),
       rendered: page.coverage.renderedAvailable,
+      ...(fetched.challengeHeader ? { challengeHeader: fetched.challengeHeader } : {}),
       ...(fetched.xRobotsTag ? { xRobotsTag: fetched.xRobotsTag } : {}),
       ...(renderError ? { renderError } : {}),
     },
@@ -1042,25 +1081,55 @@ async function commandPage(options, deps = {}) {
       throw new UsageError(`${classification.message} Pass --mode page if you want raw HTML page forensics instead.`);
     }
   }
-  if (options.format && options.format !== 'json') {
-    throw new UsageError('--format md is only supported for GitHub repo mode on page.');
+  const format = formatOption(options.format, 'json');
+  const includeRobots = !options.noRobots;
+  let output;
+  try {
+    const inspected = await (deps.inspectPage ?? inspectLivePage)(
+      { url, brandNames: options.brand, rivalNames: options.rival, cdpUrl: options.cdpUrl, includeRobots },
+      deps,
+    );
+    const { httpStatus } = inspected.fetch;
+    output = {
+      ...(isSuccess(httpStatus) ? {} : { ok: false, error: `Bot challenge (HTTP ${httpStatus}) from ${inspected.page.url}` }),
+      ...inspected.page,
+      ...(inspected.robots ? { robots: inspected.robots } : {}),
+      readiness: inspected.readiness,
+      fetch: inspected.fetch,
+    };
+  } catch (error) {
+    if (!(error instanceof HttpStatusError)) throw error;
+    const { robots, readiness } = await inspectHttpError(error, includeRobots, deps);
+    output = {
+      ok: false,
+      error: error.message,
+      url: error.finalUrl,
+      ...(robots ? { robots } : {}),
+      readiness,
+      fetch: {
+        requestedUrl: url,
+        ...chainField(error.redirectChain),
+        httpStatus: error.status,
+        fetchedAt: new Date().toISOString(),
+        rendered: false,
+      },
+    };
   }
-  const inspected = await inspectLivePage({
-    url,
-    brandNames: options.brand,
-    rivalNames: options.rival,
-    cdpUrl: options.cdpUrl,
-    includeRobots: !options.noRobots,
-  });
-  const output = {
-    ...inspected.page,
-    ...(inspected.robots ? { robots: inspected.robots } : {}),
-    readiness: inspected.readiness,
-    fetch: inspected.fetch,
-  };
   if (options.out) await writeJson(options.out, output);
-  printJson(output);
-  return 0;
+  if (format === 'md') {
+    process.stdout.write(
+      renderReadinessMarkdown({
+        url: output.url,
+        readiness: output.readiness,
+        robots: output.robots,
+        checkedAt: output.fetch.fetchedAt,
+        error: output.error ?? output.fetch.renderError,
+      }),
+    );
+  } else {
+    printJson(output);
+  }
+  return output.ok === false ? 1 : 0;
 }
 
 export const OPENGEO_REPO_URL = 'https://github.com/cooleryu/opengeo';
@@ -1088,7 +1157,7 @@ export function renderBookmarkFooter(kind, data) {
   if (kind === 'diff') {
     const o = data?.overall;
     if (!o || !(Number(o.comparablePrompts) > 0)) return '';
-    if (!(Number(o.mentionsDelta) > 0 || Number(o.citationsDelta) > 0)) return '';
+    if (![o.mentionsDelta, o.firstPicksDelta, o.citationsDelta].some((delta) => Number(delta) > 0)) return '';
     return `\n---\nMeasured progress on re-test. Star OpenGEO on GitHub so you can find it for your next check: ${OPENGEO_REPO_URL}\n`;
   }
   if (kind === 'repo') {
@@ -1098,7 +1167,7 @@ export function renderBookmarkFooter(kind, data) {
   return '';
 }
 
-async function commandVerify(options) {
+async function commandVerify(options, deps = {}) {
   const format = formatOption(options.format, 'json');
   const audit = await readJsonFile(requireOption(options.file, '--file'));
   if (!audit || typeof audit !== 'object' || !Array.isArray(audit.findings)) {
@@ -1111,12 +1180,10 @@ async function commandVerify(options) {
   for (const url of urls) {
     const key = verifyUrlKey(url);
     try {
-      const inspected = await inspectLivePage({
-        url,
-        rivalNames,
-        cdpUrl: options.cdpUrl,
-        includeRobots: !options.noRobots,
-      });
+      const inspected = await inspectLivePage(
+        { url, rivalNames, cdpUrl: options.cdpUrl, includeRobots: !options.noRobots },
+        deps,
+      );
       pagesByUrl.set(key, {
         requestedUrl: url,
         url: inspected.page.url,
@@ -1128,7 +1195,13 @@ async function commandVerify(options) {
       });
     } catch (error) {
       if (error instanceof UsageError) throw error;
-      pagesByUrl.set(key, { requestedUrl: url, url, error: messageOf(error) });
+      const httpError = error instanceof HttpStatusError;
+      pagesByUrl.set(key, {
+        requestedUrl: url,
+        url: httpError ? error.finalUrl : url,
+        error: messageOf(error),
+        ...(httpError ? { httpStatus: error.status, ...(await inspectHttpError(error, !options.noRobots, deps)) } : {}),
+      });
     }
   }
   const report = evaluateAuditAssertions(audit, pagesByUrl);
@@ -1201,7 +1274,7 @@ export async function runAuditCli(argv, deps = {}) {
     case 'repo':
       return commandRepo(options, deps);
     case 'verify':
-      return commandVerify(options);
+      return commandVerify(options, deps);
     case 'diff':
       return commandDiff(options);
     case 'report':
@@ -1252,6 +1325,9 @@ export async function runAuditCli(argv, deps = {}) {
         requireOption,
         UsageError,
       });
+    case 'version':
+      process.stdout.write(`${AUDIT_CLI_VERSION}\n`);
+      return 0;
     default:
       process.stdout.write(usageText());
       return 0;

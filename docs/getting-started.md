@@ -39,7 +39,7 @@ Your coding agent runs five deterministic stages locally:
 
 | Stage | What runs on your machine |
 | --- | --- |
-| **1. 10-second readiness check** | Fetches your public page and `robots.txt` for AI search bots (`OAI-SearchBot`, `Googlebot`, `PerplexityBot`, `Claude-SearchBot`), WAF/403 blocks, raw static HTML vs JavaScript-rendered HTML gaps, `noindex`, and canonical tags. |
+| **1. 10-second readiness check** | Fetches your public page and `robots.txt` for AI search bots (`OAI-SearchBot`, `ChatGPT-User`, `Googlebot`, `PerplexityBot`, `Claude-SearchBot`), WAF/403 blocks, raw static HTML vs JavaScript-rendered HTML gaps, `noindex`, and canonical tags. |
 | **2. Live browser capture** | Opens an isolated browser profile (`~/.opengeo-check/profile`) to ask real buyer questions in **ChatGPT** (Temporary Chat) and **Google AI Overviews**, saving full answer text and source links. |
 | **3. Cited competitor comparison** | Compares raw HTML and rendered HTML of your pages against the exact external URLs AI cited instead of you. |
 | **4. Repo fixes with human review** | Drafts concrete page or documentation updates directly in your repository for your review and confirmation before any commit or deploy. |

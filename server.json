@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.getopengeo/mcp",
+  "title": "OpenGEO",
+  "description": "Check whether ChatGPT and Google AI can reach, read and cite a page, and get the fixes.",
+  "version": "1.0.1",
+  "websiteUrl": "https://getopengeo.com/mcp",
+  "repository": {
+    "url": "https://github.com/cooleryu/opengeo",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.getopengeo.com/mcp"
+    }
+  ]
+}

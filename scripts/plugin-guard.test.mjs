@@ -121,12 +121,31 @@ test('plugin manifests, skill metadata, CLI and marketplace listings agree', asy
   const { AUDIT_CLI_VERSION } = await import('../plugin/skills/ai-search-visibility-check/scripts/opengeo-audit.mjs');
   assert.equal(AUDIT_CLI_VERSION, claude.version);
 
-  const { REDIRECT_LOOKUP_USER_AGENT } = await import('../plugin/skills/ai-search-visibility-check/scripts/quick-check.mjs');
+  const { QUICK_CHECK_VERSION, REDIRECT_LOOKUP_USER_AGENT } = await import('../plugin/skills/ai-search-visibility-check/scripts/quick-check.mjs');
   assert.match(REDIRECT_LOOKUP_USER_AGENT, new RegExp(`^OpenGEO-QuickCheck/${escapedVersion} `));
+  assert.equal(QUICK_CHECK_VERSION, claude.version);
 
   for (const marketplace of ['.claude-plugin/marketplace.json', '.cursor-plugin/marketplace.json']) {
     const entry = readJson(marketplace).plugins.find((plugin) => plugin.name === claude.name);
     assert.equal(entry?.description, claude.description, `${marketplace} describes the plugin like plugin.json`);
   }
   assert.equal(cursor.description, claude.description);
+});
+
+const hasRootMcpConfig = fs.existsSync(path.join(ROOT, '.mcp.json'));
+test('the project .mcp.json mirrors the plugin', { skip: !hasRootMcpConfig && 'create it with: cp plugin/.mcp.json .mcp.json' }, () => {
+  assert.deepEqual(readJson('.mcp.json'), readJson('plugin/.mcp.json'));
+});
+
+test('the MCP registry manifest points at the same server as the plugin', () => {
+  const plugin = readJson('plugin/.mcp.json');
+  const server = readJson('server.json');
+  assert.equal(server.$schema, 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json');
+  assert.equal(server.name, 'com.getopengeo/mcp');
+  assert.match(server.version, /^\d+\.\d+\.\d+$/);
+  // The registry rejects descriptions over 100 characters.
+  assert.ok(server.description.length > 0 && server.description.length <= 100);
+  assert.equal(server.websiteUrl, 'https://getopengeo.com/mcp');
+  assert.deepEqual(server.repository, { url: 'https://github.com/cooleryu/opengeo', source: 'github' });
+  assert.deepEqual(server.remotes, [{ type: 'streamable-http', url: plugin.mcpServers.opengeo.url }]);
 });

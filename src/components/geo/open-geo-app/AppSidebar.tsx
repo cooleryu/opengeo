@@ -3,6 +3,7 @@
 import type { GeoState } from '@/lib/geo/types';
 import { ArrowUpRight, Check, ChevronDown, type LucideIcon, Plus, Settings2 } from 'lucide-react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
+import { CompanionLinks } from '../CompanionLinks';
 import OpenGeoBrandMark from '../OpenGeoBrandMark';
 import { UiLanguageToggle, useUiLanguage } from '../UiLanguageContext';
 import type { Page } from './pages';
@@ -233,6 +234,7 @@ export function AppSidebar({
         >
           {t('nav.settings')} <Settings2 size={14} />
         </button>
+        <CompanionLinks />
       </div>
     </aside>
   );

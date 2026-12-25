@@ -38,6 +38,7 @@
 | **在 AI 客户端里随时体检网页** | [免安装远程 MCP](#免安装远程-mcp) | 填 1 个 URL（免本地安装） |
 | **抓真实 AI 回答并落地改代码** | [本地技能插件](#快速上手) | 1 条命令（`npx skills add`） |
 | **留存历史趋势与可视化竞品对照** | [可选本地看板](#可选本地看板) | 本地跑 `npm run dev`（`127.0.0.1:4327`） |
+| **请人代做页面改写、外联草稿与 8 周实测跟踪** | [8 周代做服务或免费样本体检](https://getopengeo.com/pricing?utm_source=github) | 一次性 `$99`，样本体检 `$0` |
 
 ---
 
@@ -144,7 +145,7 @@ npm run dev
 
 | 阶段 | 具体执行内容 |
 | --- | --- |
-| **1. 网页或仓库体检（约 10 秒）** | 检查公开页与 `robots.txt` 对四大 AI 搜索爬虫（`OAI-SearchBot`、`Googlebot`、`PerplexityBot`、`Claude-SearchBot`）的放行情况、WAF/403 拦截、静态 HTML 缺口、`noindex` 与 canonical（`repo` 模式专查 GitHub 8 项信号）。 |
+| **1. 网页或仓库体检（约 10 秒）** | 检查公开页与 `robots.txt` 对五个 AI 搜索爬虫（`OAI-SearchBot`、`ChatGPT-User`、`Googlebot`、`PerplexityBot`、`Claude-SearchBot`）的放行情况、WAF/403 拦截、静态 HTML 缺口、`noindex` 与 canonical（`repo` 模式专查 GitHub 8 项信号）。 |
 | **2. 浏览器采集** | 通过本地 CDP 驱动桌面端 Chrome、Edge、Chromium 或 Brave 跑 ChatGPT Temporary Chat 与 Google AI 概览，遇登录或验证自动暂停交给用户。 |
 | **3. 竞品页对比** | 同时读取你与被引用竞品页面的原始 HTML 和 JS 渲染后 HTML，定位明文事实差距，并筛出 AI 引用了却没提你的外部页面。 |
 | **4. 独立复核** | 仅对照保存的原始回答与页面快照过 6 项复核（在支持子 Agent 的编程工具里启用独立复核 Agent），过滤无证据结论与无用改动。 |
@@ -165,10 +166,10 @@ npm run dev
 | 项目 | 说明 |
 | --- | --- |
 | **技能插件** | **Node.js 22+**、零 npm 依赖（支持 Claude Code、Codex、Antigravity、Cursor）。 |
-| **浏览器采集** | 需要带图形界面的桌面环境（macOS / Linux / Windows）及 Chrome、Edge 或 Chromium（macOS 自动探测 Brave，其它系统可通过 `OPENGEO_CHROME_BIN` 指定）；第 1 步网页与仓库体检支持含 SSH/CI 在内的任意环境。 |
+| **浏览器采集** | 需要带图形界面的桌面环境（macOS / Linux / Windows）及 Chrome、Edge、Brave 或 Chromium（均自动探测，也可通过 `OPENGEO_CHROME_BIN` 指定）；第 1 步网页与仓库体检支持含 SSH/CI 在内的任意环境。 |
 | **本地看板** | **Node.js 24** 与 npm（无需 Docker，无需云端账号）。 |
 | **AI 引擎** | 自动本地浏览器采集覆盖 **ChatGPT**（Temporary Chat）与 **Google AI 概览**（Google AI Mode 对话页暂不自动采集）。 |
-| **不太适合** | 需要云端定时自动扫几百个词、完全不在本地跑工具的场景（付费云端 SaaS 会更省事）。 |
+| **不太适合** | 需要云端定时自动扫几百个词、完全不在本地跑工具的场景（付费云端 SaaS 会更省事）；想直接请人代做，可看 [8 周代做服务](https://getopengeo.com/pricing?utm_source=github)。 |
 
 </details>
 

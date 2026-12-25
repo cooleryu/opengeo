@@ -25,7 +25,7 @@ import {
 import {
   auditRows,
   isAiAnswerRow,
-  resolveAuditFirstPick,
+  summarizeFirstPicks,
   summarizeMetric,
 } from '@/lib/geo/overview-metrics';
 import {
@@ -312,24 +312,8 @@ export default function ProjectOverview({
   const brandLabel = project?.name?.trim() || (isEn ? 'your brand' : '品牌名');
   const discoveryRows = rows.filter((r) => !isBrandPrompt(r.question, project?.name));
   const discoverySplit = splitCounts(discoveryRows);
-  const discoveryVerifiedAiRows = discoveryRows.filter(
-    (r) =>
-      r.observation &&
-      isAiAnswerRow(r) &&
-      r.audit?.answerComplete &&
-      r.audit.mention !== 'unknown',
-  );
-  const discoveryFirstPick = {
-    first: discoveryVerifiedAiRows.filter(
-      (r) =>
-        resolveAuditFirstPick({
-          audit: r.audit,
-          answerText: r.observation?.answerText ?? r.observation?.summary,
-          project,
-        }).isOwnFirstPick,
-    ).length,
-    total: discoveryVerifiedAiRows.length,
-  };
+  const { yes: first, total, pending } = summarizeFirstPicks(discoveryRows, project);
+  const discoveryFirstPick = { first, total, pending };
   const brandSplit = splitCounts(
     rows.filter((r) => isBrandPrompt(r.question, project?.name)),
   );
@@ -550,8 +534,8 @@ export default function ProjectOverview({
         mention={mention}
         sourceOnly={sourceOnly}
         officialMetrics={officialMetrics}
-        citation={citation}
         discoverySplit={discoverySplit}
+        discoveryFirstPick={discoveryFirstPick}
         brandSplit={brandSplit}
         focus={focus}
         jumpFocus={jumpFocus}
@@ -594,7 +578,6 @@ export default function ProjectOverview({
               mentionDisplay={mentionDisplay}
               brandSplit={brandSplit}
               discoverySplit={discoverySplit}
-              discoveryFirstPick={discoveryFirstPick}
               brandLabel={brandLabel}
             />
 

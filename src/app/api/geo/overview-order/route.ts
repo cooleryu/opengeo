@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
-import { GeoProjectError } from '@/lib/geo/projects';
-import { getOverviewOrder, OverviewOrderError, saveOverviewOrder } from '@/lib/geo/overview-order-store';
+import { resolveRequestUiLanguage, routeErrorResponse } from '@/lib/geo/i18n-server';
+import { requireLocalRequest } from '@/lib/geo/local-request';
+import { getOverviewOrder, saveOverviewOrder } from '@/lib/geo/overview-order-store';
+import { GeoError } from '@/lib/geo/store';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -11,27 +12,23 @@ export function GET(request: NextRequest) {
   try {
     requireLocalRequest(request);
     return NextResponse.json(getOverviewOrder(request.nextUrl.searchParams.get('project')), { headers });
-  } catch (error) { return failure(error); }
+  } catch (error) { return failure(error, request); }
 }
 
 export async function POST(request: NextRequest) {
   try {
     requireLocalRequest(request, true);
     if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
-      throw new OverviewOrderError('请使用 JSON 提交显示顺序。');
+      throw GeoError.coded('invalid_request', 400, { reason: 'json_required' });
     }
     const text = await request.text();
-    if (Buffer.byteLength(text, 'utf8') > 1_048_576) throw new OverviewOrderError('显示顺序内容过长。');
+    if (Buffer.byteLength(text, 'utf8') > 1_048_576) throw GeoError.coded('input_too_large', 400, { reason: 'overview_order' });
     const body = JSON.parse(text);
-    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new OverviewOrderError('请求格式无效。');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw GeoError.coded('invalid_request');
     return NextResponse.json(saveOverviewOrder(body.projectId, body.questionIds), { headers });
-  } catch (error) { return failure(error); }
+  } catch (error) { return failure(error, request); }
 }
 
-function failure(error: unknown) {
-  const known = error instanceof LocalRequestError || error instanceof OverviewOrderError || error instanceof GeoProjectError;
-  return NextResponse.json(
-    { error: known ? error.message : error instanceof SyntaxError ? '请求格式无效。' : '暂时无法读取或保存显示顺序。' },
-    { status: known ? error.status : error instanceof SyntaxError ? 400 : 500, headers },
-  );
+function failure(error: unknown, request: NextRequest) {
+  return routeErrorResponse(error, resolveRequestUiLanguage(request), 'overview_order_failed');
 }

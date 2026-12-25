@@ -7,6 +7,7 @@
  */
 
 import { FORENSICS_FLAG_CODES, isSharedPlatformHost, pageUrlKey } from './page-forensics.mjs';
+import { assertionValuesFor } from './site-check.mjs';
 
 /**
  * @typedef {import('./page-forensics.mjs').PageForensicsResult} PageForensicsResult
@@ -14,7 +15,7 @@ import { FORENSICS_FLAG_CODES, isSharedPlatformHost, pageUrlKey } from './page-f
  * @typedef {'chatgpt' | 'google'} AuditEngine
  * @typedef {'answer_quote' | 'page_quote' | 'forensics_flag'} AuditEvidenceKind
  * @typedef {{ kind: AuditEvidenceKind, source: string, text: string }} AuditEvidence
- * @typedef {'flag_absent' | 'flag_present' | 'jsonld_type_present' | 'h1_includes' | 'static_price_includes'} AuditAssertionCheck
+ * @typedef {'readiness_pass' | 'flag_absent' | 'flag_present' | 'jsonld_type_present' | 'h1_includes' | 'static_price_includes'} AuditAssertionCheck
  * @typedef {{ check: AuditAssertionCheck, value: string, url?: string }} AuditAssertion
  * @typedef {{
  *   id: string,
@@ -66,6 +67,7 @@ export const AUDIT_ENGINES = Object.freeze(['chatgpt', 'google']);
 export const AUDIT_EVIDENCE_KINDS = Object.freeze(['answer_quote', 'page_quote', 'forensics_flag']);
 /** @type {readonly AuditAssertionCheck[]} */
 export const AUDIT_ASSERTION_CHECKS = Object.freeze([
+  'readiness_pass',
   'flag_absent',
   'flag_present',
   'jsonld_type_present',
@@ -137,6 +139,7 @@ export const DEFAULT_BRIEF_LABELS = Object.freeze({
   }),
   evidenceKinds: Object.freeze({ answer_quote: 'AI answer', page_quote: 'Page text', forensics_flag: 'Page check' }),
   checks: Object.freeze({
+    readiness_pass: 'Readiness check `{value}` passes',
     flag_absent: 'Page check no longer reports `{value}`',
     flag_present: 'Page check reports `{value}`',
     jsonld_type_present: 'Structured data includes `{value}`',
@@ -306,7 +309,12 @@ function checkFinding(finding, path, fail, flagsByPage, confirmedEvidence) {
         fail(`${at}.check`, `must be one of ${AUDIT_ASSERTION_CHECKS.join(', ')}`);
         return;
       }
-      if (!isText(item.value, 300)) fail(`${at}.value`, 'must be non-empty');
+      const allowedValues = assertionValuesFor(item.check);
+      if (allowedValues && !allowedValues.includes(item.value)) {
+        fail(`${at}.value`, `must be one of ${allowedValues.join(', ')} for ${item.check}`);
+      } else if (!isText(item.value, 300)) {
+        fail(`${at}.value`, 'must be non-empty');
+      }
       if (item.url !== undefined && !isText(item.url, LIMITS.url)) fail(`${at}.url`, 'must be a URL string when present');
     });
   }

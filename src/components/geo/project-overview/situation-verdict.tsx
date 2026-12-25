@@ -11,7 +11,7 @@ type BuildSituationVerdictInput = {
   topLeaderNames: string;
   brandSplit: { yes: number; total: number };
   discoverySplit: { yes: number; total: number };
-  discoveryFirstPick?: { first: number; total: number };
+  discoveryFirstPick?: { first: number; total: number; pending?: number };
   brandLabel: string;
   strongestPlatform: PlatformStat | null;
   weakestPlatform: PlatformStat | null;
@@ -135,15 +135,13 @@ export function buildSituationVerdict({
         ? `Appearing in ${mention.yes}/${mention.completed} answers (${rateText}), not yet the default choice`
         : `已在部分回答中露面（${mention.yes}/${mention.completed}，${rateText}），距默认首选还有差距`,
       subline: isEn
-        ? `Your site is cited in ${citation.yes}/${citation.completed} answers.${engineHint} Close the top external list gaps below to raise presence.`
+        ? `Your site or repository is cited in ${citation.yes}/${citation.completed} answers.${engineHint} Close the top external list gaps below to raise presence.`
         : `官网/仓库直接引用为 ${citation.yes}/${citation.completed}。${engineHint}继续补齐下方外部高频榜单可稳定拉升曝光。`,
     };
   }
-  const backedByFirstPick = Boolean(
-    discoveryFirstPick &&
-      discoveryFirstPick.total > 0 &&
-      discoveryFirstPick.first >= Math.ceil(discoveryFirstPick.total / 2),
-  );
+  // Answers without a clear ranking still count here, so a few settled ones cannot claim "most answers".
+  const rankedAnswers = discoveryFirstPick ? discoveryFirstPick.total + (discoveryFirstPick.pending ?? 0) : 0;
+  const backedByFirstPick = rankedAnswers > 0 && discoveryFirstPick!.first >= Math.ceil(rankedAnswers / 2);
   return {
     headline: backedByFirstPick
       ? isEn
@@ -153,7 +151,7 @@ export function buildSituationVerdict({
         ? `Strong AI presence (${mention.yes}/${mention.completed}, ${rateText})`
         : `已在多数实测回答中出现（${mention.yes}/${mention.completed}，${rateText}）`,
     subline: isEn
-      ? `Site cited: ${citation.yes}/${citation.completed}.${engineHint}`
+      ? `Site or repository cited: ${citation.yes}/${citation.completed}.${engineHint}`
       : `官网/仓库直接引用 ${citation.yes}/${citation.completed}。${engineHint}`,
   };
 }

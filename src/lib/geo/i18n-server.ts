@@ -170,6 +170,51 @@ export function serverErrorResponse(
   });
 }
 
+/**
+ * Error response for routes whose domain errors may still carry a Chinese-only message without a code.
+ * The status is kept. Chinese requests see the original message; other requests get a translated one,
+ * so an untranslated message never reaches an English page. `fallbackCode` names what the route was doing.
+ */
+export function routeErrorResponse(
+  error: unknown,
+  lang: GeoLanguage,
+  fallbackCode: string,
+): NextResponse {
+  const shape = error && typeof error === 'object' ? (error as CodedErrorShape) : null;
+  if (error instanceof GeoProjectError || error instanceof SyntaxError || shape?.code) {
+    // System errors (ENOENT, SQLITE_BUSY) also have a `code`, but no translation.
+    const translatable =
+      !(error instanceof Error) ||
+      error instanceof GeoProjectError ||
+      error instanceof SyntaxError ||
+      hasDictKey(`error.${shape?.code}`);
+    if (translatable) return serverErrorResponse(error, lang);
+  }
+
+  const message = error instanceof Error ? error.message : '';
+  const readable = Boolean(message) && !(lang === 'en' && /[\p{Script=Han}]/u.test(message));
+  const domainStatus =
+    typeof shape?.status === 'number' && shape.status >= 400 && shape.status <= 599
+      ? shape.status
+      : null;
+  if (domainStatus !== null) {
+    const code =
+      domainStatus === 404 ? 'not_found' : domainStatus === 400 ? 'invalid_request' : fallbackCode;
+    return NextResponse.json(
+      { error: readable ? message : translateServerCode(lang, code), code },
+      { status: domainStatus, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+  return NextResponse.json(
+    {
+      error: translateServerCode(lang, fallbackCode),
+      code: fallbackCode,
+      ...(readable ? { detail: message } : {}),
+    },
+    { status: 500, headers: { 'Cache-Control': 'no-store' } },
+  );
+}
+
 export function localizeOnboardingRecord(
   record: OnboardingRecord | null,
   lang: GeoLanguage,

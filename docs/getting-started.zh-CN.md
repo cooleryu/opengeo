@@ -39,7 +39,7 @@ npx skills add cooleryu/opengeo
 
 | 阶段 | 本机具体执行内容 |
 | --- | --- |
-| **1. 10 秒技术站检** | 检查公开网页与 `robots.txt` 对主流 AI 搜索爬虫（`OAI-SearchBot`、`Googlebot`、`PerplexityBot`、`Claude-SearchBot`）的放行状态、WAF/403 拦截、原始静态 HTML 与 JavaScript 渲染后 HTML 的信息缺口、`noindex` 以及 canonical 标签。 |
+| **1. 10 秒技术站检** | 检查公开网页与 `robots.txt` 对主流 AI 搜索爬虫（`OAI-SearchBot`、`ChatGPT-User`、`Googlebot`、`PerplexityBot`、`Claude-SearchBot`）的放行状态、WAF/403 拦截、原始静态 HTML 与 JavaScript 渲染后 HTML 的信息缺口、`noindex` 以及 canonical 标签。 |
 | **2. 真实浏览器采集** | 启动独立的隔离浏览器配置目录（`~/.opengeo-check/profile`），在 **ChatGPT**（Temporary Chat）与 **Google AI Overviews** 中逐题提问，完整保存回答正文与参考来源链接。 |
 | **3. 被引用竞品页拆解** | 同时读取你的页面与 AI 实际引用的外部竞品页面的原始 HTML 和渲染后 HTML，定位明文事实与结构差距。 |
 | **4. 仓库修改与人工确认** | 直接结合你的代码仓库起草具体页面或文档修改，由你逐项审阅确认后再提交或部署。 |

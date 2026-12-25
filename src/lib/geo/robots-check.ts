@@ -1,34 +1,33 @@
+import {
+  evaluateRobotsTxt,
+  ROBOTS_MAX_BYTES,
+} from '../../../plugin/skills/ai-search-visibility-check/scripts/site-check.mjs';
 import { loadProjectSeed } from './project-data';
 
 export interface RobotsCheckResult {
   checked: boolean;
   origin: string | null;
+  /** The path and query the rules were applied to: the project URL, not always the site root. */
+  path: string;
   robotsUrl: string | null;
-  /** Tier 1 live AI search and user-triggered retrieval crawlers blocked at `/`. */
+  /** `missing` means no robots.txt, so everything is allowed; `unavailable` means crawler access is unknown. */
+  status: 'parsed' | 'missing' | 'unavailable';
+  /** True when robots.txt is over the 500 KiB limit crawlers read, so its rules were not judged. */
+  truncated: boolean;
+  /** Tier 1 live AI search and user-triggered retrieval crawlers blocked at `path`. */
   blockedSearchBots: string[];
-  /** Tier 2 training crawlers and control tokens blocked at `/` (policy choice; does not block search citations). */
+  /** Tier 2 training crawlers and control tokens blocked at `path` (policy choice; does not block search citations). */
   blockedTrainingBots: string[];
   /** True when `/robots.txt` itself returned HTTP 403 or a Cloudflare WAF mitigation header. */
   robotsBlockedByWaf: boolean;
 }
 
-const SEARCH_CRAWLER_BOTS = [
-  { token: 'oai-searchbot', label: 'OAI-SearchBot' },
-  { token: 'chatgpt-user', label: 'ChatGPT-User' },
-  { token: 'perplexitybot', label: 'PerplexityBot' },
-  { token: 'perplexity-user', label: 'Perplexity-User' },
-  { token: 'claude-searchbot', label: 'Claude-SearchBot' },
-  { token: 'claude-user', label: 'Claude-User' },
-  { token: 'googlebot', label: 'Googlebot' },
-  { token: 'bingbot', label: 'Bingbot' },
-] as const;
-
-const TRAINING_CRAWLER_BOTS = [
-  { token: 'gptbot', label: 'GPTBot' },
-  { token: 'claudebot', label: 'ClaudeBot' },
-  { token: 'google-extended', label: 'Google-Extended' },
-  { token: 'ccbot', label: 'CCBot' },
-] as const;
+const CRAWLERS = [
+  ...['OAI-SearchBot', 'ChatGPT-User', 'PerplexityBot', 'Perplexity-User', 'Claude-SearchBot', 'Claude-User', 'Googlebot', 'Bingbot']
+    .map((token) => ({ id: token.toLowerCase(), token, group: 'answers' })),
+  ...['GPTBot', 'ClaudeBot', 'Google-Extended', 'CCBot']
+    .map((token) => ({ id: token.toLowerCase(), token, group: 'training' })),
+];
 
 const SHARED_PLATFORM_HOSTS = new Set([
   'github.com',
@@ -68,10 +67,7 @@ function isPublicWebsiteHost(hostname: string): boolean {
   return true;
 }
 
-/**
- * Picks the first standalone public website origin (skipping local IPs and shared code/blog hosts).
- */
-export function resolveCheckableWebsiteOrigin(urls: Array<string | undefined | null>): string | null {
+function resolveCheckableWebsiteUrl(urls: Array<string | undefined | null>): URL | null {
   for (const raw of urls) {
     if (!raw || typeof raw !== 'string') continue;
     try {
@@ -79,8 +75,7 @@ export function resolveCheckableWebsiteOrigin(urls: Array<string | undefined | n
       if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
         continue;
       }
-      if (!isPublicWebsiteHost(parsed.hostname)) continue;
-      return parsed.origin;
+      if (isPublicWebsiteHost(parsed.hostname)) return parsed;
     } catch {
       continue;
     }
@@ -88,96 +83,32 @@ export function resolveCheckableWebsiteOrigin(urls: Array<string | undefined | n
   return null;
 }
 
-interface RobotsGroup {
-  agents: string[];
-  allowRoot: boolean;
-  disallowRoot: boolean;
-}
-
-function isRootPathRule(value: string): boolean {
-  const clean = value.trim();
-  return clean === '/' || clean === '/*';
-}
-
-function parseRobotsGroups(robotsContent: string): RobotsGroup[] {
-  const lines = robotsContent.replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n');
-  const groups: RobotsGroup[] = [];
-  let current: RobotsGroup | null = null;
-  let seenRuleDirective = false;
-
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/#.*$/, '').trim();
-    if (!line) continue;
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const field = line.slice(0, colon).trim().toLowerCase();
-    const value = line.slice(colon + 1).trim();
-
-    if (field === 'user-agent') {
-      if (current && seenRuleDirective) {
-        groups.push(current);
-        current = null;
-        seenRuleDirective = false;
-      }
-      if (!current) current = { agents: [], allowRoot: false, disallowRoot: false };
-      if (value) current.agents.push(value.toLowerCase());
-    } else if (field === 'disallow' || field === 'allow') {
-      if (!current) continue;
-      seenRuleDirective = true;
-      if (field === 'disallow' && isRootPathRule(value)) {
-        current.disallowRoot = true;
-      } else if (field === 'allow' && isRootPathRule(value)) {
-        current.allowRoot = true;
-      }
-    }
-  }
-  if (current) groups.push(current);
-  return groups;
-}
-
-function findBlockedFromList(
-  groups: RobotsGroup[],
-  bots: readonly { token: string; label: string }[],
-): string[] {
-  const wildcardGroups = groups.filter((g) => g.agents.includes('*'));
-  const blocked: string[] = [];
-
-  for (const bot of bots) {
-    const specificGroups = groups.filter((g) => g.agents.some((ua) => ua === bot.token));
-    const applicable = specificGroups.length > 0 ? specificGroups : wildcardGroups;
-    if (!applicable.length) continue;
-    const allowRoot = applicable.some((g) => g.allowRoot);
-    const disallowRoot = applicable.some((g) => g.disallowRoot);
-    if (disallowRoot && !allowRoot) {
-      blocked.push(bot.label);
-    }
-  }
-
-  return blocked;
+/**
+ * Picks the first standalone public website origin (skipping local IPs and shared code/blog hosts).
+ */
+export function resolveCheckableWebsiteOrigin(urls: Array<string | undefined | null>): string | null {
+  return resolveCheckableWebsiteUrl(urls)?.origin ?? null;
 }
 
 /**
- * Evaluates RFC-9309 group rules and separates Tier 1 AI search/retrieval crawlers
- * from Tier 2 model-training crawlers / control tokens.
+ * Applies robots.txt to one path with the plugin's RFC 9309 parser, so the dashboard and the CLI agree, and separates
+ * Tier 1 AI search/retrieval crawlers from Tier 2 model-training crawlers / control tokens.
  */
-export function analyzeAiBotsInRobotsTxt(robotsContent: string): {
+export function analyzeAiBotsInRobotsTxt(robotsContent: string, path = '/'): {
   blockedSearchBots: string[];
   blockedTrainingBots: string[];
 } {
-  const groups = parseRobotsGroups(robotsContent);
-  return {
-    blockedSearchBots: findBlockedFromList(groups, SEARCH_CRAWLER_BOTS),
-    blockedTrainingBots: findBlockedFromList(groups, TRAINING_CRAWLER_BOTS),
-  };
+  const report = evaluateRobotsTxt({ kind: 'ok', text: robotsContent }, path, CRAWLERS);
+  return { blockedSearchBots: report.blockedAnswerBots, blockedTrainingBots: report.blockedTrainingBots };
 }
 
 /**
- * Evaluates RFC-9309 group rules to find Tier 1 AI search/retrieval bots blocked at `/`.
- * Training-only blocks (`GPTBot`, `ClaudeBot`, `Google-Extended`, `CCBot`) are excluded so
- * sites opting out of model training do not trigger search-visibility warnings.
+ * Tier 1 AI search/retrieval bots blocked at `path`. Training-only blocks (`GPTBot`, `ClaudeBot`,
+ * `Google-Extended`, `CCBot`) are excluded so sites opting out of model training do not trigger
+ * search-visibility warnings.
  */
-export function findBlockedAiBotsInRobotsTxt(robotsContent: string): string[] {
-  return analyzeAiBotsInRobotsTxt(robotsContent).blockedSearchBots;
+export function findBlockedAiBotsInRobotsTxt(robotsContent: string, path = '/'): string[] {
+  return analyzeAiBotsInRobotsTxt(robotsContent, path).blockedSearchBots;
 }
 
 /**
@@ -192,21 +123,78 @@ export function isRobotsResponseWafBlocked(
 }
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_ROBOTS_REDIRECTS = 5;
 const robotsCache = new Map<string, { at: number; result: RobotsCheckResult }>();
 
-function emptyRobotsResult(
-  partial: Pick<RobotsCheckResult, 'checked' | 'origin' | 'robotsUrl'> & {
-    robotsBlockedByWaf?: boolean;
-  },
-): RobotsCheckResult {
-  return {
-    checked: partial.checked,
-    origin: partial.origin,
-    robotsUrl: partial.robotsUrl,
-    blockedSearchBots: [],
-    blockedTrainingBots: [],
-    robotsBlockedByWaf: partial.robotsBlockedByWaf ?? false,
+async function readCapped(response: Response, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
+  const reader = response.body?.getReader();
+  if (!reader) return { text: '', truncated: false };
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return { text: Buffer.concat(chunks).toString('utf8'), truncated: false };
+    size += value.length;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return { text: '', truncated: true };
+    }
+    chunks.push(value);
+  }
+}
+
+/** Reads the robots.txt that applies to `target` and judges it for that URL's path. Never throws. */
+export async function checkRobotsForUrl(target: URL, request: typeof fetch = fetch): Promise<RobotsCheckResult> {
+  const path = `${target.pathname}${target.search}`;
+  let robotsUrl = `${target.origin}/robots.txt`;
+  const judge = (
+    outcome: Parameters<typeof evaluateRobotsTxt>[0],
+    extra: { checked?: boolean; robotsBlockedByWaf?: boolean } = {},
+  ): RobotsCheckResult => {
+    const report = evaluateRobotsTxt(outcome, path, CRAWLERS);
+    return {
+      checked: extra.checked ?? true,
+      origin: target.origin,
+      path,
+      robotsUrl,
+      status: report.source as RobotsCheckResult['status'],
+      truncated: report.truncated ?? false,
+      blockedSearchBots: report.blockedAnswerBots,
+      blockedTrainingBots: report.blockedTrainingBots,
+      robotsBlockedByWaf: extra.robotsBlockedByWaf ?? false,
+    };
   };
+
+  try {
+    for (let hop = 0; hop <= MAX_ROBOTS_REDIRECTS; hop += 1) {
+      const response = await request(robotsUrl, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(3500),
+        headers: { Accept: 'text/plain,*/*;q=0.5' },
+      });
+      const { status } = response;
+      const location = response.headers.get('location');
+      if ([301, 302, 303, 307, 308].includes(status) && location) {
+        const next = resolveCheckableWebsiteUrl([new URL(location, robotsUrl).href]);
+        if (!next) return judge({ kind: 'status', status });
+        robotsUrl = next.href;
+        continue;
+      }
+      if (isRobotsResponseWafBlocked(status, response.headers.get('cf-mitigated'))) {
+        return judge({ kind: 'status', status, blockedByWaf: true }, { robotsBlockedByWaf: true });
+      }
+      if (!response.ok) return judge({ kind: 'status', status });
+      const { text, truncated } = await readCapped(response, ROBOTS_MAX_BYTES);
+      const contentType = response.headers.get('content-type') || '';
+      if (/html|xml|json/i.test(contentType) || /^\s*<(?:!doctype|html)\b/i.test(text)) {
+        return judge({ kind: 'unreadable', status, contentType });
+      }
+      return judge({ kind: 'ok', text, truncated });
+    }
+    return judge({ kind: 'error' });
+  } catch {
+    return judge({ kind: 'error' }, { checked: false });
+  }
 }
 
 export async function checkProjectRobotsTxt(projectId: string): Promise<RobotsCheckResult> {
@@ -214,83 +202,29 @@ export async function checkProjectRobotsTxt(projectId: string): Promise<RobotsCh
   const ownedAssetUrls = seed.assets
     .filter((asset) => asset.ownership !== 'external' && asset.publicUrl)
     .map((asset) => asset.publicUrl);
-  const origin = resolveCheckableWebsiteOrigin([
+  const target = resolveCheckableWebsiteUrl([
     seed.project.siteUrl,
     ...ownedAssetUrls,
     seed.project.repositoryUrl,
   ]);
-  if (!origin) {
-    return emptyRobotsResult({ checked: false, origin: null, robotsUrl: null });
-  }
-
-  const cached = robotsCache.get(origin);
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
-    return cached.result;
-  }
-
-  let robotsUrl = `${origin}/robots.txt`;
-  try {
-    let response = await fetch(robotsUrl, {
-      redirect: 'manual',
-      signal: AbortSignal.timeout(3500),
-      headers: { Accept: 'text/plain,*/*;q=0.5' },
-    });
-
-    if ([301, 302, 307, 308].includes(response.status)) {
-      const location = response.headers.get('location');
-      if (location) {
-        const resolved = new URL(location, robotsUrl).href;
-        const safeOrigin = resolveCheckableWebsiteOrigin([resolved]);
-        if (safeOrigin && new URL(resolved).pathname.endsWith('/robots.txt')) {
-          robotsUrl = resolved;
-          response = await fetch(robotsUrl, {
-            redirect: 'manual',
-            signal: AbortSignal.timeout(3500),
-            headers: { Accept: 'text/plain,*/*;q=0.5' },
-          });
-        }
-      }
-    }
-
-    if (isRobotsResponseWafBlocked(response.status, response.headers.get('cf-mitigated'))) {
-      const wafBlocked = emptyRobotsResult({
-        checked: true,
-        origin,
-        robotsUrl,
-        robotsBlockedByWaf: true,
-      });
-      robotsCache.set(origin, { at: Date.now(), result: wafBlocked });
-      return wafBlocked;
-    }
-
-    if (!response.ok) {
-      const miss = emptyRobotsResult({ checked: true, origin, robotsUrl });
-      robotsCache.set(origin, { at: Date.now(), result: miss });
-      return miss;
-    }
-
-    const contentType = response.headers.get('content-type') || '';
-    const text = (await response.text()).slice(0, 64 * 1024);
-    if (contentType.includes('text/html') || /^\s*<(?:!doctype|html)\b/i.test(text)) {
-      const htmlFallback = emptyRobotsResult({ checked: true, origin, robotsUrl });
-      robotsCache.set(origin, { at: Date.now(), result: htmlFallback });
-      return htmlFallback;
-    }
-
-    const { blockedSearchBots, blockedTrainingBots } = analyzeAiBotsInRobotsTxt(text);
-    const result: RobotsCheckResult = {
-      checked: true,
-      origin,
-      robotsUrl,
-      blockedSearchBots,
-      blockedTrainingBots,
+  if (!target) {
+    return {
+      checked: false,
+      origin: null,
+      path: '/',
+      robotsUrl: null,
+      status: 'unavailable',
+      truncated: false,
+      blockedSearchBots: [],
+      blockedTrainingBots: [],
       robotsBlockedByWaf: false,
     };
-    robotsCache.set(origin, { at: Date.now(), result });
-    return result;
-  } catch {
-    const failed = emptyRobotsResult({ checked: false, origin, robotsUrl });
-    robotsCache.set(origin, { at: Date.now(), result: failed });
-    return failed;
   }
+
+  const key = `${target.origin}${target.pathname}${target.search}`;
+  const cached = robotsCache.get(key);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
+  const result = await checkRobotsForUrl(target);
+  robotsCache.set(key, { at: Date.now(), result });
+  return result;
 }

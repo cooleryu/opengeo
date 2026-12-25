@@ -4,7 +4,6 @@ import {
   buildServerErrorPayload,
   resolveRequestUiLanguage,
   serverErrorResponse,
-  translateServerCode,
 } from '@/lib/geo/i18n-server';
 import type { GeoLanguage } from '@/lib/geo/i18n';
 import { requireLocalRequest } from '@/lib/geo/local-request';
@@ -95,13 +94,10 @@ function failure(error: unknown, lang: GeoLanguage) {
   }
   if (error instanceof GeoError) {
     if (lang === 'en') {
-      return NextResponse.json(
-        {
-          error: translateServerCode(lang, 'invalid_request'),
-          code: 'invalid_request',
-          detail: error.message,
-        },
-        { status: error.status, headers: { 'Cache-Control': 'no-store' } },
+      // The payload builder drops a detail that is not in English.
+      return serverErrorResponse(
+        { code: 'invalid_request', status: error.status, detail: error.message },
+        lang,
       );
     }
     return NextResponse.json(

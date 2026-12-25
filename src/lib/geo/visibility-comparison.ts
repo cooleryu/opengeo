@@ -1,9 +1,9 @@
 import {
   auditRows,
   hasCanonicalWebsiteUrl,
-  hasWebsiteHostCitation,
   isAiAnswerRow,
   resolveAuditFirstPick,
+  resolveWebsiteVerdict,
   type AnswerAuditRecord,
   type AuditedResearchRow,
   type FirstPickProjectIdentity,
@@ -196,15 +196,6 @@ function diffOfficialUrls(
     if (!currMap.has(key)) removed.push(url);
   }
   return { added, removed };
-}
-
-function resolveWebsiteVerdict(
-  audit: AnswerAuditRecord,
-  siteUrl: string | null | undefined,
-): 'yes' | 'no' | 'unknown' {
-  if (audit.citation === 'unknown') return 'unknown';
-  if (audit.citation === 'no') return 'no';
-  return hasWebsiteHostCitation(audit.officialUrls, siteUrl) ? 'yes' : 'no';
 }
 
 type IndexedAuditedRow = { row: AuditedResearchRow; index: number };
@@ -411,24 +402,12 @@ export function buildVisibilityComparison(
             resolveWebsiteVerdict(currAudit, project?.siteUrl),
           );
 
-      let firstPickDelta: VisibilityDeltaState;
-      if (isBrand) {
-        firstPickDelta = 'not_comparable';
-      } else if (prevAudit.mention === 'unknown' || currAudit.mention === 'unknown') {
-        firstPickDelta = 'unverified';
-      } else {
-        const prevFp = resolveAuditFirstPick({
-          audit: prevAudit,
-          answerText: getAnswerText(previous),
-          project,
-        }).isOwnFirstPick;
-        const currFp = resolveAuditFirstPick({
-          audit: currAudit,
-          answerText: getAnswerText(latest),
-          project,
-        }).isOwnFirstPick;
-        firstPickDelta = compareBinaryVerdict(prevFp ? 'yes' : 'no', currFp ? 'yes' : 'no');
-      }
+      const firstPickDelta: VisibilityDeltaState = isBrand
+        ? 'not_comparable'
+        : compareBinaryVerdict(
+            resolveAuditFirstPick({ audit: prevAudit, answerText: getAnswerText(previous), project }).status,
+            resolveAuditFirstPick({ audit: currAudit, answerText: getAnswerText(latest), project }).status,
+          );
 
       const { added, removed } = diffOfficialUrls(prevAudit, currAudit);
       addDeltaToTally(totals.mention, mentionDelta);

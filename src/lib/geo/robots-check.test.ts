@@ -157,3 +157,31 @@ Disallow: /
   assert.deepEqual(analysis.blockedTrainingBots, ['GPTBot', 'ClaudeBot']);
   assert.deepEqual(findBlockedAiBotsInRobotsTxt(robots), ['OAI-SearchBot']);
 });
+
+test('Content-Signal ends the wildcard group and exact-root /$ rules are respected', () => {
+  const cloudflareRobots = `
+User-agent: *
+Content-Signal: search=yes,ai-train=no
+
+User-agent: GPTBot
+Disallow: /
+`;
+  const cfAnalysis = analyzeAiBotsInRobotsTxt(cloudflareRobots);
+  assert.deepEqual(cfAnalysis.blockedSearchBots, []);
+  assert.deepEqual(cfAnalysis.blockedTrainingBots, ['GPTBot']);
+
+  const rootOnlyBlock = `
+User-agent: OAI-SearchBot
+Disallow: /$
+`;
+  assert.deepEqual(analyzeAiBotsInRobotsTxt(rootOnlyBlock, '/').blockedSearchBots, ['OAI-SearchBot']);
+  assert.deepEqual(analyzeAiBotsInRobotsTxt(rootOnlyBlock, '/docs').blockedSearchBots, []);
+
+  const rootAllowOverride = `
+User-agent: Googlebot
+Disallow: /
+Allow: /$
+`;
+  assert.deepEqual(analyzeAiBotsInRobotsTxt(rootAllowOverride, '/').blockedSearchBots, []);
+  assert.deepEqual(analyzeAiBotsInRobotsTxt(rootAllowOverride, '/pricing').blockedSearchBots, ['Googlebot']);
+});

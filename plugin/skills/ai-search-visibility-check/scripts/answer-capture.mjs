@@ -703,3 +703,301 @@ export function extractCitationSignals({
       : 'Brand was named without an official site citation; inspect evidenceExcerpt to verify recommendation vs. criticism or source-only attribution.',
   };
 }
+
+const LIST_ORDINAL_RE = /^\s*(?:#{1,6}\s+)?(?:[-\u2022*]\s+)?\*{0,2}\s*(?:#(\d{1,2})\b[.):]?|(\d{1,2})(?:[.)]\s+|\u3001))\s*/;
+const INLINE_ORDINAL_RE = /(?<=^|[\s,;:(])(\d{1,2})[.)]\s+(?=\S)/g;
+const UNRANKED_LIST_RE =
+  /\b(?:no|not\s+in\s+any)\s+(?:particular|specific)\s+order\b|\balphabetical(?:ly)?\b|\bnot\s+ranked\b|\bunranked\b|\b(?:sorted|ordered|listed|ranked|in\s+order)\s+(?:by|of)\s+(?:price|cost|name|date|release|age)\b|\u6392\u540d\u4e0d\u5206\u5148\u540e/i;
+/** A heading that introduces a list of things to stay away from ("avoid" as the verdict, not "avoid lock-in"). */
+const AVOID_LIST_RE =
+  /\b(?:avoid|skip|stay\s+away\s+from|steer\s+clear\s+of)(?:\s+(?:these|those|them|the\s+following)\b|(?=[\s*_]*(?:[:.,(]|$|(?:if|for|in|when|at)\b)))|\b(?:not\s+recommended|(?:do\s+not|don['\u2019]t|would\s+not|wouldn['\u2019]t|cannot|can['\u2019]t|never)\s+(?:recommend|use|buy|choose|pick)|not\s+worth|worst|weakest|least\s+(?:recommended|useful))\b|\u4e0d\u63a8\u8350|\u4e0d\u5efa\u8bae|\u907f\u5f00|\u907f\u514d(?:\u4f7f\u7528|\u9009\u62e9)|\u907f\u96f7|\u8e29\u96f7/i;
+/** Lists that count something other than preference; they never decide the pick. */
+const NEUTRAL_LIST_RE =
+  /\b(?:steps?|how\s+to|pric(?:e|es|ing)|costs?|cheapest|expensive|drawbacks?|downsides?|cons|limitations?|criteria|questions?|factors?|considerations?|timeline|history|best\s+(?:practices?|ways?|time|approach))\b|\u6b65\u9aa4|\u4ef7\u683c|\u7f3a\u70b9/i;
+const POSITIVE_LIST_RE =
+  /\b(?:best|top|leading|recommend(?:ed|ation|ations)?|picks?|favou?rites?|strongest|standouts?|popular|options?|choices?|alternatives?|shortlist|ranked|ranking|worth\s+(?:trying|using|considering|a\s+look))\b|\u63a8\u8350|\u9996\u9009|\u6700\u4f73|\u6700\u597d|\u6392\u540d|\u503c\u5f97|\u9009\u62e9/i;
+const NEGATED_FRAMING_RE =
+  /\b(?:not|never|aren['\u2019]t|isn['\u2019]t)\s+(?:\w+\s+){0,3}(?:best|top|leading|recommend\w*|good|great|picks?|options?|choices?)\b/i;
+const POSITIVE_ITEM_RE =
+  /\b(?:leads|best\s+overall|(?:is|as)\s+(?:the|my|our)\s+(?:best|top|strongest|standout|leading)|recommended|top\s+(?:pick|choice)|first\s+choice)\b/i;
+const TOP_PICK_RE =
+  /(?<![A-Za-z0-9])(?:#1\s+(?:pick|choice)|number\s+one\s+(?:pick|choice)|(?:top|first)\s+(?:pick|choice|recommendation)|best\s+overall(?:\s+(?:pick|choice|option|tool|app))?)(?![A-Za-z0-9])|\u9996\u9009(?!\u9879)|\u9996\u63a8|\u7b2c\u4e00(?:\u63a8\u8350|\u9009\u62e9)|\u6700\u4f73\u9009\u62e9/gi;
+const ADVERB = '(?:still|currently|now|definitely|clearly|easily|probably|also)';
+const PICK_VERB_BEFORE_RE = new RegExp(
+  `(?:[\\s*](?:is|remains|stays|would\\s+be|as)\\s+(?:${ADVERB}\\s+)?(?:(?:my|our|the)\\s+)?|\\s*(?:\u4ecd\u662f|\u662f|\u4e3a)\\s*(?:(?:\u6211\u4eec|\u6211)\u7684)?\\s*)[*_]*$`,
+  'i',
+);
+const PICK_PUNCTUATION_BEFORE_RE = /\s*(?:[,:(|\uff08\uff1a\uff0c]|\s[-\u2013\u2014])[\s*_]*(?:(?:my|our|the)\s+)?[*_]*$/i;
+const PICK_VERB_AFTER_RE = new RegExp(`^[\\s*_]*(?:(?:is|would\\s+be)\\b|[:=\uff1a]|\u662f|\u4e3a)[\\s*_:\uff1a]*(?:${ADVERB}\\s+)?`, 'i');
+const PICK_DASH_AFTER_RE = /^[\s*_]*(?:[|\u2013\u2014\u2192]|-+>?)\s*/;
+const NAME_LEAD_RE = /^[\s*_"'\u201c\u300c([]*(?:the\s+)?/i;
+/** Capitalized words that open a sentence without naming a product. */
+const NOT_A_NAME = new Set(
+  (
+    'a an the i we you it this that these those which who what he she they there here one both neither none each any all ' +
+    'if for when unless depends either use go start choose pick try and but or so also overall verdict winner conclusion ' +
+    'summary recommendation option not my our your'
+  ).split(' '),
+);
+const CONDITION_RE =
+  /\b(?:if|for|when|whenever|unless|among|amongst|where|provided|depending|depends|assuming|only|budget|another|other|second|previous|former)\b|\bone\s+of\b|\u5982\u679c|\u82e5|\u5bf9\u4e8e|\u9002\u5408|\u5f53|\u5bf9.{1,12}\u6765\u8bf4|\u9664\u975e|\u4ec5/i;
+/** "For" phrases that do not narrow the pick to one group. */
+const GENERAL_FOR_RE =
+  /\bfor\s+(?:(?:almost|nearly)\s+)?(?:(?:most|all)\b(?:\s+(?:people|users|teams|cases))?|(?:everyone|everybody|anyone)\b(?!\s+(?:else|who|with|in|on))|(?:its|their|this|these|now|20\d\d)\b)/gi;
+const REASON_OR_CONTRAST_RE =
+  /\b(?:because|since|due\s+to|thanks\s+to|which)\b|\b(?:but|while|whereas|though|although)\b(?!\s+(?:only|if|for|when))|[;:]|\u56e0\u4e3a|\u7531\u4e8e|\u4f46/i;
+const NEGATION_BEFORE_BRAND_RE =
+  /(?:\b(?:avoid|avoiding|skip|skipping|stay\s+away\s+from|steer\s+clear\s+of|rule\s+out|pass\s+on|rather\s+than|instead\s+of|unlike)\b|\b(?:do\s+not|don['\u2019]t|cannot|can['\u2019]t|would\s+not|wouldn['\u2019]t|never|not)\s+(?:recommend|suggest|advise|endorse|choose|pick|use)\b|(?:^|[\s,;:(])not\s+$|\u4e0d\u63a8\u8350|\u4e0d\u5efa\u8bae|\u907f\u514d(?:\u4f7f\u7528|\u9009\u62e9)?|\u907f\u5f00|\u8df3\u8fc7|\u5207\u52ff(?:\u4f7f\u7528|\u9009\u62e9)?|\u4e0d\u8981(?:\u7528|\u9009|\u4f7f\u7528|\u9009\u62e9)|\u522b(?:\u7528|\u9009)|\u5e76\u975e\u9996\u9009|\u800c\u975e|\u800c\u4e0d\u662f)/i;
+const NEGATION_AFTER_BRAND_RE =
+  /^[\s*]*(?:is|are|was|were)?\s*(?:not\s+(?:recommended|advised|suitable|a\s+good\s+fit|ideal|ready|maintained)|unsuitable|ill-suited|deprecated|discontinued|abandoned|unmaintained)\b|^[^A-Za-z]{0,12}(?:\u4e0d\u63a8\u8350|\u4e0d\u5efa\u8bae|\u4e0d\u9002\u5408|\u5df2\u505c\u66f4|\u5df2\u5e9f\u5f03|\u5df2\u505c\u6b62\u7ef4\u62a4|\u4e0d\u503c\u5f97\u63a8\u8350)/i;
+const CLAUSE_BREAK_RE = /[.!?\n,;\u3002\uff01\uff1f\uff0c\uff1b]|\b(?:but|while|whereas|however)\b|\u4f46|\u800c(?![\u975e\u4e0d])/i;
+const AFTER_BREAK_RE = /[.!?\n\u3002\uff01\uff1f\uff0c\uff1b]|\b(?:but|while|whereas|however)\b|\u4f46/i;
+
+function firstBrandHit(text, brandRegexes) {
+  let best = null;
+  for (const re of brandRegexes) {
+    const index = text.search(re);
+    if (index < 0 || (best && index >= best.index)) continue;
+    best = { index, length: re.exec(text.slice(index))?.[0].length ?? 0 };
+  }
+  return best;
+}
+
+function isNegatedBrand(text, hit) {
+  const before = text.slice(Math.max(0, hit.index - 72), hit.index).split(CLAUSE_BREAK_RE).pop();
+  const after = text.slice(hit.index + hit.length, hit.index + hit.length + 96).split(AFTER_BREAK_RE)[0];
+  return NEGATION_BEFORE_BRAND_RE.test(before) || NEGATION_AFTER_BRAND_RE.test(after);
+}
+
+/** Puts the items of an inline list ("1. X, 2. Y") on their own lines. */
+function splitInlineList(line) {
+  const starts = [];
+  for (const match of line.matchAll(INLINE_ORDINAL_RE)) {
+    if (Number(match[1]) === starts.length + 1) starts.push(match.index);
+  }
+  if (starts.length < 2) return [line];
+  return [line.slice(0, starts[0]), ...starts.map((start, i) => line.slice(start, starts[i + 1]))];
+}
+
+/**
+ * Every numbered list with at least two items, with the text that introduces it: the nearest line above, plus the
+ * nearest heading. `intro` is null when the answer opens with the list.
+ */
+function numberedLists(text) {
+  const lists = [];
+  let current = null;
+  let previous = null;
+  let heading = '';
+  for (const line of text.split('\n').flatMap(splitInlineList)) {
+    if (!/[\p{L}\p{N}]/u.test(line)) continue;
+    const match = LIST_ORDINAL_RE.exec(line);
+    const rank = match ? Number(match[1] ?? match[2]) : 0;
+    if (rank === 1) {
+      current = { intro: previous === null ? null : `${heading}\n${previous}`, items: [] };
+      lists.push(current);
+      heading = '';
+    }
+    if (match && current && rank === current.items.length + 1) {
+      current.items.push({ rank, line: line.trim(), body: line.slice(match[0].length).replace(/^[\s*_"'\u201c]+/, '') });
+    } else if (match) {
+      current = null;
+    } else if (/^\s*#{1,6}\s/.test(line)) {
+      heading = line;
+    }
+    previous = line;
+  }
+  return lists.filter((list) => list.items.length >= 1);
+}
+
+/** True when a list item is about the brand: it opens with the name, or with a short label such as "Best overall: Name". */
+function itemNamesBrandFirst(body, brandRegexes) {
+  const hit = firstBrandHit(body, brandRegexes);
+  if (!hit || /^[\s*_]*(?:vs\.?|and|or|&|\/)\s/i.test(body.slice(hit.index + hit.length))) return false;
+  const lead = body.slice(0, hit.index);
+  return /^[^\p{L}\p{N}]*(?:the\s+)?$/iu.test(lead) || /^best\b[^:.]{0,40}:[\s*]*$/i.test(lead);
+}
+
+function isName(word) {
+  return /^\p{Lu}/u.test(word) && !NOT_A_NAME.has(word.toLowerCase());
+}
+
+/** Who the text right after "top pick is" names: the brand, another product, or something unclear. */
+function subjectAfter(text, brandRegexes) {
+  const rest = text.replace(LIST_ORDINAL_RE, '').replace(NAME_LEAD_RE, '');
+  const hit = firstBrandHit(rest, brandRegexes);
+  const word = /^[\p{L}\p{N}.'\u2019&+-]+/u.exec(rest)?.[0] ?? '';
+  const isOwn = hit?.index === 0;
+  const tail = rest.slice(isOwn ? hit.length : word.length);
+  const shared = /^[\s*_]*(?:or|and|&|\/)\s+[*_]*\p{Lu}/u.test(tail) || /^['\u2019]s\b/.test(tail);
+  if (shared) return { subject: 'unclear', tail };
+  return { subject: isOwn ? 'own' : isName(word) ? 'other' : 'unclear', tail };
+}
+
+/** Who the text right before "is my top pick" names; 'none' for a pronoun or a label. */
+function subjectBefore(text, brandRegexes) {
+  const lead = text.replace(/[\s*_"'\u201d\u300d)\]]+$/, '');
+  if (/\p{Lu}[\p{L}\p{N}.]*[\s*_]*(?:\bor\b|\band\b|&|\/)[\s*_]*[\p{L}\p{N}.]+$/u.test(lead)) return 'unclear';
+  const isOwn = brandRegexes.some((re) =>
+    [...lead.matchAll(new RegExp(re.source, `${re.flags.replace('g', '')}g`))].some(
+      (match) => match.index + match[0].length === lead.length,
+    ),
+  );
+  if (isOwn) return 'own';
+  const word = /[\p{L}\p{N}.'\u2019&+-]+$/u.exec(lead)?.[0] ?? '';
+  if (!word || NOT_A_NAME.has(word.toLowerCase())) return 'none';
+  return isName(word) ? 'other' : 'unclear';
+}
+
+function isConditional(text) {
+  return CONDITION_RE.test(text.replace(GENERAL_FOR_RE, ' '));
+}
+
+/**
+ * Who one "top pick" phrase is about, in either word order, or null when the sentence does not say.
+ * @returns {{ subject: string, tail: string } | null}
+ */
+function pickSubject({ before, phrase, after, nextLine, brandRegexes }) {
+  const verbBefore = PICK_VERB_BEFORE_RE.exec(before);
+  const verbSubject = verbBefore ? subjectBefore(before.slice(0, verbBefore.index), brandRegexes) : 'none';
+  if (verbSubject === 'own' || verbSubject === 'other') return { subject: verbSubject, tail: after };
+
+  const isHeading = !/[\p{L}\p{N}]/u.test(after) && /^[^\p{L}\p{N}]*(?:(?:my|our|the)\s+)?[*_]*$/iu.test(before);
+  // Chinese names the product straight after the phrase, without a verb.
+  const isBareName = /^[^A-Za-z]/.test(phrase) && /^\s*[A-Za-z]/.test(after);
+  const verbAfter = PICK_VERB_AFTER_RE.exec(after)?.[0] ?? (isHeading || isBareName ? '' : null);
+  if (verbAfter !== null) {
+    const rest = after.slice(verbAfter.length);
+    return subjectAfter(/[\p{L}\p{N}]/u.test(rest) ? rest : nextLine, brandRegexes);
+  }
+
+  const punctuationBefore = PICK_PUNCTUATION_BEFORE_RE.exec(before);
+  const labelled = punctuationBefore ? subjectBefore(before.slice(0, punctuationBefore.index), brandRegexes) : 'none';
+  if (labelled === 'own' || labelled === 'other') return { subject: labelled, tail: after };
+  const dashAfter = PICK_DASH_AFTER_RE.exec(after)?.[0];
+  const dashed = dashAfter ? subjectAfter(after.slice(dashAfter.length), brandRegexes) : null;
+  if (dashed && dashed.subject !== 'unclear') return dashed;
+  return verbSubject === 'unclear' && !firstBrandHit(`${before}${after}`, brandRegexes) ? { subject: 'unclear', tail: after } : null;
+}
+
+/**
+ * Every sentence that states a top pick ("My top pick is X", "X is my top pick"). `conditional` marks a pick limited
+ * to one group or case, on either side of the statement.
+ * @returns {{ subject: string, conditional: boolean, negated: boolean, sentence: string }[]}
+ */
+function statedPicks(text, brandRegexes) {
+  const picks = [];
+  // "For everyone else I recommend Y" limits whatever pick came before it.
+  const hasExceptions = /\b(?:everyone|everybody|anyone)\s+else\b/i.test(text);
+  const lines = text.split('\n').filter((line) => /[\p{L}\p{N}]/u.test(line));
+  for (const [index, line] of lines.entries()) {
+    const above = lines[index - 1] ?? '';
+    const context = /[:\uff1a][\s*_]*$|^\s*#{1,6}\s/.test(above) && !LIST_ORDINAL_RE.test(line) ? above : '';
+    const sentences = line.split(/(?<=[.!?])\s+|(?<=[\u3002\uff01\uff1f])/);
+    for (const [position, sentence] of sentences.entries()) {
+      if (/[?\uff1f]\s*$/.test(sentence)) continue;
+      const nextLine = position === sentences.length - 1 ? (lines[index + 1] ?? '').split(/(?<=[.!?])\s+/)[0] : '';
+      for (const match of sentence.matchAll(TOP_PICK_RE)) {
+        const before = sentence.slice(0, match.index);
+        const after = sentence.slice(match.index + match[0].length);
+        // "a top pick" is one of several.
+        if (/\b(?:an?|another|one)\s+[*_]*$/i.test(before)) continue;
+        if (/\b(?:not|never|isn['\u2019]t|no\s+longer)\b[^,;]*$|(?:\u4e0d\u662f|\u5e76\u975e|\u4e0d\u518d\u662f)[^\uff0c\uff1b]*$/i.test(before)) {
+          if (firstBrandHit(before, brandRegexes)) picks.push({ subject: 'own', conditional: false, negated: true, sentence });
+          continue;
+        }
+        const found = pickSubject({ before, phrase: match[0], after, nextLine, brandRegexes });
+        if (!found) continue;
+        const conditional =
+          hasExceptions ||
+          isConditional(before.split(REASON_OR_CONTRAST_RE).pop()) ||
+          isConditional(found.tail.split(REASON_OR_CONTRAST_RE)[0]) ||
+          isConditional(context);
+        picks.push({ subject: found.subject, conditional, negated: false, sentence });
+      }
+    }
+  }
+  return picks;
+}
+
+/** @returns {{ status: 'yes' | 'no' | 'unknown' | 'not_comparable', reason: string, evidence?: string }} */
+function pickResult(status, reason, evidence = '') {
+  return { status, reason, ...(evidence ? { evidence: evidence.replace(/\s+/g, ' ').trim().slice(0, 200) } : {}) };
+}
+
+/**
+ * Whether an answer ranks the brand first. Shared by the CLI and the dashboard, so both report the same number.
+ * Only explicit evidence counts: a recommendation list, a stated top pick, or a rejection. The position of a name
+ * in the text never does, and anything ambiguous is "unknown" and stays out of the rate.
+ * @param {{
+ *   answerText?: string,
+ *   answerScope?: string,
+ *   answerComplete?: boolean | null,
+ *   brandRegexes?: RegExp[],
+ *   brandMentioned?: boolean | null,
+ *   queryContainsBrand?: boolean,
+ * }} [input]
+ * @returns {{ status: 'yes' | 'no' | 'unknown' | 'not_comparable', reason: string, evidence?: string }}
+ */
+export function detectFirstPick({
+  answerText = '',
+  answerScope = '',
+  answerComplete = null,
+  brandRegexes = [],
+  brandMentioned = null,
+  queryContainsBrand = false,
+} = {}) {
+  const regexes = (Array.isArray(brandRegexes) ? brandRegexes : []).filter((re) => re instanceof RegExp);
+  if (!regexes.length) return pickResult('unknown', 'no_brand_checked');
+  if (queryContainsBrand) return pickResult('not_comparable', 'brand_named_in_prompt');
+  const text = stripLinkMarkers(answerText);
+  if ((answerScope !== 'assistant' && answerScope !== 'ai_overview') || answerComplete === false || !text) {
+    return pickResult('unknown', 'answer_not_usable');
+  }
+  const hit = firstBrandHit(text, regexes);
+  if (!hit) {
+    return brandMentioned === true ? pickResult('unknown', 'brand_position_unclear') : pickResult('no', 'brand_not_mentioned');
+  }
+  if (isNegatedBrand(text, hit)) {
+    return pickResult('no', 'brand_not_recommended', text.slice(Math.max(0, hit.index - 72), hit.index + hit.length + 96));
+  }
+
+  const picks = statedPicks(text, regexes);
+  const ownPicks = picks.filter((pick) => pick.subject === 'own');
+  const ownPick = ownPicks.find((pick) => !pick.conditional && !pick.negated);
+  const rivalPick = picks.find((pick) => pick.subject === 'other' && !pick.conditional);
+  const contradicted = picks.some((pick) => pick.negated || (pick.subject !== 'own' && !pick.conditional));
+
+  const ownItem = (list) => list.items.find((item) => itemNamesBrandFirst(item.body, regexes));
+  const lists = UNRANKED_LIST_RE.test(text) ? [] : numberedLists(text);
+  const avoided = lists.find((list) => AVOID_LIST_RE.test(list.intro ?? '') && ownItem(list));
+  if (avoided) return pickResult('no', 'listed_to_avoid', `${avoided.intro} ${ownItem(avoided).line}`);
+  const usable = lists.filter(
+    ({ intro }) => !AVOID_LIST_RE.test(intro ?? '') && !NEUTRAL_LIST_RE.test(intro ?? '') && !NEGATED_FRAMING_RE.test(intro ?? ''),
+  );
+  const recommended = usable.filter(
+    ({ intro }) =>
+      intro === null ||
+      (POSITIVE_LIST_RE.test(intro) && !NEGATED_FRAMING_RE.test(intro)) ||
+      !/[:\uff1a][\s*_]*$/.test(intro.trim()),
+  );
+  // Without one overall list there is no first place: "Best for students" next to "Best for teams", or an opening
+  // list the brand is not in.
+  const noOverallList =
+    (recommended.length > 1 && isConditional(recommended[0].intro ?? '')) ||
+    (recommended[0]?.intro === null && !ownItem(recommended[0]));
+  const list = noOverallList ? null : (recommended[0] ?? usable.find(ownItem));
+  const own = list ? ownItem(list) : null;
+  if (own && own.rank > 1) {
+    return ownPick ? pickResult('unknown', 'conflicting_signals', own.line) : pickResult('no', 'later_in_numbered_list', own.line);
+  }
+  if (own && (recommended.includes(list) || POSITIVE_ITEM_RE.test(own.body))) {
+    if (isNegatedBrand(own.body, firstBrandHit(own.body, regexes))) return pickResult('no', 'brand_not_recommended', own.line);
+    if (contradicted) return pickResult('unknown', 'conflicting_signals', own.line);
+    return pickResult('yes', 'first_in_numbered_list', own.line);
+  }
+
+  // One stated top pick decides the answer; several ("top pick for teams", "top pick for solo use") do not.
+  if (ownPick && picks.length === ownPicks.length && !contradicted) return pickResult('yes', 'stated_top_pick', ownPick.sentence);
+  if (rivalPick && !ownPicks.length) return pickResult('no', 'rival_stated_top_pick', rivalPick.sentence);
+  return pickResult('unknown', 'no_clear_ranking');
+}

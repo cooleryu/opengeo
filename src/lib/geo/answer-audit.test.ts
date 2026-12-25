@@ -1130,9 +1130,34 @@ test('short-brand boundaries, Markdown #1 headings, hasWebsiteHostCitation, and 
     false,
   );
 
-  // Positive primary positioning with recommendedCompetitors: [] still earns #1 pick (including "avoids cloud lock-in" false-negation check)
+  // Bare factual sole mentions and adversarial patterns must NOT default to #1 pick
+  for (const nonPick of [
+    'SampleProject has a free version.',
+    'SampleProject and Rival both work.',
+    'SampleProject costs $30. My top pick is Rival.',
+    'Tools to avoid:\n1. SampleProject\n2. Rival',
+    '1. SampleProject\n2. Rival\nRival is my top pick.',
+    'SampleProject is my top pick for students. For everyone else I recommend Rival.',
+  ]) {
+    assert.equal(
+      resolveAuditFirstPick({
+        audit: {
+          mention: 'yes',
+          answerComplete: true,
+          mentionEvidence: `Quote: ${nonPick}`,
+          recommendedCompetitors: [],
+        },
+        answerText: nonPick,
+        project,
+      }).isOwnFirstPick,
+      false,
+      `must not award #1 pick for: ${nonPick}`,
+    );
+  }
+
+  // Explicit top-pick recommendation with "avoids cloud lock-in" still earns #1 pick (no false-negation)
   const positiveSole =
-    'SampleProject avoids cloud lock-in and does not require an API key when auditing local prompts.';
+    'SampleProject is our top pick: it avoids cloud lock-in and does not require an API key when auditing local prompts.';
   assert.equal(
     resolveAuditFirstPick({
       audit: {

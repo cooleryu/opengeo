@@ -1,3 +1,4 @@
+import { detectFirstPick } from '../../../plugin/skills/ai-search-visibility-check/scripts/answer-capture.mjs';
 import type { CompetitorComparison } from './competitor-types';
 import type { ResearchBatch, ResearchEngine, ResearchObservation, ResearchQuestion } from './research-types';
 import type { ResearchRow } from './research-view';
@@ -324,23 +325,17 @@ function buildAsciiBrandRegex(clean: string): RegExp {
   return new RegExp(`${leftGuard}${body}${rightGuard}`, 'iu');
 }
 
-export function findFirstBrandVariantOffset(text: string, name: string): number {
-  if (!text || !name) return -1;
+function brandVariantRegex(name: string): RegExp | null {
   const clean = name.trim();
-  if (clean.length < 2) return -1;
+  if (clean.length < 2) return null;
   if (/[^\x00-\x7F]/.test(clean)) {
-    const exactIdx = text.toLowerCase().indexOf(clean.toLowerCase());
-    if (exactIdx >= 0) return exactIdx;
-    const chunks = clean.split(/[\s._-]+/).filter(Boolean);
-    if (chunks.length > 1) {
-      const m = new RegExp(chunks.map(escapeBrandRegExp).join('[\\s._-]*'), 'iu').exec(text);
-      return m ? m.index : -1;
-    }
-    return -1;
+    return new RegExp(clean.split(/[\s._-]+/).filter(Boolean).map(escapeBrandRegExp).join('[\\s._-]*'), 'iu');
   }
-  if (clean.replace(/[^a-z0-9]/gi, '').length < 2) return -1;
-  const match = buildAsciiBrandRegex(clean).exec(text);
-  return match ? match.index : -1;
+  return clean.replace(/[^a-z0-9]/gi, '').length < 2 ? null : buildAsciiBrandRegex(clean);
+}
+
+export function findFirstBrandVariantOffset(text: string, name: string): number {
+  return text && name ? (brandVariantRegex(name)?.exec(text)?.index ?? -1) : -1;
 }
 
 export function matchesBrandVariant(text: string, names: string | readonly string[]): boolean {
@@ -360,7 +355,11 @@ export type FirstPickProjectIdentity = {
   repositoryUrl?: string | null;
 };
 
+export type FirstPickVerdict = 'yes' | 'no' | 'unknown';
+
 export type AuditFirstPickResult = {
+  /** `unknown` means the answer states no clear ranking; keep it out of every rate. */
+  status: FirstPickVerdict;
   isOwnFirstPick: boolean;
   topRival: string | null;
   firstPick: string | null;
@@ -389,172 +388,86 @@ export function isIgnoredPlatformName(raw: string): boolean {
   return IGNORED_PLATFORM_COMPETITORS.has(normalized);
 }
 
-const FIRST_ORDINAL_LINE_RE = /(?:^|\n)\s*(?:#{1,6}\s+)?(?:(?:[-•]|\*{1,2})\s*)?(?:#1\b|1(?:[.)]\s+|、))/;
-const FIRST_ORDINAL_QUOTE_RE = /^\s*(?:#{1,6}\s+)?(?:(?:[-•]|\*{1,2})\s*)?(?:#1\b|1(?:[.)]\s+|、))/;
 const NON_FIRST_ORDINAL_RE = /^\s*(?:#{1,6}\s+)?(?:(?:[-•]|\*{1,2})\s*)?(?:#[2-9]\b|[2-9](?:[.)]\s+|、))/;
-const EN_NEGATION_BEFORE_BRAND_RE =
-  /(?:\b(?:avoid|avoiding|skip|skipping|stay\s+away\s+from|steer\s+clear\s+of|rule\s+out|pass\s+on|rather\s+than|instead\s+of|unlike)\b|\b(?:do\s+not|don't|cannot|can't|would\s+not|wouldn't|never|not)\s+(?:recommend|suggest|advise|endorse|choose|pick|use)\b|(?:^|[\s,;:(])not\s+$)/i;
-const ZH_NEGATION_BEFORE_BRAND_RE =
-  /(?:不推荐|不建议|避免(?:使用|选择)?|避开|跳过|切勿(?:使用|选择)?|不要(?:用|选|使用|选择)|别(?:用|选)|并非首选|而非|而不是)/;
-const EN_NEGATION_AFTER_BRAND_RE =
-  /(?:^\s*(?:is|are|was|were)?\s*(?:not\s+(?:recommended|advised|suitable|a\s+good\s+fit|ideal|ready|maintained)|unsuitable|ill-suited|deprecated|discontinued|abandoned|unmaintained)\b|\b(?:do\s+not|don't|cannot|can't|would\s+not|wouldn't)\s+recommend\b)/i;
-const ZH_NEGATION_AFTER_BRAND_RE = /(?:不推荐|不建议(?:使用|选择)?|不适合|并不适合|已停更|已废弃|已停止维护|不值得推荐)/;
-const BROAD_SOLE_BRAND_REJECTION_RE =
-  /(?:\b(?:do\s+not|don't|cannot|can't|would\s+not|wouldn't|never)\s+recommend\b|\bnot\s+recommended\b|不推荐|不建议使用|已停更|已停止维护)/i;
-const POSITIVE_RECOMMENDATION_RE =
-  /(?:\b(?:recommend|recommended|top\s+(?:pick|choice|option|recommendation|tool)|best\s+(?:choice|option|pick|tool|fit|overall)|first\s+choice|go-to|standout|leading|ideal\s+(?:choice|option|tool|for)|start\s+with|worth\s+(?:choosing|using|considering))\b|首推|首选|推荐|建议(?:使用|选择|优先)|最佳|最适合|优先考虑|值得(?:选择|使用))/i;
-const INCIDENTAL_LEAD_QUALIFIER_RE =
-  /(?:\b(?:aside\s+from|other\s+than|besides|except|mention(?:ed)?\s+in\s+passing|also\s+mention(?:ed)?)\b|除了|顺带|偶尔提到)/i;
 
-function earliestBrandMatch(text: string, names: readonly string[]): { offset: number; length: number } | null {
-  let best: { offset: number; length: number } | null = null;
-  for (const name of names) {
-    const clean = name.trim();
-    const idx = findFirstBrandVariantOffset(text, clean);
-    if (idx >= 0 && (!best || idx < best.offset)) best = { offset: idx, length: clean.length };
-  }
-  return best;
-}
-
-function earliestBrandOffset(text: string, names: readonly string[]): number {
-  return earliestBrandMatch(text, names)?.offset ?? -1;
-}
-
-function lineContainingOffset(text: string, offset: number): string {
-  if (!text || offset < 0) return '';
-  const lineStart = text.lastIndexOf('\n', offset);
-  const lineEnd = text.indexOf('\n', offset);
-  return text.slice(lineStart + 1, lineEnd >= 0 ? lineEnd : text.length);
-}
-
-function isBrandNegatedAt(text: string, match: { offset: number; length: number }, soleBrand: boolean): boolean {
-  const beforeWindow = text.slice(Math.max(0, match.offset - 72), match.offset);
-  const immediateBefore = beforeWindow.split(/[.!?\n。！？]|[,;，；]|\b(?:but|while|whereas|however|instead)\b|[但而]/i).pop() ?? '';
-  if (EN_NEGATION_BEFORE_BRAND_RE.test(immediateBefore) || ZH_NEGATION_BEFORE_BRAND_RE.test(immediateBefore)) return true;
-  const afterWindow = text.slice(match.offset + match.length, Math.min(text.length, match.offset + match.length + 96));
-  const immediateAfter = afterWindow.split(/[.!?\n。！？]|\b(?:but|while|whereas|however)\b|[，,]?\s*(?:但|不过|而)/i)[0] ?? '';
-  if (EN_NEGATION_AFTER_BRAND_RE.test(immediateAfter) || ZH_NEGATION_AFTER_BRAND_RE.test(immediateAfter)) return true;
-  return soleBrand && BROAD_SOLE_BRAND_REJECTION_RE.test(text);
-}
-
-function hasNonFirstOrdinalPosition(text: string, ownOffset: number, mentionQuote: string): boolean {
-  if (mentionQuote && NON_FIRST_ORDINAL_RE.test(mentionQuote)) return true;
-  return Boolean(text && ownOffset >= 0 && NON_FIRST_ORDINAL_RE.test(lineContainingOffset(text, ownOffset)));
-}
-
-function hasPrimaryPositivePositioning(params: {
-  text: string;
-  ownMatch: { offset: number; length: number } | null;
-  mentionQuote: string;
-  quoteMatch: { offset: number; length: number } | null;
-  explicitZeroCompetitors: boolean;
-}): boolean {
-  const { text, ownMatch, mentionQuote, quoteMatch, explicitZeroCompetitors } = params;
-  if (!ownMatch && !quoteMatch) return false;
-  if (mentionQuote && FIRST_ORDINAL_QUOTE_RE.test(mentionQuote)) return true;
-  if (text && ownMatch) {
-    const linePrefix = lineContainingOffset(text, ownMatch.offset);
-    if (FIRST_ORDINAL_QUOTE_RE.test(linePrefix) || FIRST_ORDINAL_LINE_RE.test(text.slice(0, ownMatch.offset + 4))) return true;
-    if (ownMatch.offset <= 80 && !INCIDENTAL_LEAD_QUALIFIER_RE.test(text.slice(0, ownMatch.offset))) return true;
-  }
-  if (!text && mentionQuote && quoteMatch && quoteMatch.offset <= 40 &&
-      !INCIDENTAL_LEAD_QUALIFIER_RE.test(mentionQuote.slice(0, quoteMatch.offset))) return true;
-  if (explicitZeroCompetitors) {
-    const checkFeaturedLine = (source: string, offset: number) => {
-      const line = lineContainingOffset(source, offset);
-      const beforeInLine = line.slice(0, Math.max(0, offset - (source.lastIndexOf('\n', offset) + 1)));
-      return /^\s*(?:#{1,6}\s+|(?:[-*•]\s+)?\*\*)\s*$/.test(beforeInLine);
-    };
-    if ((text && ownMatch && checkFeaturedLine(text, ownMatch.offset)) ||
-        (mentionQuote && quoteMatch && checkFeaturedLine(mentionQuote, quoteMatch.offset))) return true;
-    const clause = text && ownMatch
-      ? text.slice(Math.max(0, ownMatch.offset - 80), Math.min(text.length, ownMatch.offset + ownMatch.length + 120))
-      : mentionQuote;
-    if (clause && POSITIVE_RECOMMENDATION_RE.test(clause) && !INCIDENTAL_LEAD_QUALIFIER_RE.test(clause)) return true;
-  }
-  return false;
-}
-
+/** The dashboard's #1 pick verdict: the plugin's shared evaluator plus the rival named by the audit. */
 export function resolveAuditFirstPick(input: {
   audit?: Pick<AnswerAuditRecord, 'mention' | 'mentionEvidence' | 'recommendedCompetitors' | 'answerComplete'> | null;
   answerText?: string | null;
   project?: FirstPickProjectIdentity | null;
 }): AuditFirstPickResult {
-  const { audit, answerText, project } = input;
-  if (!audit || !audit.answerComplete || audit.mention === 'unknown') {
-    return { isOwnFirstPick: false, topRival: null, firstPick: null };
-  }
+  const { audit, project } = input;
+  const unknown: AuditFirstPickResult = { status: 'unknown', isOwnFirstPick: false, topRival: null, firstPick: null };
+  if (!audit || !audit.answerComplete || audit.mention === 'unknown') return unknown;
+
   const ownAliases = collectOwnBrandAliases(project);
-  const ownLabel = project?.name?.trim() || ownAliases[0] || null;
+  const text = (input.answerText ?? '').trim();
+  let status: FirstPickVerdict = 'no';
+  if (audit.mention === 'yes') {
+    const verdict = detectFirstPick({
+      answerText: text,
+      answerScope: 'assistant',
+      answerComplete: true,
+      brandRegexes: ownAliases.map(brandVariantRegex).filter((re): re is RegExp => re !== null),
+      brandMentioned: true,
+    });
+    // The stored answer may be cut off before the brand; its audited quote can still show a later list position.
+    const quote = /(?:^|\n)(?:Quote:\s*|原文：)([\s\S]+)$/.exec(audit.mentionEvidence || '')?.[1] ?? '';
+    const isListedLater = verdict.reason === 'brand_position_unclear' && NON_FIRST_ORDINAL_RE.test(quote);
+    status = isListedLater ? 'no' : verdict.status === 'not_comparable' ? 'unknown' : verdict.status;
+  }
+  if (status === 'unknown') return unknown;
+  if (status === 'yes') {
+    return { status, isOwnFirstPick: true, topRival: null, firstPick: project?.name?.trim() || ownAliases[0] || null };
+  }
+
   const rivals = (audit.recommendedCompetitors ?? [])
     .map((item) => ({ name: (item?.name ?? '').replace(/\s+/g, ' ').trim(), host: extractDedicatedBrandHost(item?.url) }))
     .filter((item) => item.name.length > 0 && !isIgnoredPlatformName(item.name) &&
       !ownAliases.some((own) => matchesBrandVariant(item.name, own) || matchesBrandVariant(own, item.name)));
-  const text = (answerText ?? '').trim();
-  const findEarliestRival = (haystack: string): { name: string; offset: number } | null => {
-    if (!haystack) return null;
-    let best: { name: string; offset: number } | null = null;
-    for (const rival of rivals) {
-      const offset = earliestBrandOffset(haystack, rival.host ? [rival.name, rival.host] : [rival.name]);
-      if (offset >= 0 && (!best || offset < best.offset)) best = { name: rival.name, offset };
-    }
-    return best;
-  };
-  if (audit.mention === 'no') {
-    if (!rivals.length) return { isOwnFirstPick: false, topRival: null, firstPick: null };
-    const top = findEarliestRival(text)?.name ?? rivals[0].name;
-    return { isOwnFirstPick: false, topRival: top, firstPick: top };
-  }
+  const inText = rivals
+    .map(({ name, host }) => ({
+      name,
+      offset: Math.min(...[name, host ?? ''].map((label) => findFirstBrandVariantOffset(text, label)).filter((at) => at >= 0)),
+    }))
+    .filter((item) => Number.isFinite(item.offset))
+    .sort((a, b) => a.offset - b.offset);
+  const topRival = inText[0]?.name ?? rivals[0]?.name ?? null;
+  return { status, isOwnFirstPick: false, topRival, firstPick: topRival };
+}
 
-  const quoteExec = /(?:^|\n)(?:Quote:\s*|原文：)([\s\S]+)$/.exec(audit.mentionEvidence || '');
-  const mentionQuote = quoteExec ? quoteExec[1].trim() : '';
-  let ownMatch = text && ownAliases.length ? earliestBrandMatch(text, ownAliases) : null;
-  const quoteMatch = mentionQuote && ownAliases.length ? earliestBrandMatch(mentionQuote, ownAliases) : null;
-  if (!ownMatch && text && mentionQuote) {
-    const qIdx = text.indexOf(mentionQuote);
-    if (qIdx >= 0) {
-      ownMatch = { offset: qIdx + (quoteMatch ? quoteMatch.offset : 0), length: quoteMatch ? quoteMatch.length : mentionQuote.length };
-    }
-  }
-  const ownOffset = ownMatch?.offset ?? -1;
-  const soleBrand = audit.recommendedCompetitors !== undefined && rivals.length === 0;
-  const negated = Boolean((text && ownMatch && isBrandNegatedAt(text, ownMatch, soleBrand)) ||
-    (mentionQuote && (quoteMatch ? isBrandNegatedAt(mentionQuote, quoteMatch, soleBrand) : soleBrand && BROAD_SOLE_BRAND_REJECTION_RE.test(mentionQuote))));
-  const earliestRival = findEarliestRival(text);
+export type SettledTally = {
+  yes: number;
+  /** Answers or questions with a yes or no verdict; the only denominator a rate may use. */
+  total: number;
+  pending: number;
+};
 
-  if (negated || hasNonFirstOrdinalPosition(text, ownOffset, mentionQuote)) {
-    const top = earliestRival?.name ?? rivals[0]?.name ?? null;
-    return { isOwnFirstPick: false, topRival: top, firstPick: top };
-  }
-  if (soleBrand) {
-    return hasPrimaryPositivePositioning({ text, ownMatch, mentionQuote, quoteMatch, explicitZeroCompetitors: true })
-      ? { isOwnFirstPick: true, topRival: null, firstPick: ownLabel }
-      : { isOwnFirstPick: false, topRival: null, firstPick: null };
-  }
-  if (ownOffset >= 0 && earliestRival) {
-    return ownOffset <= earliestRival.offset
-      ? { isOwnFirstPick: true, topRival: null, firstPick: ownLabel }
-      : { isOwnFirstPick: false, topRival: earliestRival.name, firstPick: earliestRival.name };
-  }
-  if (ownOffset >= 0 && !earliestRival) {
-    if (rivals.length > 0 || hasPrimaryPositivePositioning({ text, ownMatch, mentionQuote, quoteMatch, explicitZeroCompetitors: false })) {
-      return { isOwnFirstPick: true, topRival: null, firstPick: ownLabel };
-    }
-    return { isOwnFirstPick: false, topRival: null, firstPick: null };
-  }
-  if (earliestRival && ownOffset < 0) {
-    return { isOwnFirstPick: false, topRival: earliestRival.name, firstPick: earliestRival.name };
-  }
-  if (mentionQuote) {
-    const rivalInQuote = findEarliestRival(mentionQuote);
-    const ownInQuote = quoteMatch?.offset ?? -1;
-    if (rivalInQuote && (ownInQuote < 0 || rivalInQuote.offset < ownInQuote)) {
-      return { isOwnFirstPick: false, topRival: rivalInQuote.name, firstPick: rivalInQuote.name };
-    }
-    if (FIRST_ORDINAL_QUOTE_RE.test(mentionQuote)) return { isOwnFirstPick: true, topRival: null, firstPick: ownLabel };
-  }
-  if (rivals.length > 0) return { isOwnFirstPick: false, topRival: rivals[0].name, firstPick: rivals[0].name };
-  return { isOwnFirstPick: false, topRival: null, firstPick: null };
+export function tallyVerdicts(verdicts: readonly FirstPickVerdict[]): SettledTally {
+  const yes = verdicts.filter((verdict) => verdict === 'yes').length;
+  const pending = verdicts.filter((verdict) => verdict === 'unknown').length;
+  return { yes, total: verdicts.length - pending, pending };
+}
+
+/** #1 pick tally over measured AI answers. */
+export function summarizeFirstPicks(
+  rows: readonly AuditedResearchRow[],
+  project?: FirstPickProjectIdentity | null,
+): SettledTally {
+  return tallyVerdicts(rows.filter((row) => row.observation && isAiAnswerRow(row)).map((row) => resolveAuditFirstPick({
+    audit: row.audit,
+    answerText: row.observation!.answerText ?? row.observation!.summary,
+    project,
+  }).status));
+}
+
+/** Whether an answer cites the project's own website; a repository or profile citation does not count. */
+export function resolveWebsiteVerdict(
+  audit: Pick<AnswerAuditRecord, 'citation' | 'officialUrls'>,
+  siteUrl: string | null | undefined,
+): 'yes' | 'no' | 'unknown' {
+  if (audit.citation !== 'yes') return audit.citation;
+  return hasWebsiteHostCitation(audit.officialUrls, siteUrl) ? 'yes' : 'no';
 }
 
 export type RetestStage = 'missed' | 'mentioned' | 'cited' | 'first_pick';

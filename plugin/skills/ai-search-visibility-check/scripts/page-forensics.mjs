@@ -25,6 +25,21 @@
  * @typedef {{ title: string, metaDescription: string, canonical: string, robots: string, hreflang: HreflangLink[] }} PageHead
  * @typedef {{ renderedAvailable: boolean, truncated: boolean, blocked: boolean, structureSource: 'static' | 'rendered' }} ForensicsCoverage
  * @typedef {{
+ *   validBlocks: number,
+ *   invalidBlocks: number,
+ *   entityTypes: string[],
+ *   organizationNodes: number,
+ *   sameAsCount: number,
+ * }} JsonLdFacts
+ * @typedef {{
+ *   robotsMeta: { name: string, content: string }[],
+ *   dataNosnippetHero: boolean,
+ *   canonicals: string[],
+ *   h1: string[],
+ *   mainTextUnits: number,
+ *   jsonLd: JsonLdFacts,
+ * }} CopySignals
+ * @typedef {{
  *   url: string,
  *   head: PageHead,
  *   jsonLdTypes: string[],
@@ -35,6 +50,7 @@
  *   priceLines: { static: string[], rendered: string[] | null },
  *   entityMentions: EntityMention[],
  *   coverage: ForensicsCoverage,
+ *   signals: { static: CopySignals, rendered: CopySignals | null },
  *   flags: ForensicsFlag[],
  * }} PageForensicsResult
  * @typedef {{
@@ -91,7 +107,8 @@ const NAMED_ENTITIES = {
 const RAW_TEXT_ELEMENTS_RE =
   /<(script|style|noscript|template|svg|iframe|object|textarea|select|title|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 const CHROME_ELEMENTS_RE = /<(nav|footer)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
-const HEADING_RE = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
+const HEADER_ELEMENT_RE = /<header\b[^>]*>[\s\S]*?<\/header\s*>/gi;
+const HEADING_RE =/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
 const CELL_END_RE = /<\/t[dh]\s*>/gi;
 const BLOCK_TAG_RE =
   /<\/?(?:address|article|aside|blockquote|br|button|caption|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|header|hr|label|legend|li|main|nav|ol|option|p|pre|section|summary|table|tbody|tfoot|thead|tr|ul)\b[^>]*>/gi;
@@ -109,8 +126,14 @@ const ENDS_WITH_AMOUNT_RE = /(?:[$€£¥]\s?\d[\d,.]*|\d)\s*$/;
 const AMOUNT_RE = /[$€£¥]\s?(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s?(?:USD|EUR|GBP)\b/gi;
 
 const BOT_WALL_RE =
-  /\b(?:just a moment|attention required|access denied|verify you are human|are you a robot|checking your browser|enable javascript and cookies|captcha)\b/i;
-const NOINDEX_RE = /\b(?:noindex|none)\b/i;
+  /\b(?:just a moment|attention required|access denied|verify you are human|are you a robot|checking your browser|enable javascript and cookies)\b/i;
+/** Statuses bot walls answer with. The status alone proves nothing: maintenance pages use 503 too. */
+const CHALLENGE_STATUSES = new Set([403, 429, 503]);
+/** Markup that only challenge pages carry; checked only on those statuses. */
+const CHALLENGE_MARKUP_RE = /\b_cf_chl_opt\b|\bcf-chl-|captcha-delivery\.com|\bpx-captcha\b|_Incapsula_Resource/i;
+const CAPTCHA_RE = /\bcaptcha\b/i;
+/** "none" counts only as its own directive, never as the value in "max-image-preview:none". */
+const NOINDEX_RE = /(?<!:\s*)\b(?:noindex|none)\b/i;
 const COMPARISON_HEADING_RE =
   /\bvs\.?(?=\s|$)|\bversus\b|\bcompar|\balternatives?\b|\bside[\s-]by[\s-]side\b|\bhead[\s-]to[\s-]head\b/i;
 /** A class, id, aria-label or data-* value that marks a comparison block: "compare-grid", "plan-vs", "side-by-side". */
@@ -268,7 +291,10 @@ function stripHiddenElements(html) {
   return out + html.slice(cursor);
 }
 
-/** Body content without scripts, styles, navigation, footers or hidden blocks; prefers <main> when it holds real content. */
+/**
+ * Body content without scripts, styles, navigation, footers or hidden blocks; prefers <main> when it holds real
+ * content. Next to a <main>, a <header> outside it is site chrome; without a <main> it may hold the hero, so it stays.
+ */
 function contentFragment(html) {
   const cleaned = stripHiddenElements(html.replace(/<!--[\s\S]*?-->/g, ' ').replace(RAW_TEXT_ELEMENTS_RE, ' '));
   const bodyOpen = /<body\b[^>]*>/i.exec(cleaned);
@@ -282,6 +308,9 @@ function contentFragment(html) {
     const mainFragment = withoutChrome(main[1]);
     const mainWords = toBlocks(mainFragment).reduce((sum, block) => sum + countWords(block.text), 0);
     if (mainWords >= MAIN_MIN_WORDS) return mainFragment;
+    const before = body.slice(0, main.index).replace(HEADER_ELEMENT_RE, ' ');
+    const after = body.slice(main.index + main[0].length).replace(HEADER_ELEMENT_RE, ' ');
+    return withoutChrome(`${before}${main[0]}${after}`);
   }
   return withoutChrome(body);
 }
@@ -320,7 +349,6 @@ function readHead(html, pageUrl) {
     metaDescription: clip(metaContent('description'), 500),
     canonical: resolveUrl(canonical, pageUrl),
     robots: clip(metaAll('robots'), 200),
-    googlebot: clip(metaAll('googlebot'), 200),
     hreflang,
   };
 }
@@ -340,9 +368,94 @@ function collectJsonLdTypes(node, out, depth) {
   }
 }
 
+const ROBOTS_META_NAMES = new Set(['robots', 'googlebot', 'oai-searchbot']);
+const MAX_ROBOTS_META = 16;
+const MAX_CANONICALS = 20;
+const MAX_JSONLD_DEPTH = 8;
+const MAX_JSONLD_ITEMS = 50;
+const HERO_CHARS = 60_000;
+const HERO_TAG_RE = /<(?:main|header|section|h1|div)\b([^>]*)>/gi;
+const NON_CONTENT_RE = /<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+/** Scripts written without spaces: each character is one unit, so such pages are not read as nearly empty. */
+const DENSE_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+/** Thai has no spaces between words; about four characters make one unit. */
+const THAI_RE = /[\u0E01-\u0E5B]/g;
+const THAI_CHARS_PER_UNIT = 4;
+const JSONLD_CHILD_KEYS = ['@graph', 'publisher', 'author', 'mainEntity', 'about', 'itemReviewed', 'brand', 'offers'];
+/** Lowercase schema.org type to its canonical spelling, for entities that identify a company, product or service. */
+const CORE_ENTITY_TYPES = new Map(
+  [
+    'Organization', 'Corporation', 'Product', 'SoftwareApplication', 'WebApplication', 'MobileApplication',
+    'Service', 'LocalBusiness', 'OnlineBusiness', 'OnlineStore',
+  ].map((type) => [type.toLowerCase(), type]),
+);
+const ORGANIZATION_TYPES = new Set(['organization', 'corporation', 'localbusiness', 'onlinebusiness']);
+
+function countTextUnits(text) {
+  const dense = text.match(DENSE_SCRIPT_RE)?.length ?? 0;
+  const thai = Math.ceil((text.match(THAI_RE)?.length ?? 0) / THAI_CHARS_PER_UNIT);
+  return dense + thai + countWords(text.replace(DENSE_SCRIPT_RE, ' ').replace(THAI_RE, ' '));
+}
+
+function isHttpUrl(value) {
+  try {
+    return /^https?:$/.test(new URL(value.trim()).protocol);
+  } catch {
+    return false;
+  }
+}
+
+function visitJsonLdNode(node, facts, depth) {
+  if (depth > MAX_JSONLD_DEPTH || node === null || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node.slice(0, MAX_JSONLD_ITEMS)) visitJsonLdNode(item, facts, depth + 1);
+    return;
+  }
+  let isOrganization = false;
+  for (const raw of [node['@type']].flat()) {
+    if (typeof raw !== 'string') continue;
+    const type = raw.split(/[/#:]/).pop().trim().toLowerCase();
+    if (CORE_ENTITY_TYPES.has(type)) facts.entityTypes.add(CORE_ENTITY_TYPES.get(type));
+    if (ORGANIZATION_TYPES.has(type)) isOrganization = true;
+  }
+  if (isOrganization) {
+    facts.organizationNodes += 1;
+    facts.sameAsCount += [node.sameAs].flat().filter((link) => typeof link === 'string' && isHttpUrl(link)).length;
+  }
+  for (const key of JSONLD_CHILD_KEYS) visitJsonLdNode(node[key], facts, depth + 1);
+}
+
+/**
+ * Search-control, canonical, heading and schema facts for one copy of the page. Kept per copy because
+ * engines read different ones: some crawlers only see the static HTML, others also run JavaScript.
+ */
+function readCopySignals(html, view, jsonLd) {
+  const markup = html.replace(/<!--[\s\S]*?-->/g, ' ').replace(NON_CONTENT_RE, ' ');
+  const hero = markup.slice(0, HERO_CHARS).replace(CHROME_ELEMENTS_RE, ' ');
+  return {
+    robotsMeta: tagsNamed(markup, 'meta')
+      .map((attrs) => ({ name: oneLine(attrs.name).toLowerCase(), content: clip(attrs.content) }))
+      .filter((meta) => ROBOTS_META_NAMES.has(meta.name) && meta.content)
+      .slice(0, MAX_ROBOTS_META),
+    dataNosnippetHero: [...hero.matchAll(HERO_TAG_RE)].some((match) => 'data-nosnippet' in parseAttributes(match[1])),
+    canonicals: tagsNamed(markup, 'link')
+      .filter((attrs) => (attrs.rel ?? '').toLowerCase().split(/\s+/).includes('canonical'))
+      .map((attrs) => oneLine(attrs.href))
+      .slice(0, MAX_CANONICALS),
+    h1: toBlocks(markup)
+      .filter((block) => block.level === 1)
+      .map((block) => clip(block.text, 160))
+      .slice(0, MAX_H1),
+    mainTextUnits: countTextUnits(view.text),
+    jsonLd,
+  };
+}
+
 /** Types from every live <script type="application/ld+json"> block; commented-out scripts are skipped. */
 function readJsonLd(html) {
   const types = [];
+  const found = { entityTypes: new Set(), organizationNodes: 0, sameAsCount: 0 };
+  let valid = 0;
   let invalid = 0;
   const re = /<!--[\s\S]*?-->|<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
   let match;
@@ -355,12 +468,19 @@ function readJsonLd(html) {
       .replace(/^\/\/\s*<!\[CDATA\[|\/\/\s*\]\]>$/g, '')
       .trim();
     try {
-      collectJsonLdTypes(JSON.parse(raw), types, 0);
+      const parsed = JSON.parse(raw);
+      valid += 1;
+      collectJsonLdTypes(parsed, types, 0);
+      visitJsonLdNode(parsed, found, 0);
     } catch {
       invalid += 1;
     }
   }
-  return { types: dedupe(types), invalid };
+  return {
+    types: dedupe(types),
+    invalid,
+    facts: { validBlocks: valid, invalidBlocks: invalid, ...found, entityTypes: [...found.entityTypes] },
+  };
 }
 
 /** Price lines in reading order; a bare "/ month" right after an amount joins that line. */
@@ -409,6 +529,29 @@ function amountsIn(lines) {
 
 function looksBlocked(title, view) {
   return view.words < 200 && (BOT_WALL_RE.test(title) || BOT_WALL_RE.test(view.text.slice(0, 1000)));
+}
+
+/**
+ * True when a response is a bot challenge and not an ordinary HTTP error: a vendor header says so, or an error
+ * status comes with a recognizable challenge page.
+ * @param {{ status: number, headers?: Record<string, string>, html?: string }} response
+ * @returns {boolean}
+ */
+export function isBotChallenge({ status, headers = {}, html = '' }) {
+  if (/challenge/i.test(headers['cf-mitigated'] ?? '')) return true;
+  if (/challenge|captcha/i.test(headers['x-amzn-waf-action'] ?? '')) return true;
+  if (!CHALLENGE_STATUSES.has(status)) return false;
+  if (CHALLENGE_MARKUP_RE.test(html)) return true;
+  const { title } = readHead(html, '');
+  const view = readView(html);
+  return looksBlocked(title, view) || (view.words < 200 && CAPTCHA_RE.test(`${title}\n${view.text.slice(0, 1000)}`));
+}
+
+/** The noindex directives ChatGPT search or Google acts on; only Google also reads the rendered copy. */
+function noindexDirectives(signals) {
+  const rendered = (signals.rendered?.robotsMeta ?? []).filter((meta) => meta.name !== 'oai-searchbot');
+  const found = [...signals.static.robotsMeta, ...rendered].filter((meta) => NOINDEX_RE.test(meta.content));
+  return dedupe(found.map((meta) => `${meta.name}="${meta.content}"`));
 }
 
 function flag(code, status, evidence) {
@@ -859,14 +1002,12 @@ export function analyzePage(input) {
       renderedAvailable,
     }),
   ];
-  const robotsNoindex = NOINDEX_RE.test(head.robots);
-  const googlebotNoindex = NOINDEX_RE.test(head.googlebot);
-  if (!blocked && (robotsNoindex || googlebotNoindex)) {
-    const parts = [];
-    if (robotsNoindex) parts.push(`robots="${head.robots}"`);
-    if (googlebotNoindex) parts.push(`googlebot="${head.googlebot}"`);
-    flags.push(flag('noindex', 'detected', `Robots meta: ${parts.join(', ')}`));
-  }
+  const signals = {
+    static: readCopySignals(staticHtml, staticView, staticLd.facts),
+    rendered: renderedView ? readCopySignals(renderedHtml, renderedView, renderedLd.facts) : null,
+  };
+  const noindex = blocked ? [] : noindexDirectives(signals);
+  if (noindex.length) flags.push(flag('noindex', 'detected', `Robots meta: ${noindex.join(', ')}`));
   const canonicalKey = pageUrlKey(head.canonical);
   const pageKey = pageUrlKey(url);
   if (!blocked && canonicalKey && pageKey && canonicalKey !== pageKey) {
@@ -921,6 +1062,7 @@ export function analyzePage(input) {
     },
     entityMentions,
     coverage: { renderedAvailable, truncated, blocked, structureSource },
+    signals,
     flags,
   };
 }

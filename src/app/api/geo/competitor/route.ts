@@ -1,29 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  CompetitorError,
-  getCompetitorComparison,
-  saveCompetitorTarget,
-} from '@/lib/geo/competitors';
-import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
-import { GeoProjectError, withGeoProject } from '@/lib/geo/projects';
+import { getCompetitorComparison, saveCompetitorTarget } from '@/lib/geo/competitors';
+import { resolveRequestUiLanguage, routeErrorResponse } from '@/lib/geo/i18n-server';
+import { requireLocalRequest } from '@/lib/geo/local-request';
+import { withGeoProject } from '@/lib/geo/projects';
+import { GeoError } from '@/lib/geo/store';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-function failure(error: unknown) {
-  return NextResponse.json(
-    { error: error instanceof Error ? error.message : '对标设置保存失败。' },
-    {
-      status:
-        error instanceof LocalRequestError ||
-        error instanceof CompetitorError ||
-        error instanceof GeoProjectError
-          ? error.status
-          : error instanceof SyntaxError
-            ? 400
-            : 500,
-    },
-  );
+function failure(error: unknown, request: NextRequest) {
+  return routeErrorResponse(error, resolveRequestUiLanguage(request), 'competitor_target_failed');
 }
 
 export async function GET(request: NextRequest) {
@@ -40,7 +26,7 @@ export async function GET(request: NextRequest) {
       ),
     );
   } catch (error) {
-    return failure(error);
+    return failure(error, request);
   }
 }
 
@@ -54,7 +40,7 @@ export async function POST(request: NextRequest) {
       Array.isArray(body) ||
       typeof body.projectId !== 'string'
     )
-      throw new CompetitorError('请求格式无效。');
+      throw GeoError.coded('invalid_request');
     return withGeoProject(body.projectId, () => {
       // Validate the requested batch before changing the project's Target.
       if (body.batchId !== undefined) getCompetitorComparison(body.batchId);
@@ -64,6 +50,6 @@ export async function POST(request: NextRequest) {
       });
     });
   } catch (error) {
-    return failure(error);
+    return failure(error, request);
   }
 }

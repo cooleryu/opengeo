@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { resolveRequestUiLanguage, serverErrorResponse } from '@/lib/geo/i18n-server';
-import { LocalRequestError, requireLocalRequest } from '@/lib/geo/local-request';
+import { resolveRequestUiLanguage, routeErrorResponse, serverErrorResponse } from '@/lib/geo/i18n-server';
+import { requireLocalRequest } from '@/lib/geo/local-request';
 import { getSeed } from '@/lib/geo/seed';
 import { getGeoState } from '@/lib/geo/store';
 import { visibilityEvidencePaths } from '@/lib/geo/visibility';
 import { researchEvidencePaths, listResearchRuns, listResearchBatches } from '@/lib/geo/research';
-import { evidenceLocation, GeoProjectError, withGeoProject } from '@/lib/geo/projects';
+import { evidenceLocation, withGeoProject } from '@/lib/geo/projects';
 import { extractAnswerContent } from '@/lib/geo/answer-content';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -17,14 +17,12 @@ export async function GET(request: NextRequest) {
     requireLocalRequest(request);
     return await withGeoProject(request.nextUrl.searchParams.get('project'), () => readProjectEvidence(request));
   } catch (error) {
-    if (error instanceof LocalRequestError) {
-      return serverErrorResponse(error, resolveRequestUiLanguage(request));
-    }
-    return NextResponse.json({ error: error instanceof GeoProjectError ? error.message : '材料当前无法读取。' }, { status: error instanceof GeoProjectError ? error.status : 500 });
+    return routeErrorResponse(error, resolveRequestUiLanguage(request), 'evidence_unreadable');
   }
 }
 
 async function readProjectEvidence(request: NextRequest) {
+  const lang = resolveRequestUiLanguage(request);
   const file = request.nextUrl.searchParams.get('path') || '';
   const seed = getSeed();
   const state = getGeoState();
@@ -47,9 +45,9 @@ async function readProjectEvidence(request: NextRequest) {
     ...state.visibility.questions.flatMap(q=>q.results.flatMap(r=>r.evidencePath ? [r.evidencePath] : [])),
     ...visibilityEvidencePaths(seed.project.id),
   ]);
-  if (!allowed.has(file)) return NextResponse.json({error:'这份材料不在当前项目的证据中。'},{status:404});
+  if (!allowed.has(file)) return serverErrorResponse({ code: 'not_found', status: 404, params: { reason: 'evidence' } }, lang);
   const { root, target } = evidenceLocation(file);
-  if (!target.startsWith(root+path.sep)) return NextResponse.json({error:'材料路径无效。'},{status:400});
+  if (!target.startsWith(root+path.sep)) return serverErrorResponse({ code: 'invalid_request', status: 400, params: { reason: 'evidence_path' } }, lang);
   try {
     const actualRoot = await fs.realpath(root);
     const actual = await fs.realpath(target);
@@ -70,5 +68,5 @@ async function readProjectEvidence(request: NextRequest) {
     }
     const extension = path.extname(file);
     return NextResponse.json({path:file,content:content.slice(0,200000),format:extension==='.md'?'markdown':extension==='.json'?'json':extension==='.html'?'html':'text'},{headers:{'Cache-Control':'no-store'}});
-  } catch { return NextResponse.json({error:'原始材料当前无法读取；导入的记录仍可查看。'},{status:404}); }
+  } catch { return serverErrorResponse({ code: 'evidence_unreadable', status: 404, params: { reason: 'original' } }, lang); }
 }
