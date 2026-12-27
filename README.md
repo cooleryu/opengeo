@@ -95,7 +95,7 @@ codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
 | Client | How to connect |
 | --- | --- |
 | **Claude Code / Codex CLI** | Run the 1-line command above (or install the marketplace plugin, which auto-wires [`plugin/.mcp.json`](plugin/.mcp.json)) |
-| **Cursor / VS Code** | Copy the 4-line JSON snippet at [getopengeo.com/mcp](https://getopengeo.com/mcp?utm_source=github) |
+| **Cursor / VS Code** | Copy the JSON snippet at [getopengeo.com/mcp](https://getopengeo.com/mcp?utm_source=github) |
 | **Claude.ai / ChatGPT** | Add `https://mcp.getopengeo.com/mcp` as a Custom Connector ([setup & privacy policy](https://getopengeo.com/privacy?utm_source=github#mcp)) |
 
 | MCP Tool / Prompt | Type | What it runs (`$0`, read-only) |

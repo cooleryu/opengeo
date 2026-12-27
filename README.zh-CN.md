@@ -95,7 +95,7 @@ codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
 | 客户端 | 接入方式 |
 | --- | --- |
 | **Claude Code / Codex CLI** | 运行上方 1 行命令（或通过插件市场安装 OpenGEO 插件，会自动挂载 [`plugin/.mcp.json`](plugin/.mcp.json)） |
-| **Cursor / VS Code** | 在 [getopengeo.com/mcp](https://getopengeo.com/mcp?lang=zh&utm_source=github) 复制 4 行 JSON 配置 |
+| **Cursor / VS Code** | 在 [getopengeo.com/mcp](https://getopengeo.com/mcp?lang=zh&utm_source=github) 复制对应客户端的 JSON 配置 |
 | **Claude.ai / ChatGPT** | 将 `https://mcp.getopengeo.com/mcp` 添加为自定义连接器（[配置与隐私说明](https://getopengeo.com/privacy?lang=zh&utm_source=github#mcp)） |
 
 | MCP 工具 / 提示词 | 类型 | 具体执行内容（`$0` 只读） |
