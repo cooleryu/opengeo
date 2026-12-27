@@ -142,10 +142,16 @@ test('the MCP registry manifest points at the same server as the plugin', () => 
   const server = readJson('server.json');
   assert.equal(server.$schema, 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json');
   assert.equal(server.name, 'com.getopengeo/mcp');
+  assert.equal(server.title, 'OpenGEO AI Search Visibility & GEO Audit');
   assert.match(server.version, /^\d+\.\d+\.\d+$/);
   // The registry rejects descriptions over 100 characters.
   assert.ok(server.description.length > 0 && server.description.length <= 100);
   assert.equal(server.websiteUrl, 'https://getopengeo.com/mcp');
   assert.deepEqual(server.repository, { url: 'https://github.com/cooleryu/opengeo', source: 'github' });
+  assert.deepEqual(server.icons, [{
+    src: 'https://getopengeo.com/assets/opengeo-logo.png',
+    mimeType: 'image/png',
+    sizes: ['160x160'],
+  }]);
   assert.deepEqual(server.remotes, [{ type: 'streamable-http', url: plugin.mcpServers.opengeo.url }]);
 });

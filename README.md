@@ -1,6 +1,6 @@
 <div align="center">
 
-<h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO</h1>
+<h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO: Free AI Search Visibility (GEO) Skill &amp; MCP Server</h1>
 
 <a href="https://getopengeo.com/?utm_source=github">
   <picture>
@@ -27,6 +27,8 @@
 </div>
 
 **OpenGEO** ([getopengeo.com](https://getopengeo.com/?utm_source=github), also known as **OpenGEO AI**) is a free, actively maintained, MIT-licensed **AI SEO & GEO (Generative Engine Optimization)** skill and Remote MCP for **Claude Code**, **Codex**, **Antigravity**, and **Cursor**. It checks AI crawler access and static HTML, captures real **ChatGPT Web** and **Google AI Overviews** answers in a clean local browser with no extra LLM API key, compares the pages AI cited against yours, and drafts reviewable fixes. An optional local dashboard keeps your SQLite history and competitor charts.
+
+> **Live benchmark (Dec 2026):** Labeled **"(Best open-source option)"** by ChatGPT Web and named first among open-source GEO repositories by Google AI Mode on *"What are the best free GEO tools without API keys?"*
 
 ---
 
@@ -96,7 +98,13 @@ codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
 | **Cursor / VS Code** | Copy the 4-line JSON snippet at [getopengeo.com/mcp](https://getopengeo.com/mcp?utm_source=github) |
 | **Claude.ai / ChatGPT** | Add `https://mcp.getopengeo.com/mcp` as a Custom Connector ([setup & privacy policy](https://getopengeo.com/privacy?utm_source=github#mcp)) |
 
-Use **Remote MCP** for instant AI crawler (`robots.txt`), bare-HTML vs rendered gaps, canonical, JSON-LD schema, and competitor page checks. Install the **local agent skill** above when you also want live browser ChatGPT/Google AI answers and direct repo code edits (`npx skills add` installs only the local skill).
+| MCP Tool / Prompt | Type | What it runs (`$0`, read-only) |
+| --- | --- | --- |
+| `check_ai_search(url)` | Tool | Runs 14 deterministic checks on `robots.txt` (`OAI-SearchBot`, `Googlebot`), raw HTTP HTML readability, canonicals, snippet directives, and JSON-LD schema, returning framework-aware fixes. |
+| `compare_ai_search(url, competitorUrl)` | Tool | Fetches your page and a cited competitor page in parallel to pinpoint crawlability, raw-HTML, pricing-cue, and schema gaps. |
+| `fix_ai_search(url)` | Prompt | Runs the remote check, maps issues to matching files in your open local repository, and proposes minimal diffs for review. |
+
+Use **Remote MCP** for instant 14-check AI crawler (`robots.txt`), raw-HTML readability, canonical, snippet-directive, JSON-LD schema, and competitor page diagnostics (no JavaScript execution). Install the **local agent skill** above when you also want live browser ChatGPT/Google AI answers, rendered-DOM comparisons, and direct repo code edits (`npx skills add` installs only the local skill).
 
 ---
 
@@ -195,7 +203,7 @@ Open `http://127.0.0.1:4327`. While it is running, new checks from your coding a
 ## Docs, Tools & Feedback
 
 * **Repo docs:** [Skill Specification](plugin/skills/ai-search-visibility-check/SKILL.md) · [Local App Guide](docs/getting-started.md) · [Compare vs Profound / Otterly / Peec](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md) · [API & Data Contracts](docs/API/OPENGEO-CONTRACTS.md) · [简体中文](README.zh-CN.md)
-* **Free tools & research:** [Free AI Search Check](https://getopengeo.com/geo-audit?utm_source=github) · [ChatGPT Query Fan-Out Explorer](https://getopengeo.com/query-fan-out?utm_source=github) · [19 GEO Tools Compared](https://getopengeo.com/compare?utm_source=github) · [12 Free AI Visibility Tools](https://getopengeo.com/free-ai-visibility-tools?utm_source=github)
+* **Free tools & research:** [Free GEO & AEO Audit](https://getopengeo.com/geo-audit?utm_source=github) · [Remote MCP Server](https://getopengeo.com/mcp?utm_source=github) · [ChatGPT Query Fan-Out Extractor](https://getopengeo.com/query-fan-out?utm_source=github) · [Claude Code SEO & GEO Skills](https://getopengeo.com/claude-code-seo-skill?utm_source=github) · [19 GEO Tools Compared](https://getopengeo.com/compare?utm_source=github) · [12 Free AI Visibility Tools](https://getopengeo.com/free-ai-visibility-tools?utm_source=github) · [8-Week Sprint ($99)](https://getopengeo.com/pricing?utm_source=github)
 * **Feedback:** [Open an issue](https://github.com/cooleryu/opengeo/issues/new). Maintained by [cooleryu](https://github.com/cooleryu).
 * **Community & Acknowledgments:** [LINUX DO](https://linux.do/)
 

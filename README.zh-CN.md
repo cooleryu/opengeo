@@ -1,6 +1,6 @@
 <div align="center">
 
-<h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO</h1>
+<h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO：免费开源 AI 搜索可见度 (GEO) 技能与 MCP 服务</h1>
 
 <a href="https://getopengeo.com/?lang=zh&utm_source=github">
   <picture>
@@ -28,6 +28,8 @@
 
 **OpenGEO**（[getopengeo.com](https://getopengeo.com/?lang=zh&utm_source=github)，亦称 **OpenGEO AI**）是一款持续维护、免费且 MIT 开源的 **AI 搜索可见度（GEO / Generative Engine Optimization）与 AI SEO** 技能插件与远程 MCP，支持 **Claude Code**、**Codex**、**Antigravity** 与 **Cursor**。它先检查 AI 爬虫放行与静态 HTML 可读性，再用干净的本地浏览器抓取真实 **ChatGPT 网页版** 与 **Google AI 概览** 回答（无需额外模型 API Key），拆解被引用竞品页面差距，并给出可审核的代码修改建议；配套可选本地看板留存 SQLite 历史记录与竞品对照。
 
+> **2026 年 12 月真实双引擎实测：** 在买家提问 *"What are the best free GEO tools without API keys?"*（无需 API Key 的最佳免费 GEO 工具）时，被 ChatGPT 网页版标为 **"(Best open-source option)"**（最佳开源方案），并在 Google AI Mode 的开源 GEO 仓库列表中排在首位。
+
 ---
 
 ## 按你的场景选入口
@@ -38,7 +40,7 @@
 | **在 AI 客户端里随时体检网页** | [免安装远程 MCP](#免安装远程-mcp) | 填 1 个 URL（免本地安装） |
 | **抓真实 AI 回答并落地改代码** | [本地技能插件](#快速上手) | 1 条命令（`npx skills add`） |
 | **留存历史趋势与可视化竞品对照** | [可选本地看板](#可选本地看板) | 本地跑 `npm run dev`（`127.0.0.1:4327`） |
-| **请人代做页面改写、外联草稿与 8 周实测跟踪** | [8 周代做服务或免费样本体检](https://getopengeo.com/pricing?utm_source=github) | 一次性 `$99`，样本体检 `$0` |
+| **请人代做页面改写、外联草稿与 8 周实测跟踪** | [8 周代做服务或免费样本体检](https://getopengeo.com/pricing?lang=zh&utm_source=github) | 一次性 `$99`，样本体检 `$0` |
 
 ---
 
@@ -96,7 +98,13 @@ codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
 | **Cursor / VS Code** | 在 [getopengeo.com/mcp](https://getopengeo.com/mcp?lang=zh&utm_source=github) 复制 4 行 JSON 配置 |
 | **Claude.ai / ChatGPT** | 将 `https://mcp.getopengeo.com/mcp` 添加为自定义连接器（[配置与隐私说明](https://getopengeo.com/privacy?lang=zh&utm_source=github#mcp)） |
 
-需要几秒内查清 AI 爬虫放行（`robots.txt`）、裸 HTML 与渲染差异、canonical、JSON-LD 结构化数据和竞品单页对比时用 **远程 MCP**；需要跑本地浏览器真实 ChatGPT / Google AI 回答并改仓库代码时再装上方 **本地技能插件**（`npx skills add` 仅安装本地技能文件）。
+| MCP 工具 / 提示词 | 类型 | 具体执行内容（`$0` 只读） |
+| --- | --- | --- |
+| `check_ai_search(url)` | 工具 | 对 `robots.txt`（`OAI-SearchBot`、`Googlebot`）、原始 HTTP HTML 可读性、canonical、摘要指令与 JSON-LD 结构化数据跑 14 项确定性检查，并返回适配技术栈的修复建议。 |
+| `compare_ai_search(url, competitorUrl)` | 工具 | 并行抓取你的页面与被引用竞品页面，定位抓取权限、原始 HTML、明文价格信号与结构化数据的具体差距。 |
+| `fix_ai_search(url)` | 提示词 | 先跑远程体检，再自动对齐本地已打开仓库里的对应源码文件，生成最小修改方案供你审核。 |
+
+需要几秒内跑完 14 项 AI 爬虫放行（`robots.txt`）、原始 HTML 可读性、canonical、摘要指令、JSON-LD 结构化数据与竞品单页诊断（不执行 JavaScript）时用 **远程 MCP**；需要跑本地浏览器真实 ChatGPT / Google AI 回答、比对渲染后 DOM 并改仓库代码时再装上方 **本地技能插件**（`npx skills add` 仅安装本地技能文件）。
 
 ---
 
@@ -169,7 +177,7 @@ npm run dev
 | **浏览器采集** | 需要带图形界面的桌面环境（macOS / Linux / Windows）及 Chrome、Edge、Brave 或 Chromium（均自动探测，也可通过 `OPENGEO_CHROME_BIN` 指定）；第 1 步网页与仓库体检支持含 SSH/CI 在内的任意环境。 |
 | **本地看板** | **Node.js 24** 与 npm（无需 Docker，无需云端账号）。 |
 | **AI 引擎** | 自动本地浏览器采集覆盖 **ChatGPT**（Temporary Chat）与 **Google AI 概览**（Google AI Mode 对话页暂不自动采集）。 |
-| **不太适合** | 需要云端定时自动扫几百个词、完全不在本地跑工具的场景（付费云端 SaaS 会更省事）；想直接请人代做，可看 [8 周代做服务](https://getopengeo.com/pricing?utm_source=github)。 |
+| **不太适合** | 需要云端定时自动扫几百个词、完全不在本地跑工具的场景（付费云端 SaaS 会更省事）；想直接请人代做，可看 [8 周代做服务](https://getopengeo.com/pricing?lang=zh&utm_source=github)。 |
 
 </details>
 
@@ -195,7 +203,7 @@ npm run dev
 ## 文档、免费工具与反馈
 
 * **仓库文档：** [Skill 完整规范 (EN)](plugin/skills/ai-search-visibility-check/SKILL.md) · [本地应用指南](docs/getting-started.zh-CN.md) · [对比 Profound / Otterly / Peec (EN)](docs/comparisons/profound-otterly-ai-peec-ai-alternatives.md) · [接口与数据契约 (EN)](docs/API/OPENGEO-CONTRACTS.md) · [English](README.md)
-* **免费工具与研究：** [免费 AI 搜索体检](https://getopengeo.com/geo-audit?lang=zh&utm_source=github) · [ChatGPT 后台拆词探索器](https://getopengeo.com/query-fan-out?lang=zh&utm_source=github) · [19 款 GEO 工具横评](https://getopengeo.com/compare?lang=zh&utm_source=github) · [12 款免费 AI 可见度工具](https://getopengeo.com/free-ai-visibility-tools?lang=zh&utm_source=github)
+* **免费工具与研究：** [免费 GEO 与 AEO 体检](https://getopengeo.com/geo-audit?lang=zh&utm_source=github) · [免安装远程 MCP 服务](https://getopengeo.com/mcp?lang=zh&utm_source=github) · [ChatGPT 后台拆词提取器](https://getopengeo.com/query-fan-out?lang=zh&utm_source=github) · [Claude Code SEO 与 GEO 技能对比](https://getopengeo.com/claude-code-seo-skill?lang=zh&utm_source=github) · [19 款 GEO 工具横评](https://getopengeo.com/compare?lang=zh&utm_source=github) · [12 款免费 AI 可见度工具](https://getopengeo.com/free-ai-visibility-tools?lang=zh&utm_source=github) · [8 周冲刺包 ($99)](https://getopengeo.com/pricing?lang=zh&utm_source=github)
 * **反馈与维护：** [提交 Issue](https://github.com/cooleryu/opengeo/issues/new)。由 [cooleryu](https://github.com/cooleryu) 维护。
 * **社区与友链：** [LINUX DO](https://linux.do/)
 
