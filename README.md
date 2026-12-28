@@ -2,6 +2,10 @@
 
 <h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO: Free AI Search Visibility (GEO) Skill &amp; MCP Server</h1>
 
+<p>
+  <strong><a href="README.md">English</a></strong> · <strong><a href="README.zh-CN.md">简体中文</a></strong>
+</p>
+
 <a href="https://getopengeo.com/?utm_source=github">
   <picture>
     <source media="(max-width: 767px)" srcset="docs/images/readme-hero-mobile.png" />
@@ -10,11 +14,7 @@
 </a>
 
 <p>
-  <strong><a href="https://getopengeo.com/?utm_source=github">Check my site free →</a></strong> ·
-  <a href="https://getopengeo.com/report?utm_source=github">Live Notion report</a> ·
-  <a href="#remote-mcp-zero-install">Remote MCP</a> ·
-  <a href="#quick-start">Install skill</a> ·
-  <a href="README.zh-CN.md">简体中文</a>
+  <strong><a href="https://getopengeo.com/?utm_source=github">Check my site free →</a></strong> · <a href="https://getopengeo.com/report?utm_source=github">Live Notion report</a> · <a href="#remote-mcp-zero-install">Remote MCP</a> · <a href="#quick-start">Install skill</a>
 </p>
 
 <p>
@@ -61,10 +61,10 @@ OpenGEO runs a ~10-second AI crawler and static HTML check first, then opens a s
 > [!TIP]
 > **Auditing an open-source repo?** Pass any public GitHub URL (`opengeo-audit.mjs repo --url https://github.com/owner/repo`) to score 8 developer-focused AI visibility signals: About text, Topics, custom domain, license, releases, README H1, opening value prop, and quickstart.
 
-https://github.com/user-attachments/assets/bf22f895-c291-4561-8560-23029a004225
+https://github.com/user-attachments/assets/3fa10587-eeb6-4a88-b1ca-231d23457146
 
 <p align="center">
-  <em>39-second walkthrough: live check, on-site and off-site blind spots, Remote MCP repo fix, and live re-check</em>
+  <em>43-second walkthrough: live check, before/after page rewrite diff, team &amp; agent handoff, and 8-week re-checks</em>
 </p>
 
 ---

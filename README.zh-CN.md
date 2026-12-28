@@ -2,6 +2,10 @@
 
 <h1><img src="docs/images/opengeo-logo.png" width="40" height="40" align="center" alt="" /> OpenGEO：免费开源 AI 搜索可见度 (GEO) 技能与 MCP 服务</h1>
 
+<p>
+  <strong><a href="README.md">English</a></strong> · <strong><a href="README.zh-CN.md">简体中文</a></strong>
+</p>
+
 <a href="https://getopengeo.com/?lang=zh&utm_source=github">
   <picture>
     <source media="(max-width: 767px)" srcset="docs/images/readme-hero-zh-mobile.png" />
@@ -10,11 +14,7 @@
 </a>
 
 <p>
-  <strong><a href="https://getopengeo.com/?lang=zh&utm_source=github">免费在线实测你的官网 →</a></strong> ·
-  <a href="https://getopengeo.com/report?lang=zh&utm_source=github">Notion 实测样板</a> ·
-  <a href="#免安装远程-mcp">远程 MCP</a> ·
-  <a href="#快速上手">安装技能插件</a> ·
-  <a href="README.md">English</a>
+  <strong><a href="https://getopengeo.com/?lang=zh&utm_source=github">免费在线实测你的官网 →</a></strong> · <a href="https://getopengeo.com/report?lang=zh&utm_source=github">Notion 实测样板</a> · <a href="#免安装远程-mcp">远程 MCP</a> · <a href="#快速上手">安装技能插件</a>
 </p>
 
 <p>
@@ -61,10 +61,10 @@ OpenGEO 会先在约 10 秒内完成 AI 爬虫与静态 HTML 体检，再自动�
 > [!TIP]
 > **想直接体检开源项目仓库？** 传入任意公开 GitHub 仓库地址（`opengeo-audit.mjs repo --url https://github.com/owner/repo`），一键核查 About 简介、Topics、自定义域名、协议、Release、README 主标题、首段价值主张与快速开始共 8 项开发者 AI 可见度信号。
 
-https://github.com/user-attachments/assets/bf22f895-c291-4561-8560-23029a004225
+https://github.com/user-attachments/assets/b565f831-6744-4e93-a204-9ab9d7926531
 
 <p align="center">
-  <em>39 秒 OpenGEO 全流程演示（在线实测、站内外盲区、远程 MCP 仓库修复与实时复测）</em>
+  <em>45 秒中文全流程演示：实时实测、改稿前后对比、团队与 AI 助手一键移交及 8 周持续复测</em>
 </p>
 
 ---
