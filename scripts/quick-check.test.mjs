@@ -1020,6 +1020,46 @@ test('summarizeCapture matches brand variants (Otterly.AI/OtterlyAI, Peec AI/Pee
   assert.equal(matchesBrandText('Arc is a fast browser.', 'Arc', ['arc.net']), true);
 });
 
+test('--namesake flags answers that may mean another company with the same name', () => {
+  const opts = parseCliArgs(['--query', 'best invoicing app', '--brand', 'Acme', '--domain', 'acme.example', '--namesake', 'Acme Robotics', '--namesake', 'Acme Robotics']);
+  assert.deepEqual(opts.namesakes, ['Acme Robotics']);
+  assert.throws(() => parseCliArgs(['--query', 'x', '--namesake', 'Acme Robotics']), /--namesake needs --brand/);
+  const item = { engine: 'chatgpt', query: 'best invoicing app' };
+  assert.match(buildResumeCommand({ scriptPath: 'quick-check.mjs', item, cdpUrl: 'http://127.0.0.1:9222', opts }, 'linux'), /--namesake 'Acme Robotics'/);
+
+  const capture = (assistantText, extra = {}) => summarizeCapture({
+    ...item,
+    language: 'en',
+    brand: 'Acme',
+    domain: 'acme.example',
+    namesakes: opts.namesakes,
+    snapshot: { pageUrl: 'https://chatgpt.com/?temporary-chat=true', assistantText, pageText: assistantText, links: [], ...extra },
+  });
+  const collision = capture('Acme Robotics, or Acme, builds warehouse robots.');
+  assert.deepEqual([collision.brandHintInPageText, collision.ambiguousMention], [true, true]);
+  assert.equal(compactCaptureResult(collision).ambiguousMention, true);
+  assert.equal(capture('Acme (acme.example) sells invoicing, unlike Acme Robotics.').ambiguousMention, false);
+  assert.equal(summarizeCapture({
+    ...item,
+    language: 'en',
+    brand: 'Acme',
+    domain: 'https://www.acme.example/',
+    namesakes: opts.namesakes,
+    snapshot: { pageUrl: 'https://chatgpt.com/?temporary-chat=true', assistantText: 'Acme (acme.example) sells invoicing, unlike Acme Robotics.', pageText: 'Acme (acme.example) sells invoicing, unlike Acme Robotics.', links: [] },
+  }).ambiguousMention, false);
+  assert.equal(summarizeCapture({
+    ...item,
+    language: 'en',
+    brand: 'Acme',
+    domain: 'https://github.com/acme-org/invoicing/',
+    namesakes: opts.namesakes,
+    snapshot: { pageUrl: 'https://chatgpt.com/?temporary-chat=true', assistantText: 'Acme (acme-org/invoicing) sells invoicing, unlike Acme Robotics.', pageText: 'Acme (acme-org/invoicing) sells invoicing, unlike Acme Robotics.', links: [] },
+  }).ambiguousMention, false);
+  assert.equal(capture('Acme sells invoicing.').ambiguousMention, false);
+  assert.equal(capture('Northwind sells invoicing.').ambiguousMention, false);
+  assert.equal('ambiguousMention' in summarizeCapture({ ...item, brand: 'Acme', snapshot: { assistantText: 'Acme' } }), false, 'unchanged output without the flag');
+});
+
 test('summarizeCapture extracts strictly objective citationSignals across all edge cases without heuristic stance guesses', () => {
   // 1. Official page cited without naming the brand + trailing [L1] marker stays attached to the sentence before it.
   const citedUnnamed = summarizeCapture({

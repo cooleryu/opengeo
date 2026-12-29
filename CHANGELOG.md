@@ -8,6 +8,9 @@ All notable changes to OpenGEO are documented in this file.
 
 - **14-check page readiness, split by engine:** `opengeo-audit.mjs page` now runs the same 14 checks as the hosted Remote MCP, reports ChatGPT and Google AI readiness separately, and covers `ChatGPT-User`.
 - **#1 Pick in saved captures and `diff`:** captures carry `schemaVersion: 1` and a conservative `firstPick` result, and `diff` compares Brand Mentioned, #1 Pick, and Official Site Cited by rate. Older captures still load and are left out of the #1 Pick denominator.
+- **Disguised vendor check:** `opengeo-audit.mjs page` reports `vendorSignals` (pricing page, trial or demo button, sign-up button, software JSON-LD), so you do not pitch a "directory" that sells a competing product.
+- **Namesake check:** `quick-check.mjs --namesake "<Other Company>"` sets `ambiguousMention` on answers that may mean another company with the same name.
+- **Fix Prompt and Cold Reader guides** for the Agent Skill: complete, design-preserving fix prompts and a plain-language review before an owner sees the report.
 - **`--version` / `-v`** in both CLI scripts, and Chrome, Edge, Brave, and Chromium auto-detection on macOS, Windows, and Linux.
 - `server.json` for the MCP Registry, `SECURITY.md`, a Node 22 and 24 CI matrix, and a production build step in CI.
 

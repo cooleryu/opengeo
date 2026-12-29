@@ -55,6 +55,7 @@ import {
   renderVerifyMarkdown,
   verifyUrlKey,
 } from './site-check.mjs';
+import { detectVendorSignals } from './vendor-signals.mjs';
 
 export const AUDIT_CLI_VERSION = '0.6.0';
 export const DEFAULT_APP_BASE = 'http://127.0.0.1:4327';
@@ -635,10 +636,14 @@ async function inspectLivePage({ url, brandNames = [], rivalNames = [], cdpUrl =
   if (cdpUrl) {
     // A failed render keeps the static facts; affected flags then report "unknown" instead of guessing.
     try {
-      const cdpBase = await resolveCdpBase(cdpUrl);
-      const runtimeProblem = checkNodeRuntime();
-      if (runtimeProblem) throw new Error(runtimeProblem);
-      renderedHtml = await renderWithCdp(cdpBase, fetched.finalUrl);
+      if (deps.renderHtml) {
+        renderedHtml = await deps.renderHtml(fetched.finalUrl, cdpUrl);
+      } else {
+        const cdpBase = await resolveCdpBase(cdpUrl);
+        const runtimeProblem = checkNodeRuntime();
+        if (runtimeProblem) throw new Error(runtimeProblem);
+        renderedHtml = await renderWithCdp(cdpBase, fetched.finalUrl);
+      }
     } catch (error) {
       if (error instanceof UsageError) throw error;
       renderError = messageOf(error);
@@ -663,10 +668,19 @@ async function inspectLivePage({ url, brandNames = [], rivalNames = [], cdpUrl =
     staticHtml: fetched.html,
     challenged: fetched.blocked,
   });
+  const vendorHtml = page.coverage.renderedAvailable
+    ? renderedHtml
+    : page.coverage.blocked
+      ? null
+      : fetched.html;
   return {
     page,
     robots,
     readiness,
+    // null = a bot wall hid the page, so nothing is known about who runs it.
+    vendorSignals: vendorHtml === null
+      ? null
+      : detectVendorSignals(vendorHtml, new URL(fetched.finalUrl).hostname),
     xRobotsTag: fetched.xRobotsTag,
     fetch: {
       requestedUrl: url,
@@ -1095,6 +1109,7 @@ async function commandPage(options, deps = {}) {
       ...inspected.page,
       ...(inspected.robots ? { robots: inspected.robots } : {}),
       readiness: inspected.readiness,
+      vendorSignals: inspected.vendorSignals,
       fetch: inspected.fetch,
     };
   } catch (error) {

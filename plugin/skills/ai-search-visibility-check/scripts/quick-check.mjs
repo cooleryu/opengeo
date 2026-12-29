@@ -55,6 +55,7 @@ import {
   splitGoogleAiOverview,
   unwrapDirectRedirect,
 } from './answer-capture.mjs';
+import { classifyMention, parseDomainSpec } from './answer-scoring.mjs';
 import { buildBrandVariantRegexes, matchesBrandText } from './page-forensics.mjs';
 
 export {
@@ -184,6 +185,7 @@ export function usageText() {
     '  --engine <name>       chatgpt | google | both (default: both; both runs every Google prompt first)',
     '  --language <lang>     Optional Google UI language (auto, en, zh, ja, de, etc.; default: auto)',
     '  --brand <name>        Optional brand name for a naive answer-text mention hint',
+    '  --namesake <name>     Another company that shares the brand name; repeatable (flags answers that may mean it instead)',
     '  --domain <host/path>  Official domain or repo path; repeatable (e.g. example.com and github.com/owner/repo)',
     '  --cdp-url <url>       Attach to an open Chrome/Edge CDP endpoint (e.g. http://127.0.0.1:9222)',
     '  --target-id <id>      Attach to a specific CDP tab ID from a paused handoff',
@@ -207,6 +209,7 @@ export function usageText() {
 export function parseCliArgs(argv) {
   const queries = [];
   const domains = [];
+  const namesakes = [];
   const opts = {
     engine: 'both',
     language: 'auto',
@@ -277,6 +280,11 @@ export function parseCliArgs(argv) {
       case 'brand':
         opts.brand = val.trim();
         break;
+      case 'namesake': {
+        const trimmed = val.trim();
+        if (trimmed && !namesakes.includes(trimmed)) namesakes.push(trimmed);
+        break;
+      }
       case 'domain': {
         const trimmed = val.trim();
         if (trimmed && !domains.includes(trimmed)) domains.push(trimmed);
@@ -315,8 +323,9 @@ export function parseCliArgs(argv) {
   }
 
   // `domain` keeps the first target for single-domain callers.
-  const finalize = () => ({ ...opts, queries, domains, domain: domains[0] || '' });
+  const finalize = () => ({ ...opts, queries, domains, namesakes, domain: domains[0] || '' });
   if (opts.help || opts.version) return finalize();
+  if (namesakes.length && !opts.brand) throw new UsageError('--namesake needs --brand');
 
   if (!['chatgpt', 'google', 'both'].includes(opts.engine)) {
     throw new UsageError('--engine must be chatgpt, google, or both');
@@ -575,6 +584,7 @@ export function summarizeCapture({
   brand = '',
   domain = '',
   domains,
+  namesakes = [],
   snapshot,
   answerComplete = null,
 }) {
@@ -650,6 +660,26 @@ export function summarizeCapture({
   const brandClean = String(brand || '').trim();
   const brandHint =
     brandClean && hasAnswer && evalText ? matchesBrandText(evalText, brandClean, officialTargets) : null;
+  // Normalize full URLs / www. / trailing slashes / repo paths so prose mentions like "acme.example" or "owner/repo" resolve namesakes cleanly.
+  const positiveAnchors = officialTargets.flatMap((target) => {
+    const { host, pathPrefix } = parseDomainSpec(target);
+    if (!host) return [target];
+    const anchors = [`${host}${pathPrefix}`];
+    const segs = pathPrefix.split('/').filter(Boolean);
+    if (segs.length >= 2) anchors.push(`${segs[0]}/${segs[1]}`);
+    return anchors;
+  });
+  // true = the brand name matched, a namesake appears too, and nothing ties the answer to an official domain.
+  const ambiguousMention =
+    brandHint === null
+      ? null
+      : classifyMention(
+          brandHint,
+          evalText,
+          citationEvalLinks.map(({ url, text }) => ({ url, title: text })),
+          { negativeEntities: namesakes, positiveAnchors },
+          officialLinks.length > 0,
+        ).ambiguousMention;
 
   let citationsPresent = null;
   if (hasAnswer) {
@@ -721,6 +751,7 @@ export function summarizeCapture({
     ...(conditions ? { conditions } : {}),
     brandChecked: brandClean || null,
     brandHintInPageText: brandHint,
+    ...(namesakes.length ? { ambiguousMention } : {}),
     firstPick: detectFirstPick({
       answerText: evalText,
       answerScope,
@@ -755,6 +786,7 @@ export function compactCaptureResult(r) {
     answerComplete: r.answerComplete ?? null,
     brandChecked: r.brandChecked ?? null,
     brandHintInPageText: r.brandHintInPageText ?? null,
+    ...('ambiguousMention' in r ? { ambiguousMention: r.ambiguousMention } : {}),
     firstPick: r.firstPick ?? { status: 'unknown', reason: 'not_recorded' },
     ...(r.citationSignals ? { citationSignals: r.citationSignals } : {}),
     queryContainsBrand: Boolean(r.queryContainsBrand),
@@ -1409,6 +1441,7 @@ async function runSingleCapture(client, item, opts, { resume = false } = {}) {
       brand: opts.brand,
       domain: opts.domain,
       domains: opts.domains,
+      namesakes: opts.namesakes,
       snapshot: cleanedSnapshot,
       answerComplete,
     }),
@@ -1440,6 +1473,7 @@ export function buildResumeArgs({ scriptPath, item, cdpUrl, targetId, submitted,
     ...(submitted ? ['--resume'] : []),
     ...(opts.language && opts.language !== 'auto' ? ['--language', opts.language] : []),
     ...(opts.brand ? ['--brand', opts.brand] : []),
+    ...(opts.namesakes || []).flatMap((name) => ['--namesake', name]),
     ...normalizeOfficialTargets([...(opts.domains || []), opts.domain]).flatMap((d) => ['--domain', d]),
     ...waitFlags,
     ...(opts.resolveRedirects === false ? ['--no-resolve-redirects'] : []),

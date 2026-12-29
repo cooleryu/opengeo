@@ -8,7 +8,15 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PLUGIN_DIR = path.join(ROOT, 'plugin');
 const SKILLS_DIR = path.join(PLUGIN_DIR, 'skills');
-const PURE_MODULES = ['page-forensics.mjs', 'audit-report.mjs', 'answer-capture.mjs', 'site-check.mjs', 'github-repo.mjs'];
+const PURE_MODULES = [
+  'page-forensics.mjs',
+  'audit-report.mjs',
+  'answer-capture.mjs',
+  'answer-scoring.mjs',
+  'site-check.mjs',
+  'github-repo.mjs',
+  'vendor-signals.mjs',
+];
 
 function listFiles(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
