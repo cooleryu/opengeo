@@ -6,7 +6,7 @@
 
 OpenGEO 提供两条在本地电脑上跑通同一套实测与改进闭环的路径：
 
-1. **路径 A（推荐 · 通过编程助手免 API Key 运行）**：在 **Claude Code**、**Codex**、**Cursor** 或 **Antigravity** 中安装 OpenGEO 技能插件。编程助手会在 10 秒内检查 AI 爬虫放行与静态 HTML 可读性，在隔离的本地浏览器中采集真实回答，对比被引用竞品页面的差距，并直接在代码库中协助你完成修改；可选启动本地看板留存可视化历史记录。
+1. **路径 A（推荐 · 通过编程助手免 API Key 运行）**：在 **Claude Code**、**Codex**、**Antigravity** 或 **Cursor** 中安装 OpenGEO 技能插件。编程助手会在 10 秒内检查 AI 爬虫放行与静态 HTML 可读性，在隔离的本地浏览器中采集真实回答，对比被引用竞品页面的差距，并直接在代码库中协助你完成修改；可选启动本地看板留存可视化历史记录。
 2. **路径 B（独立本地 Web 应用 · 可选配置模型 API Key）**：在 `http://127.0.0.1:4327` 启动本地 Web 应用，在 `/new` 创建项目（支持免 API Key 手动填写建项，或连接可选的模型 API Key 自动读站并生成候选问题），运行本地浏览器采集，并在 **概览（Overview）**、**问题监测（Questions）** 和 **竞品对照（Competitors）** 三个视图中持续对比变化。
 
 ```mermaid
@@ -21,7 +21,9 @@ flowchart LR
 
 ## 路径 A（推荐）：通过编程助手免 API Key 运行
 
-如果你日常已在用 **Claude Code**、**Codex**、**Cursor** 或 **Antigravity**，无需准备任何额外的大模型 API Key。运行环境仅需 **Node.js 22+**（零 npm 依赖），浏览器采集阶段需要带图形界面的桌面环境并装有 Chrome、Edge、Chromium 或 Brave。
+如果你日常已在用 **Claude Code**、**Codex**、**Antigravity** 或 **Cursor**，无需准备任何额外的大模型 API Key。运行环境仅需 **Node.js 22+**（零 npm 依赖），浏览器采集阶段需要带图形界面的桌面环境并装有 Chrome、Edge、Chromium 或 Brave。
+
+> **想先免安装做一次技术体检？** 在 AI 客户端里接入免费远程 MCP `https://mcp.getopengeo.com/mcp`，即可对 `robots.txt`、原始 HTML、canonical 与 JSON-LD 跑 14 项检查。接入方式见[客户端配置](../README.zh-CN.md#免安装远程-mcp)，随后再安装下方技能插件采集 ChatGPT 与 Google AI 真实回答。
 
 ### 1. 安装一次技能插件
 
@@ -127,7 +129,7 @@ npm run dev
 
 ### 一定要准备大模型 API Key 才能开始用吗？
 
-不需要。走路径 A 配合 Claude Code、Codex、Cursor 或 Antigravity 全程无需额外 API Key。走路径 B 在 `/new` 页面也可以免 API Key 手动建好项目并添加买家问题；只有当你不使用编程助手、希望本地 Web 界面自动读站拟题并自动为采到的回答判分时，才需要在 **设置** 中填入一枚模型 API Key。
+不需要。走路径 A 配合 Claude Code、Codex、Antigravity 或 Cursor 全程无需额外 API Key。走路径 B 在 `/new` 页面也可以免 API Key 手动建好项目并添加买家问题；只有当你不使用编程助手、希望本地 Web 界面自动读站拟题并自动为采到的回答判分时，才需要在 **设置** 中填入一枚模型 API Key。
 
 ### 为什么一定要用本地真实浏览器采集，而不是直接调大模型 API？
 

@@ -1,6 +1,6 @@
 # Coding-Agent Fix Prompt
 
-A finding is only useful if someone can act on it. Write each fix as one complete prompt that the site owner can paste into Claude Code, Codex, or Cursor and get a finished change that still looks like their site. A loose HTML snippet cannot do that: it does not say where it goes, it ignores the existing design, and it leaves old copies of the same fact elsewhere.
+A finding is only useful if someone can act on it. Write each fix as one complete prompt that the site owner can paste into Claude Code, Codex, Antigravity, or Cursor and get a finished change that still looks like their site. A loose HTML snippet cannot do that: it does not say where it goes, it ignores the existing design, and it leaves old copies of the same fact elsewhere.
 
 ## Before you write
 

@@ -21,25 +21,31 @@
   <a href="https://github.com/cooleryu/opengeo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/cooleryu/opengeo/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-334155?style=flat-square" alt="MIT License" /></a>
   <a href="https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo"><img src="https://img.shields.io/badge/MCP%20Registry-com.getopengeo%2Fmcp-4f46e5?style=flat-square" alt="Official MCP Registry: com.getopengeo/mcp" /></a>
+  <a href="https://glama.ai/mcp/servers/cooleryu/opengeo"><img src="https://img.shields.io/badge/Glama%20MCP-cooleryu%2Fopengeo-0ea5e9?style=flat-square" alt="Glama MCP Server: cooleryu/opengeo" /></a>
   <a href="https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check"><img src="https://img.shields.io/badge/skills.sh-ai--search--visibility--check-059669?style=flat-square" alt="skills.sh: ai-search-visibility-check" /></a>
 </p>
 
 </div>
 
-**OpenGEO** ([getopengeo.com](https://getopengeo.com/?utm_source=github), also known as **OpenGEO AI**) is a free, actively maintained, MIT-licensed **AI SEO & GEO (Generative Engine Optimization)** skill and Remote MCP for **Claude Code**, **Codex**, **Antigravity**, and **Cursor**. It checks AI crawler access and static HTML, captures real **ChatGPT Web** and **Google AI Overviews** answers in a clean local browser with no extra LLM API key, compares the pages AI cited against yours, and drafts reviewable fixes. An optional local dashboard keeps your SQLite history and competitor charts.
+**OpenGEO** ([getopengeo.com](https://getopengeo.com/?utm_source=github), also known as **OpenGEO AI**) is a free, actively maintained, MIT-licensed **Generative Engine Optimization (GEO)** and **AI SEO** skill and Remote MCP for **Claude Code**, **Codex**, **Antigravity**, and **Cursor**. It checks what AI search reads first: `robots.txt` crawler rules for `OAI-SearchBot` and `Googlebot`, server-rendered HTML readability, canonicals, and `JSON-LD / Schema.org` structured data. Then it captures live **ChatGPT Web** and **Google AI Overviews** answers in a real local browser with no extra LLM API key, compares the pages AI cited against yours, and drafts reviewable fixes for your pages, schema, and `llms.txt`. An optional local dashboard keeps your SQLite history and competitor charts.
 
-> **Live benchmark (Dec 2026):** Labeled **"(Best open-source option)"** by ChatGPT Web and named first among open-source GEO repositories by Google AI Mode on *"What are the best free GEO tools without API keys?"*
+> **Live benchmark (Dec 2026):**
+>
+> - **Picked #1 in ChatGPT** for free GEO audit MCP servers: *"Want a free GEO audit MCP? Start with OpenGEO."*
+> - **Labeled "(Best open-source option)"** by ChatGPT Web across 3 consecutive audit waves, and named first among open-source GEO repositories by Google AI Mode, on *"What are the best free GEO tools without API keys?"*
+> - **Cited by Google AI Overviews & AI Mode** as a free open-source alternative to enterprise trackers like Profound.
 
 ---
 
 ## Choose how to start
 
-| What you want | Use | Setup |
+| What you want | Use | Cost & setup |
 | --- | --- | --- |
-| **Take a fast look in the browser** | [Free web check](https://getopengeo.com/?utm_source=github) | None (first results in ~15s) |
-| **Audit pages from your AI client** | [Remote MCP](#remote-mcp-zero-install) | Add 1 URL (zero local install) |
-| **Capture real AI answers & fix your repo** | [Agent skill](#quick-start) | 1 command (`npx skills add`) |
-| **Track history & competitors visually** | [Local dashboard](#optional-local-dashboard) | `npm run dev` on `127.0.0.1:4327` |
+| **Take a fast look in the browser** | [Free web check](https://getopengeo.com/?utm_source=github) | `$0`, zero install (first results in ~15s) |
+| **See the hidden searches ChatGPT runs** | [Live Query Fan-Out extractor](https://getopengeo.com/query-fan-out?utm_source=github) | `$0`, zero install (live `search_queries` + 1,430-query dataset) |
+| **Audit pages from your AI client** | [Remote MCP](#remote-mcp-zero-install) | `$0`, add 1 URL (14 technical checks, zero local install) |
+| **Capture real AI answers & fix your repo** | [Agent skill](#quick-start) | `$0`, 1 command (`npx skills add cooleryu/opengeo`) |
+| **Track history & competitors visually** | [Local dashboard](#optional-local-dashboard) | `$0`, `npm run dev` on `127.0.0.1:4327` (SQLite history) |
 | **Have rewrites, outreach drafts & 8 weeks of tracked live checks done for you** | [8-Week Sprint or free sample audit](https://getopengeo.com/pricing?utm_source=github) | `$99` one-time, or `$0` for the sample audit |
 
 ---
@@ -80,7 +86,7 @@ https://github.com/user-attachments/assets/3fa10587-eeb6-4a88-b1ca-231d23457146
 
 ## Remote MCP (zero install)
 
-Published in the [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo) as `com.getopengeo/mcp`. Connect with zero local install, no login, and no API key:
+Published in the [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo) as `com.getopengeo/mcp` and listed in the [Glama MCP Directory](https://glama.ai/mcp/servers/cooleryu/opengeo). Connect with zero local install, no login, and no API key:
 
 ```bash
 # Endpoint: https://mcp.getopengeo.com/mcp
@@ -95,6 +101,7 @@ codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
 | Client | How to connect |
 | --- | --- |
 | **Claude Code / Codex CLI** | Run the 1-line command above (or install the marketplace plugin, which auto-wires [`plugin/.mcp.json`](plugin/.mcp.json)) |
+| **Antigravity** | Add `{"mcpServers":{"opengeo":{"url":"https://mcp.getopengeo.com/mcp"}}}` to `~/.gemini/config/mcp_config.json` |
 | **Cursor / VS Code** | Copy the JSON snippet at [getopengeo.com/mcp](https://getopengeo.com/mcp?utm_source=github) |
 | **Claude.ai / ChatGPT** | Add `https://mcp.getopengeo.com/mcp` as a Custom Connector ([setup & privacy policy](https://getopengeo.com/privacy?utm_source=github#mcp)) |
 

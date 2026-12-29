@@ -6,7 +6,7 @@ Ask ChatGPT or Google AI Overviews which tools solve a problem in your category,
 
 OpenGEO gives you two ways to run the same local measurement and improvement loop on your own machine:
 
-1. **Path A (Recommended · Zero API Key via Coding Agent)**: Install the OpenGEO skill in **Claude Code**, **Codex**, **Cursor**, or **Antigravity**. Your coding agent checks AI crawler access in 10 seconds, captures real browser answers, compares cited rival pages against yours, and helps you edit your repository directly. An optional local dashboard keeps your visual history.
+1. **Path A (Recommended · Zero API Key via Coding Agent)**: Install the OpenGEO skill in **Claude Code**, **Codex**, **Antigravity**, or **Cursor**. Your coding agent checks AI crawler access in 10 seconds, captures real browser answers, compares cited rival pages against yours, and helps you edit your repository directly. An optional local dashboard keeps your visual history.
 2. **Path B (Standalone Local Web App · Optional Model API Key)**: Run the local web app on `http://127.0.0.1:4327`, create a project at `/new` (manually without an API key, or with an optional model key for automatic site analysis and prompt proposals), collect live browser answers, and track changes across **Overview**, **Questions**, and **Competitors**.
 
 ```mermaid
@@ -21,7 +21,9 @@ flowchart LR
 
 ## Path A (Recommended): Zero API Key via Coding Agent
 
-If you already use **Claude Code**, **Codex**, **Cursor**, or **Antigravity**, you do not need any extra LLM API key. Requires **Node.js 22+** (zero npm dependencies) and Chrome, Edge, Chromium, or Brave on a desktop session for browser capture.
+If you already use **Claude Code**, **Codex**, **Antigravity**, or **Cursor**, you do not need any extra LLM API key. Requires **Node.js 22+** (zero npm dependencies) and Chrome, Edge, Chromium, or Brave on a desktop session for browser capture.
+
+> **Want a technical audit before installing anything?** Connect the free Remote MCP at `https://mcp.getopengeo.com/mcp` and run 14 checks on `robots.txt`, raw HTML, canonicals, and JSON-LD from your AI client. See [client setup](../README.md#remote-mcp-zero-install), then add the skill below for live ChatGPT and Google AI answers.
 
 ### 1. Install the skill once
 
@@ -127,7 +129,7 @@ After shipping documentation or website improvements, re-run the same confirmed 
 
 ### Do I need an LLM API key to get started?
 
-No. Path A runs end to end through Claude Code, Codex, Cursor, or Antigravity with zero extra API key. In Path B, `/new` also lets you create a project and manage questions manually without an API key; an API key in **Settings** is only needed if you want the web app itself to auto-analyze your site, generate prompt suggestions, or score captured answers without a coding agent.
+No. Path A runs end to end through Claude Code, Codex, Antigravity, or Cursor with zero extra API key. In Path B, `/new` also lets you create a project and manage questions manually without an API key; an API key in **Settings** is only needed if you want the web app itself to auto-analyze your site, generate prompt suggestions, or score captured answers without a coding agent.
 
 ### Why capture in a real browser instead of calling model APIs?
 

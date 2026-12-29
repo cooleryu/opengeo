@@ -21,25 +21,31 @@
   <a href="https://github.com/cooleryu/opengeo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/cooleryu/opengeo/ci.yml?branch=main&style=flat-square&label=CI" alt="CI 状态" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-334155?style=flat-square" alt="MIT 开源协议" /></a>
   <a href="https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo"><img src="https://img.shields.io/badge/MCP%20Registry-com.getopengeo%2Fmcp-4f46e5?style=flat-square" alt="Official MCP Registry: com.getopengeo/mcp" /></a>
+  <a href="https://glama.ai/mcp/servers/cooleryu/opengeo"><img src="https://img.shields.io/badge/Glama%20MCP-cooleryu%2Fopengeo-0ea5e9?style=flat-square" alt="Glama MCP Server: cooleryu/opengeo" /></a>
   <a href="https://www.skills.sh/cooleryu/opengeo/ai-search-visibility-check"><img src="https://img.shields.io/badge/skills.sh-ai--search--visibility--check-059669?style=flat-square" alt="skills.sh: ai-search-visibility-check" /></a>
 </p>
 
 </div>
 
-**OpenGEO**（[getopengeo.com](https://getopengeo.com/?lang=zh&utm_source=github)，亦称 **OpenGEO AI**）是一款持续维护、免费且 MIT 开源的 **AI 搜索可见度（GEO / Generative Engine Optimization）与 AI SEO** 技能插件与远程 MCP，支持 **Claude Code**、**Codex**、**Antigravity** 与 **Cursor**。它先检查 AI 爬虫放行与静态 HTML 可读性，再用干净的本地浏览器抓取真实 **ChatGPT 网页版** 与 **Google AI 概览** 回答（无需额外模型 API Key），拆解被引用竞品页面差距，并给出可审核的代码修改建议；配套可选本地看板留存 SQLite 历史记录与竞品对照。
+**OpenGEO**（[getopengeo.com](https://getopengeo.com/?lang=zh&utm_source=github)，亦称 **OpenGEO AI**）是一款持续维护、免费且 MIT 开源的 **生成式引擎优化（Generative Engine Optimization，GEO）** 与 **AI SEO** 技能插件与远程 MCP，支持 **Claude Code**、**Codex**、**Antigravity** 与 **Cursor**。它先检查 AI 搜索最先读取的内容：`robots.txt` 对 `OAI-SearchBot` 与 `Googlebot` 的爬虫规则、服务端渲染 HTML 可读性、canonical 与 `JSON-LD / Schema.org` 结构化数据；再用真实的本地浏览器抓取 **ChatGPT 网页版** 与 **Google AI 概览** 实时回答（无需额外模型 API Key），拆解被引用竞品页面差距，并针对页面、结构化数据与 `llms.txt` 给出可审核的修改建议。配套可选本地看板留存 SQLite 历史记录与竞品对照。
 
-> **2026 年 12 月真实双引擎实测：** 在买家提问 *"What are the best free GEO tools without API keys?"*（无需 API Key 的最佳免费 GEO 工具）时，被 ChatGPT 网页版标为 **"(Best open-source option)"**（最佳开源方案），并在 Google AI Mode 的开源 GEO 仓库列表中排在首位。
+> **2026 年 12 月真实双引擎实测：**
+>
+> - **ChatGPT 首推 #1** 免费 GEO 体检 MCP 服务，原话：*"Want a free GEO audit MCP? Start with OpenGEO."*（想要免费的 GEO 体检 MCP？从 OpenGEO 开始。）
+> - 在买家提问 *"What are the best free GEO tools without API keys?"*（无需 API Key 的最佳免费 GEO 工具）时，**连续 3 轮实测被 ChatGPT 网页版标为 "(Best open-source option)"**（最佳开源方案），并在 Google AI Mode 的开源 GEO 仓库列表中排在首位。
+> - **被 Google AI 概览与 AI Mode 引用**，作为 Profound 等企业级监测工具的免费开源替代方案。
 
 ---
 
 ## 按你的场景选入口
 
-| 你想做什么 | 用哪个入口 | 上手成本 |
+| 你想做什么 | 用哪个入口 | 费用与上手成本 |
 | --- | --- | --- |
-| **直接在网页里快速看一眼** | [免费在线实测](https://getopengeo.com/?lang=zh&utm_source=github) | 零配置（约 15 秒出首批结果） |
-| **在 AI 客户端里随时体检网页** | [免安装远程 MCP](#免安装远程-mcp) | 填 1 个 URL（免本地安装） |
-| **抓真实 AI 回答并落地改代码** | [本地技能插件](#快速上手) | 1 条命令（`npx skills add`） |
-| **留存历史趋势与可视化竞品对照** | [可选本地看板](#可选本地看板) | 本地跑 `npm run dev`（`127.0.0.1:4327`） |
+| **直接在网页里快速看一眼** | [免费在线实测](https://getopengeo.com/?lang=zh&utm_source=github) | `$0`，免安装（约 15 秒出首批结果） |
+| **看 ChatGPT 后台到底搜了什么** | [ChatGPT 后台拆词实时提取器](https://getopengeo.com/query-fan-out?lang=zh&utm_source=github) | `$0`，免安装（实时提取 `search_queries`，附 1,430 条后台检索词数据集） |
+| **在 AI 客户端里随时体检网页** | [免安装远程 MCP](#免安装远程-mcp) | `$0`，填 1 个 URL（14 项技术检查，免本地安装） |
+| **抓真实 AI 回答并落地改代码** | [本地技能插件](#快速上手) | `$0`，1 条命令（`npx skills add cooleryu/opengeo`） |
+| **留存历史趋势与可视化竞品对照** | [可选本地看板](#可选本地看板) | `$0`，本地跑 `npm run dev`（`127.0.0.1:4327`，SQLite 历史记录） |
 | **请人代做页面改写、外联草稿与 8 周实测跟踪** | [8 周代做服务或免费样本体检](https://getopengeo.com/pricing?lang=zh&utm_source=github) | 一次性 `$99`，样本体检 `$0` |
 
 ---
@@ -80,7 +86,7 @@ https://github.com/user-attachments/assets/b565f831-6744-4e93-a204-9ab9d7926531
 
 ## 免安装远程 MCP
 
-已上架 [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo)（`com.getopengeo/mcp`），免本地安装、免登录、免 API Key 直接接入：
+已上架 [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=com.getopengeo)（`com.getopengeo/mcp`）与 [Glama MCP 目录](https://glama.ai/mcp/servers/cooleryu/opengeo)，免本地安装、免登录、免 API Key 直接接入：
 
 ```bash
 # 公开端点：https://mcp.getopengeo.com/mcp
@@ -95,6 +101,7 @@ codex mcp add opengeo --url https://mcp.getopengeo.com/mcp
 | 客户端 | 接入方式 |
 | --- | --- |
 | **Claude Code / Codex CLI** | 运行上方 1 行命令（或通过插件市场安装 OpenGEO 插件，会自动挂载 [`plugin/.mcp.json`](plugin/.mcp.json)） |
+| **Antigravity** | 将 `{"mcpServers":{"opengeo":{"url":"https://mcp.getopengeo.com/mcp"}}}` 添加到 `~/.gemini/config/mcp_config.json` |
 | **Cursor / VS Code** | 在 [getopengeo.com/mcp](https://getopengeo.com/mcp?lang=zh&utm_source=github) 复制对应客户端的 JSON 配置 |
 | **Claude.ai / ChatGPT** | 将 `https://mcp.getopengeo.com/mcp` 添加为自定义连接器（[配置与隐私说明](https://getopengeo.com/privacy?lang=zh&utm_source=github#mcp)） |
 

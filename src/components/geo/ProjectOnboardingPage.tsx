@@ -368,7 +368,7 @@ function ProjectOnboardingPageInner() {
                   <Terminal size={13} aria-hidden="true" />
                   {isEn ? 'Recommended · Zero API Key' : '推荐 · 免配置 API Key'}
                 </span>
-                <span className="og-onboarding-agent-hosts">Claude Code · Codex · Cursor · Antigravity</span>
+                <span className="og-onboarding-agent-hosts">Claude Code · Codex · Antigravity · Cursor</span>
               </div>
               <p className="og-onboarding-agent-desc">
                 {isEn
