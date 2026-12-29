@@ -944,6 +944,7 @@ export function detectFirstPick({
   answerComplete = null,
   brandRegexes = [],
   brandMentioned = null,
+  ambiguousMention = false,
   queryContainsBrand = false,
 } = {}) {
   const regexes = (Array.isArray(brandRegexes) ? brandRegexes : []).filter((re) => re instanceof RegExp);
@@ -952,6 +953,9 @@ export function detectFirstPick({
   const text = stripLinkMarkers(answerText);
   if ((answerScope !== 'assistant' && answerScope !== 'ai_overview') || answerComplete === false || !text) {
     return pickResult('unknown', 'answer_not_usable');
+  }
+  if (ambiguousMention === true) {
+    return pickResult('unknown', 'ambiguous_namesake');
   }
   const hit = firstBrandHit(text, regexes);
   if (!hit) {

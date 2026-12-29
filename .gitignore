@@ -71,3 +71,4 @@ __pycache__/
 /deploy/
 /.assets/
 /gtm/
+/.agents/

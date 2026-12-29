@@ -1335,23 +1335,34 @@ export function diffCaptures(beforeCapture, afterCapture) {
 
     const prevBrand = sharedNormalizedValue(usablePrev, (r) => normalizeBrandName(r.brandChecked));
     const nextBrand = sharedNormalizedValue(usableNext, (r) => normalizeBrandName(r.brandChecked));
-    const brandMatches = prevBrand !== null && nextBrand !== null && prevBrand === nextBrand;
+    const normalizeNamesakes = (val) =>
+      String(val || '')
+        .toLowerCase()
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .sort()
+        .join(',');
+    const prevNamesakes = sharedNormalizedValue(usablePrev, (r) => normalizeNamesakes(r.namesakesChecked));
+    const nextNamesakes = sharedNormalizedValue(usableNext, (r) => normalizeNamesakes(r.namesakesChecked));
+    const namesakesMatch = prevNamesakes !== null && nextNamesakes !== null && prevNamesakes === nextNamesakes;
+    const brandMatches = prevBrand !== null && nextBrand !== null && prevBrand === nextBrand && namesakesMatch;
     const mentionComparable =
       usablePrev.every((r) => typeof r.brandHintInPageText === 'boolean') &&
       usableNext.every((r) => typeof r.brandHintInPageText === 'boolean') &&
       brandMatches;
-    const mentionBeforeHits = mentionComparable ? usablePrev.filter((r) => r.brandHintInPageText).length : null;
-    const mentionAfterHits = mentionComparable ? usableNext.filter((r) => r.brandHintInPageText).length : null;
+    const mentionBeforeHits = mentionComparable ? usablePrev.filter((r) => r.brandHintInPageText && !r.ambiguousMention).length : null;
+    const mentionAfterHits = mentionComparable ? usableNext.filter((r) => r.brandHintInPageText && !r.ambiguousMention).length : null;
     const mentionBeforeRate = mentionComparable ? mentionBeforeHits / beforeRuns : null;
     const mentionAfterRate = mentionComparable ? mentionAfterHits / afterRuns : null;
     const mentionBefore = mentionComparable ? mentionBeforeHits > 0 : null;
     const mentionAfter = mentionComparable ? mentionAfterHits > 0 : null;
 
-    const pickPrev = settledFirstPickRows(usablePrev);
-    const pickNext = settledFirstPickRows(usableNext);
+    const pickPrev = settledFirstPickRows(usablePrev).filter((r) => !r.ambiguousMention);
+    const pickNext = settledFirstPickRows(usableNext).filter((r) => !r.ambiguousMention);
     const pickComparable = brandMatches && Boolean(prevBrand) && !isBrand && pickPrev.length > 0 && pickNext.length > 0;
-    const pickBeforeHits = pickComparable ? pickPrev.filter((r) => r.firstPick.status === 'yes').length : null;
-    const pickAfterHits = pickComparable ? pickNext.filter((r) => r.firstPick.status === 'yes').length : null;
+    const pickBeforeHits = pickComparable ? pickPrev.filter((r) => r.firstPick.status === 'yes' && !r.ambiguousMention).length : null;
+    const pickAfterHits = pickComparable ? pickNext.filter((r) => r.firstPick.status === 'yes' && !r.ambiguousMention).length : null;
     const pickBeforeRate = pickComparable ? pickBeforeHits / pickPrev.length : null;
     const pickAfterRate = pickComparable ? pickAfterHits / pickNext.length : null;
 

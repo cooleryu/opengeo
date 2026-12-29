@@ -1109,4 +1109,29 @@ test('Content-Signal separates wildcard and GPTBot groups, verify rejects invali
   assert.equal(shifted.overall.mentionPromptRateDelta, 0);
   assert.equal(shifted.warnings.length, 1);
   assert.match(renderDiffMarkdown(shifted), /## Warnings/);
+
+  // Ambiguous namesake hits before fix count as 0 real mentions in diffCaptures.
+  const namesakeDiff = diffCaptures(
+    {
+      results: [
+        baseRow('q1', true, {
+          namesakesChecked: 'Acme Robotics',
+          ambiguousMention: true,
+          firstPick: { status: 'unknown', reason: 'ambiguous_namesake' },
+        }),
+      ],
+    },
+    {
+      results: [
+        baseRow('q1', true, {
+          namesakesChecked: 'Acme Robotics',
+          ambiguousMention: false,
+          firstPick: { status: 'yes', reason: 'ranked_first' },
+        }),
+      ],
+    },
+  );
+  assert.equal(namesakeDiff.overall.mentionRateBefore, 0);
+  assert.equal(namesakeDiff.overall.mentionRateAfter, 1);
+  assert.equal(namesakeDiff.overall.mentionRateDelta, 1);
 });

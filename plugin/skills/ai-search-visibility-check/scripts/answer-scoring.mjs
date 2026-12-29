@@ -124,13 +124,29 @@ function pathStartsWithPrefix(pathname, prefix) {
 
 function linkMatchesDomain(link, domainSpec) {
   if (!link || !domainSpec) return false;
-  const { host, pathPrefix } = parseDomainSpec(domainSpec);
+  const rawSpec = String(domainSpec).trim();
+  const specUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawSpec) ? rawSpec : `https://${rawSpec}`;
+  const videoId = extractYoutubeVideoId(specUrl);
+  if (videoId) return Boolean(link.url && extractYoutubeVideoId(link.url) === videoId);
+  const { host, pathPrefix } = parseDomainSpec(rawSpec);
   if (!host) return false;
   const hostOk = domainMatches(link.domain, host) || domainMatches(link.url, host);
   if (!hostOk) return false;
-  if (!pathPrefix) return true;
-  const pathname = linkPathname(link);
-  return pathname !== '' && pathStartsWithPrefix(pathname, pathPrefix);
+  if (pathPrefix) {
+    const pathname = linkPathname(link);
+    if (pathname === '' || !pathStartsWithPrefix(pathname, pathPrefix)) return false;
+  }
+  try {
+    const wanted = [...new URL(specUrl).searchParams];
+    if (wanted.length > 0) {
+      if (!link.url) return false;
+      const actual = new URL(link.url).searchParams;
+      if (!wanted.every(([k, v]) => actual.get(k) === v)) return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 // --- platforms and source names ----------------------------------------------------------------------------------
@@ -222,6 +238,18 @@ export function buildProseVariantRegexes(names = []) {
     }
   }
   return out;
+}
+
+const LOWERCASE_HOST_OR_URL_RE = /^(?:https?:\/\/|[a-z0-9-]+(?:\.[a-z0-9-]+)+$)/;
+
+// Matches brand names/aliases with spacing/dot/hyphen variants while keeping bare domains and repo paths literal
+// so secondary domains like "notion.so" or "go.dev" never split into ordinary prose ("notion so", "go dev").
+export function proseMentions(text, brand) {
+  if (!text || typeof text !== 'string' || !brand) return false;
+  const candidates = uniqCaseInsensitive([brand?.name ?? brand?.brand, ...(brand?.aliases || [])]);
+  const proseNames = candidates.filter((n) => !n.includes('/') && !LOWERCASE_HOST_OR_URL_RE.test(n));
+  const literalNames = uniqCaseInsensitive([...candidates.filter((n) => !proseNames.includes(n)), brand?.domain]);
+  return buildProseVariantRegexes(proseNames).some((re) => re.test(text)) || textMentions(text, literalNames);
 }
 
 // --- links that belong to a brand ----------------------------------------------------------------------------------
@@ -366,23 +394,59 @@ export function classifyMention(rawMention, text, allLinks, brand, cited, citedL
   return { mentioned: !ambiguousMention, ambiguousMention };
 }
 
-// A reviewer's label, saved as parsed.adjudicated = { domain, label }, replaces the name-matching guess for that brand only.
+function normalizeScopePrefix(p) {
+  const clean = String(p ?? '').trim().toLowerCase().replace(/\/+$/, '');
+  if (!clean || clean === '/') return '';
+  return clean.startsWith('/') ? clean : `/${clean}`;
+}
+
+function brandScopeKey(specOrBrand) {
+  const raw = typeof specOrBrand === 'string' ? specOrBrand : specOrBrand?.domain;
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  const urlStr = /^[a-z][a-z0-9+.-]*:\/\//i.test(str) ? str : `https://${str}`;
+  const vid = extractYoutubeVideoId(urlStr);
+  if (vid) return `youtube:${vid}`;
+  const { host, pathPrefix } = parseDomainSpec(str);
+  const fallbackPrefix =
+    typeof specOrBrand === 'object' && Array.isArray(specOrBrand?.pathPrefixes) && specOrBrand.pathPrefixes.length > 0
+      ? specOrBrand.pathPrefixes.map(normalizeScopePrefix).filter(Boolean).join('|')
+      : '';
+  let queryKey = '';
+  try {
+    const params = [...new URL(urlStr).searchParams].sort(([a], [b]) => a.localeCompare(b));
+    if (params.length) queryKey = `?${new URLSearchParams(params).toString()}`;
+  } catch {
+    // ignore malformed URL
+  }
+  return `${host}${pathPrefix || fallbackPrefix}${queryKey}`;
+}
+
+// A reviewer's label, saved as parsed.adjudicated = { domain, pathPrefixes?, label }, replaces the name-matching guess for that brand only.
 function applyAdjudication(presence, parsed, brand) {
-  const { label, domain } = parsed.adjudicated ?? {};
-  if (!label || normalizeDomain(brand.domain) !== normalizeDomain(domain)) return presence;
+  const adj = parsed.adjudicated;
+  const { label, domain } = adj ?? {};
+  if (!label || !domain) return presence;
+  const exactMatch = brandScopeKey(brand) === brandScopeKey(adj);
+  const hostFallbackMatch =
+    !exactMatch &&
+    !adj.pathPrefixes?.length &&
+    !/[/?]/.test(String(domain)) &&
+    !platformForDomain(domain) &&
+    brandScopeKey(brand?.domain) === brandScopeKey(domain);
+  if (!exactMatch && !hostFallbackMatch) return presence;
   return { ...presence, mentioned: label === 'mentioned', ambiguousMention: label === 'wrong_entity' };
 }
 
 // ChatGPT answer: { answerText, sources, searchResults, brandEntities }. `retrieved` also counts pages it read but did not cite.
 export function brandPresence(parsed, brand) {
-  const names = brandNames(brand);
   const cited = (parsed.sources || []).some((l) => linkMatchesBrand(l, brand));
   const searchResultsHit = (parsed.searchResults || []).some((l) => linkMatchesBrand(l, brand));
   const retrieved = cited || searchResultsHit;
   const entityHit = (parsed.brandEntities || []).some(
-    (e) => textMentions(e.title, names) || (e.urls || []).some((u) => linkMatchesBrand({ url: u, domain: normalizeDomain(u) }, brand)),
+    (e) => proseMentions(e.title, brand) || (e.urls || []).some((u) => linkMatchesBrand({ url: u, domain: normalizeDomain(u) }, brand)),
   );
-  const rawMention = textMentions(parsed.answerText, names) || entityHit || cited;
+  const rawMention = proseMentions(parsed.answerText, brand) || entityHit || cited;
   const sources = parsed.sources || [];
   const allLinks = [...sources, ...(parsed.searchResults || [])];
   return applyAdjudication({ ...classifyMention(rawMention, parsed.answerText, allLinks, brand, cited, sources), cited, retrieved }, parsed, brand);
@@ -390,13 +454,12 @@ export function brandPresence(parsed, brand) {
 
 // Google answer: { text, references }. When Google hides a cited URL, citationIndeterminate means unknown, never "not cited".
 export function answerPresence(parsed, brand) {
-  const names = brandNames(brand);
   const references = parsed.references || [];
   const redirects = references.filter((l) => l.isGoogleRedirect);
   const unresolved = redirects.filter((l) => (l.domain ? !linkMatchesBrand(l, brand) && platformLinkMayBeOwned(l, brand) : !isIdentifiedThirdParty(l, brand)));
   const cited = references.some((l) => linkMatchesBrand(l, brand))
     || redirects.some((l) => !l.domain && publisherIsBrand(l, brand));
-  const rawMention = textMentions(parsed.text, names) || cited;
+  const rawMention = proseMentions(parsed.text, brand) || cited;
   const citationIndeterminate = !cited && unresolved.length > 0;
   return applyAdjudication({
     ...classifyMention(rawMention, parsed.text, references, brand, cited),

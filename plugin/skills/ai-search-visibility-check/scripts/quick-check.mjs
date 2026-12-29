@@ -55,7 +55,7 @@ import {
   splitGoogleAiOverview,
   unwrapDirectRedirect,
 } from './answer-capture.mjs';
-import { classifyMention, parseDomainSpec } from './answer-scoring.mjs';
+import { classifyMention, extractYoutubeVideoId, parseDomainSpec } from './answer-scoring.mjs';
 import { buildBrandVariantRegexes, matchesBrandText } from './page-forensics.mjs';
 
 export {
@@ -448,18 +448,25 @@ export function isOfficialUrl(candidateUrl, officialTarget) {
   }
   if (!['http:', 'https:'].includes(candidate.protocol)) return false;
 
+  const targetVideoId = extractYoutubeVideoId(target.href);
+  if (targetVideoId) return extractYoutubeVideoId(candidate.href) === targetVideoId;
+
   const targetHost = normalizeHost(target.hostname);
   const candHost = normalizeHost(candidate.hostname);
   const targetPath = target.pathname.replace(/\/+$/, '').toLowerCase();
+  const wantedParams = [...target.searchParams];
+  const queryMatches = () => wantedParams.every(([k, v]) => candidate.searchParams.get(k) === v);
 
   if (targetPath) {
     // Path-scoped targets (e.g. github.com/owner/repo) require exact host equality.
     if (candHost !== targetHost) return false;
     const candPath = candidate.pathname.replace(/\/+$/, '').toLowerCase();
-    return candPath === targetPath || candPath.startsWith(`${targetPath}/`);
+    if (!(candPath === targetPath || candPath.startsWith(`${targetPath}/`))) return false;
+    return !wantedParams.length || queryMatches();
   }
 
-  return candHost === targetHost || candHost.endsWith(`.${targetHost}`);
+  if (!(candHost === targetHost || candHost.endsWith(`.${targetHost}`))) return false;
+  return !wantedParams.length || queryMatches();
 }
 
 export function normalizeOfficialTargets(domainOrDomains) {
@@ -711,6 +718,7 @@ export function summarizeCapture({
     engine === 'google' || !officialTargets.length
       ? []
       : allLinks.filter((l) => isOfficialForAny(l.url, officialTargets));
+  const effectiveMention = brandHint === null ? null : Boolean(brandHint && !ambiguousMention);
   const brandRegexes = brandClean ? buildBrandVariantRegexes(brandClean, officialTargets) : [];
   const isUsableAnswerScope = answerScope === 'assistant' || answerScope === 'ai_overview';
   const citationSignals =
@@ -718,7 +726,7 @@ export function summarizeCapture({
       ? extractCitationSignals({
           answerText: evalText,
           brand: brandClean,
-          brandMentioned: brandHint,
+          brandMentioned: effectiveMention,
           brandRegexes,
           officialLinks,
           retrievedLinks: retrievedOfficialLinks,
@@ -751,13 +759,14 @@ export function summarizeCapture({
     ...(conditions ? { conditions } : {}),
     brandChecked: brandClean || null,
     brandHintInPageText: brandHint,
-    ...(namesakes.length ? { ambiguousMention } : {}),
+    ...(namesakes.length ? { namesakesChecked: namesakes.join(', '), ambiguousMention } : {}),
     firstPick: detectFirstPick({
       answerText: evalText,
       answerScope,
       answerComplete,
       brandRegexes,
-      brandMentioned: brandHint,
+      brandMentioned: effectiveMention,
+      ambiguousMention: ambiguousMention === true,
       queryContainsBrand,
     }),
     citationSignals,
@@ -786,6 +795,7 @@ export function compactCaptureResult(r) {
     answerComplete: r.answerComplete ?? null,
     brandChecked: r.brandChecked ?? null,
     brandHintInPageText: r.brandHintInPageText ?? null,
+    ...(r.namesakesChecked ? { namesakesChecked: r.namesakesChecked } : {}),
     ...('ambiguousMention' in r ? { ambiguousMention: r.ambiguousMention } : {}),
     firstPick: r.firstPick ?? { status: 'unknown', reason: 'not_recorded' },
     ...(r.citationSignals ? { citationSignals: r.citationSignals } : {}),
@@ -1566,12 +1576,21 @@ export function readCaptureFile(filePath) {
  */
 export function mergeCaptureResults(existing, incoming, { mode = 'replace' } = {}) {
   const merged = Array.isArray(existing) ? [...existing] : [];
+  const normNamesakes = (row) =>
+    String(row?.namesakesChecked || '')
+      .toLowerCase()
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .sort()
+      .join(',');
   const sameScope = (a, b) =>
     a.engine === b.engine &&
     a.query === b.query &&
     String(a.language || '') === String(b.language || '') &&
     String(a.brandChecked || '') === String(b.brandChecked || '') &&
-    String(a.officialDomainChecked || '') === String(b.officialDomainChecked || '');
+    String(a.officialDomainChecked || '') === String(b.officialDomainChecked || '') &&
+    normNamesakes(a) === normNamesakes(b);
   for (const capture of Array.isArray(incoming) ? incoming : []) {
     if (mode === 'append') {
       merged.push(capture);

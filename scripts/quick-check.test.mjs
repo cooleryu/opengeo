@@ -1505,4 +1505,47 @@ test('shellQuote handles win32, buildResumeArgs returns argv, and mergeCaptureRe
   assert.equal(multiLang.length, 2);
   const repeated = mergeCaptureResults([enRun], [{ ...enRun, answerText: 'en-2' }], { mode: 'append' });
   assert.equal(repeated.length, 2);
+
+  // Ambiguous namesake never scores as #1 pick or positive citationSignal mention, and keeps merge scope distinct.
+  const collision = summarizeCapture({
+    engine: 'chatgpt',
+    query: 'best warehouse tools',
+    language: 'en',
+    brand: 'Acme',
+    domain: 'acme.example',
+    namesakes: ['Acme Robotics'],
+    snapshot: {
+      pageUrl: 'https://chatgpt.com/',
+      assistantText: '1. Acme Robotics, or Acme, builds warehouse robots.',
+      links: [],
+    },
+    answerComplete: true,
+  });
+  assert.equal(collision.brandHintInPageText, true);
+  assert.equal(collision.ambiguousMention, true);
+  assert.equal(collision.namesakesChecked, 'Acme Robotics');
+  assert.deepEqual(collision.firstPick, { status: 'unknown', reason: 'ambiguous_namesake' });
+  assert.equal(collision.citationSignals.brandMentioned, false);
+
+  const withoutNamesake = { ...enRun, brandChecked: 'Acme', officialDomainChecked: 'acme.example' };
+  const withNamesake = { ...withoutNamesake, namesakesChecked: 'Acme Robotics' };
+  assert.equal(mergeCaptureResults([withoutNamesake], [withNamesake]).length, 2);
+
+  // Query-scoped store/video URLs require matching query parameters or video ID.
+  assert.equal(
+    isOfficialUrl(
+      'https://play.google.com/store/apps/details?id=com.acme&hl=en',
+      'play.google.com/store/apps/details?id=com.acme',
+    ),
+    true,
+  );
+  assert.equal(
+    isOfficialUrl(
+      'https://play.google.com/store/apps/details?id=com.other',
+      'play.google.com/store/apps/details?id=com.acme',
+    ),
+    false,
+  );
+  assert.equal(isOfficialUrl('https://youtu.be/dQw4w9WgXcQ', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'), true);
+  assert.equal(isOfficialUrl('https://www.youtube.com/watch?v=otherVideo1', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'), false);
 });

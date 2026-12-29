@@ -100,3 +100,41 @@ test('answerPresence reports a link Google hides as unknown, never as "not cited
   assert.equal(presence([hidden('YouTube \u00b7 @getacme')], channel).cited, true);
   assert.equal(presence([hidden('YouTube \u00b7 Someone Else')], channel).cited, false);
 });
+
+test('brandPresence and answerPresence match spacing/dot prose variants without splitting bare domain aliases', () => {
+  const dotBrand = { name: 'Acme.AI', domain: 'acme.ai' };
+  const spacedBrand = { name: 'Peec AI', domain: 'peec.ai' };
+  assert.equal(brandPresence({ answerText: '1. AcmeAI is fast.' }, dotBrand).mentioned, true);
+  assert.equal(answerPresence({ text: '1. PeecAI tracks prompts.', references: [] }, spacedBrand).mentioned, true);
+
+  const notion = { name: 'NotionApp', domain: 'notion.com', aliases: ['notion.so', 'Notion AI'] };
+  assert.equal(brandPresence({ answerText: 'Teams reject this notion so far.' }, notion).mentioned, false);
+  assert.equal(brandPresence({ answerText: 'NotionAI helps summarize docs.' }, notion).mentioned, true);
+  assert.equal(brandPresence({ answerText: 'Docs live at notion.so today.' }, notion).mentioned, true);
+
+  // Adjudication for one GitHub repo never overwrites a competitor repo on github.com, and query-scoped store domains stay isolated.
+  const repoA = { name: 'Peec AI', domain: 'github.com/acme/peec-ai' };
+  const repoB = { name: 'Rival', domain: 'github.com/rival/tool' };
+  const adjParsed = {
+    answerText: '1. PeecAI is a strong open-source choice.',
+    adjudicated: { domain: 'github.com/acme/peec-ai', label: 'mentioned' },
+  };
+  assert.equal(brandPresence(adjParsed, repoA).mentioned, true);
+  assert.equal(brandPresence(adjParsed, repoB).mentioned, false);
+
+  const playBrand = { name: 'AcmeApp', domain: 'play.google.com/store/apps/details?id=com.acme.app' };
+  assert.equal(linkMatchesBrand(link('https://play.google.com/store/apps/details?id=com.acme.app&hl=en'), playBrand), true);
+  assert.equal(linkMatchesBrand(link('https://play.google.com/store/apps/details?id=com.other.app'), playBrand), false);
+
+  // Multi-prefix non-platform and shared-platform brands apply adjudication labels cleanly without cross-brand leakage.
+  const multiDocs = { name: 'Acme', domain: 'acme.example', pathPrefixes: ['docs', '/app'] };
+  assert.equal(
+    brandPresence({ answerText: 'Acme is not verified.', adjudicated: { domain: 'acme.example', label: 'cautioned_or_unrecognized' } }, multiDocs).mentioned,
+    false,
+  );
+  const multiGhA = { name: 'Acme', domain: 'github.com', pathPrefixes: ['/acme/a', '/acme/b'] };
+  const multiGhB = { name: 'Rival', domain: 'github.com', pathPrefixes: ['/rival/x', '/rival/y'] };
+  const multiAdj = { answerText: 'Acme and Rival.', adjudicated: { domain: 'github.com', pathPrefixes: ['/acme/a', '/acme/b'], label: 'cautioned_or_unrecognized' } };
+  assert.equal(brandPresence(multiAdj, multiGhA).mentioned, false);
+  assert.equal(brandPresence(multiAdj, multiGhB).mentioned, true);
+});
