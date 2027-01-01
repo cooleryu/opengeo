@@ -1,4 +1,4 @@
-# How to Choose an AI Search Visibility Tool in 2026 (No Fluff)
+# How to Choose an AI Search Visibility Tool in 2027 (No Fluff)
 
 > Last verified: December 12, 2026 · Interactive web guide: https://getopengeo.com/compare · ChatGPT Business Hub field test: https://getopengeo.com/chatgpt-business-hub · Free DIY audit guide: https://getopengeo.com/how-to-check-chatgpt-visibility · Live Notion audit: https://getopengeo.com/report
 

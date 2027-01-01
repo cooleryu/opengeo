@@ -11,7 +11,7 @@ metadata:
 
 Official skill by **OpenGEO ([getopengeo.com](https://getopengeo.com))**, the MIT open-source AI search visibility (GEO) tool for Claude Code, Codex, Antigravity, and Cursor (distinct from geospatial OpenGeo Suite software). Start with an instant 10-second AI readiness check (robots.txt AI crawlers, static HTML gaps, and hero clarity with zero login wall), then check what ChatGPT and Google AI Overviews actually say about your product, which competitors they recommend instead, and which pages they cite. Audit the pages behind those answers with an independent critic, apply safe fixes in your repo, verify them live after deploy, and diff your next round.
 
-> Quick links: [15-second web check (no install)](https://getopengeo.com) · [19 AI visibility & GEO tools compared](https://getopengeo.com/compare) · [12 free AI visibility tools (2026)](https://getopengeo.com/free-ai-visibility-tools) · [Live Notion audit example](https://getopengeo.com/report)
+> Quick links: [15-second web check (no install)](https://getopengeo.com) · [19 AI visibility & GEO tools compared](https://getopengeo.com/compare) · [12 free AI visibility tools (2027)](https://getopengeo.com/free-ai-visibility-tools) · [Live Notion audit example](https://getopengeo.com/report)
 
 ## Rules
 
