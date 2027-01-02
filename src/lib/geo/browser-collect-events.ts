@@ -38,7 +38,7 @@ function tidyDetail(value: string): string {
 
 const count = z.number().int().min(0).max(100_000);
 const reason = z.enum(COLLECT_FAILURE_REASONS).catch('unknown');
-const detail = z.unknown().transform((value) => (typeof value === 'string' ? tidyDetail(value) : ''));
+const detail = z.unknown().optional().transform((value) => (typeof value === 'string' ? tidyDetail(value) : ''));
 const spaceId = z.number().int().positive().nullable().catch(null);
 
 const collectEventSchema = z.discriminatedUnion('type', [

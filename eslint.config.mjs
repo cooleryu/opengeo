@@ -41,6 +41,10 @@ export default [
   {
     files: ['src/**/*.{js,jsx,ts,tsx}'],
     rules: {
+      // OpenGEO targets React 18 without React Compiler; disable React Compiler-only
+      // rules bundled in eslint-config-next while keeping rules-of-hooks & exhaustive-deps.
+      'react-hooks/refs': 'off',
+      'react-hooks/set-state-in-effect': 'off',
       'no-restricted-syntax': [
         'error',
         {
